@@ -21,7 +21,7 @@ import prerna.util.Constants;
 
 public class NoUserInSessionFilter implements Filter {
 
-	private static List<String> ignoreDueToFE = new Vector<String>();
+	protected static List<String> ignoreDueToFE = new Vector<String>();
 	static {
 		ignoreDueToFE.add("authorization/securityEnabled");
 		ignoreDueToFE.add("auth/isUserRegistrationOn");
@@ -38,12 +38,13 @@ public class NoUserInSessionFilter implements Filter {
 	@Override
 	public void doFilter(ServletRequest arg0, ServletResponse arg1, FilterChain arg2) throws IOException, ServletException {
 		ServletContext context = arg0.getServletContext();
-		// this will be the full path of the request
-		// like http://localhost:8080/Monolith_Dev/api/engine/runPixel
-		String fullUrl = ((HttpServletRequest) arg0).getRequestURL().toString();
 
 		boolean security = Boolean.parseBoolean(context.getInitParameter(Constants.SECURITY_ENABLED));
 		if(security) {
+			// this will be the full path of the request
+			// like http://localhost:8080/Monolith_Dev/api/engine/runPixel
+			String fullUrl = ((HttpServletRequest) arg0).getRequestURL().toString();
+
 			// REALLY DISLIKE THIS CHECK!!!
 			if(!isIgnored(fullUrl)) {
 				// due to FE being annoying
@@ -86,7 +87,7 @@ public class NoUserInSessionFilter implements Filter {
 	 * @param fullUrl
 	 * @return
 	 */
-	private static boolean isIgnored(String fullUrl) {
+	protected static boolean isIgnored(String fullUrl) {
 		for(String ignore : ignoreDueToFE) {
 			if(fullUrl.endsWith(ignore)) {
 				return true;
