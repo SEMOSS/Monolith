@@ -22,8 +22,6 @@ import prerna.web.services.util.WebUtility;
 @Path("/auth/insight")
 public class InsightAuthorizationResource {
 
-	private static String ERROR_KEY = "errorMessage";
-	
 	/**
 	 * Get the user insight permissions for a given insight
 	 * @param request
@@ -39,14 +37,14 @@ public class InsightAuthorizationResource {
 			user = ResourceUtility.getUser(request);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, "User session is invalid");
+			errorMap.put(ResourceUtility.ERROR_KEY, "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
 		String permission = SecurityInsightUtils.getActualUserInsightPermission(user, appId, insightId);
 		if(permission == null) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, "User does not have access to this insight");
+			errorMap.put(ResourceUtility.ERROR_KEY, "User does not have access to this insight");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
@@ -71,7 +69,7 @@ public class InsightAuthorizationResource {
 			user = ResourceUtility.getUser(request);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, "User session is invalid");
+			errorMap.put(ResourceUtility.ERROR_KEY, "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
@@ -80,7 +78,7 @@ public class InsightAuthorizationResource {
 			ret = SecurityInsightUtils.getInsightUsers(user, appId, insightId);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, e.getMessage());
+			errorMap.put(ResourceUtility.ERROR_KEY, e.getMessage());
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
@@ -103,7 +101,7 @@ public class InsightAuthorizationResource {
 			user = ResourceUtility.getUser(request);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, "User session is invalid");
+			errorMap.put(ResourceUtility.ERROR_KEY, "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
@@ -116,7 +114,7 @@ public class InsightAuthorizationResource {
 			SecurityInsightUtils.addInsightUser(user, newUserId, appId, insightId, permission);
 		} catch (Exception e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, e.getMessage());
+			errorMap.put(ResourceUtility.ERROR_KEY, e.getMessage());
 			return WebUtility.getResponse(errorMap, 400);
 		}
 		
@@ -140,7 +138,7 @@ public class InsightAuthorizationResource {
 			user = ResourceUtility.getUser(request);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, "User session is invalid");
+			errorMap.put(ResourceUtility.ERROR_KEY, "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
@@ -153,7 +151,7 @@ public class InsightAuthorizationResource {
 			SecurityInsightUtils.editInsightUserPermission(user, existingUserId, appId, insightId, newPermission);
 		} catch (Exception e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, e.getMessage());
+			errorMap.put(ResourceUtility.ERROR_KEY, e.getMessage());
 			return WebUtility.getResponse(errorMap, 400);
 		}
 		
@@ -177,7 +175,7 @@ public class InsightAuthorizationResource {
 			user = ResourceUtility.getUser(request);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, "User session is invalid");
+			errorMap.put(ResourceUtility.ERROR_KEY, "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
@@ -189,7 +187,7 @@ public class InsightAuthorizationResource {
 			SecurityInsightUtils.removeInsightUser(user, existingUserId, appId, insightId);
 		} catch (Exception e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, e.getMessage());
+			errorMap.put(ResourceUtility.ERROR_KEY, e.getMessage());
 			return WebUtility.getResponse(errorMap, 400);
 		}
 		
@@ -213,7 +211,7 @@ public class InsightAuthorizationResource {
 			user = ResourceUtility.getUser(request);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, "User session is invalid");
+			errorMap.put(ResourceUtility.ERROR_KEY, "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
@@ -225,7 +223,7 @@ public class InsightAuthorizationResource {
 			SecurityInsightUtils.setInsightGlobalWithinApp(user, appId, insightId, isPublic);
 		} catch (Exception e) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(ERROR_KEY, e.getMessage());
+			errorMap.put(ResourceUtility.ERROR_KEY, e.getMessage());
 			return WebUtility.getResponse(errorMap, 400);
 		}
 		
