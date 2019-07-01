@@ -28,7 +28,7 @@ public class AppAuthorizationResource {
 	protected ServletContext context;
 	
 	/**
-	 * Get the user insight permissions for a given insight
+	 * Get the user app permission level
 	 * @param request
 	 * @param form
 	 * @return
@@ -59,7 +59,7 @@ public class AppAuthorizationResource {
 	}
 	
 	/**
-	 * Get the user app permissions for a given insight
+	 * Get the app users and their permissions
 	 * @param request
 	 * @param form
 	 * @return
@@ -67,7 +67,7 @@ public class AppAuthorizationResource {
 	@GET
 	@Produces("application/json")
 	@Path("getAppUsers")
-	public Response getInsightUsers(@Context HttpServletRequest request, @QueryParam("appId") String appId) {
+	public Response getAppUsers(@Context HttpServletRequest request, @QueryParam("appId") String appId) {
 		User user = null;
 		try {
 			user = ResourceUtility.getUser(request);
@@ -90,7 +90,7 @@ public class AppAuthorizationResource {
 	}
 	
 	/**
-	 * Add a user to an insight
+	 * Add a user to an app
 	 * @param request
 	 * @param form
 	 * @return
@@ -126,7 +126,7 @@ public class AppAuthorizationResource {
 	}
 	
 	/**
-	 * Edit user permission for an insight
+	 * Edit user permission for an app
 	 * @param request
 	 * @param form
 	 * @return
@@ -162,7 +162,7 @@ public class AppAuthorizationResource {
 	}
 	
 	/**
-	 * Remove user permission for an insight
+	 * Remove user permission for an app
 	 * @param request
 	 * @param form
 	 * @return
@@ -199,7 +199,7 @@ public class AppAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("setAppGlobal")
-	public Response setDbPublic(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+	public Response setAppGlobal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		boolean onlyAdmin = Boolean.parseBoolean(context.getInitParameter(Constants.ADMIN_SET_PUBLIC));
 		if(onlyAdmin) {
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -232,6 +232,8 @@ public class AppAuthorizationResource {
 			return WebUtility.getResponse(errorRet, 500);
 		}
 		
-		return WebUtility.getResponse(true, 200);
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	} 
 }
