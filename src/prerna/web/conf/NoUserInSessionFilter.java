@@ -89,10 +89,20 @@ public class NoUserInSessionFilter implements Filter {
 				}
 
 				// if no user
+				// need to make a check in terms of am I a part of trusted host scheme
+				// basically the RDF_map will have a list of IPs for trusted host who can make a call
+				// when that IP makes a call, we will transfer the session and give the user over
+				// RDF_MAP
+				// Trusted_token	true // says this instance will work with trusted token
+				// Trusted_host <list of ips to accept request from>
+				// Token_Prefix this is an optional piece - I am not going to implement right now
+				
+				
 				if(user == null || (!AbstractSecurityUtils.anonymousUsersEnabled() && user.getLogins().isEmpty()) ) {
 					// do a condition here if the session id request parameter is available
 					// eventually this will be that and the tableau
 					HttpServletRequest req = (HttpServletRequest) arg0; 
+					
 					if(req.getParameter(DBLoader.getSessionIdKey()) != null) {
 						String sessionId = req.getParameter(DBLoader.getSessionIdKey());
 						// create the cookie add it and sent it back
