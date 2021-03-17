@@ -30,10 +30,12 @@ package prerna.semoss.web.app;
 import java.util.HashSet;
 import java.util.Set;
 
+import javax.ws.rs.ApplicationPath;
 import javax.ws.rs.core.Application;
 
 import prerna.semoss.web.services.config.AdminConfigService;
 
+@ApplicationPath("/admin")
 public class AdminApplication extends Application {
 	
    private Set<Object> singletons = new HashSet<Object>();
