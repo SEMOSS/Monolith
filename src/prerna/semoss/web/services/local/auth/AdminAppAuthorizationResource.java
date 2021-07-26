@@ -98,7 +98,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.grantAllApps(userId, permission);
+			adminUtils.grantAllDatabases(userId, permission);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -136,7 +136,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.grantNewUsersAppAccess(appId, permission);
+			adminUtils.grantNewUsersDatabaseAccess(appId, permission);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -206,7 +206,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 		
 		try {
-			adminUtils.addAppUser(newUserId, appId, permission);
+			adminUtils.addDatabaseUser(newUserId, appId, permission);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -249,7 +249,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 		
 		try {
-			adminUtils.addAllAppUsers(appId, permission);
+			adminUtils.addAllDatabaseUsers(appId, permission);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -294,7 +294,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 		
 		try {
-			adminUtils.editAppUserPermission(existingUserId, appId, newPermission);
+			adminUtils.editDatabaseUserPermission(existingUserId, appId, newPermission);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -336,7 +336,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 		
 		try {
-			adminUtils.updateAppUserPermissions(appId, newPermission);
+			adminUtils.updateDatabaseUserPermissions(appId, newPermission);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -380,7 +380,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 		
 		try {
-			adminUtils.removeAppUser(existingUserId, appId);
+			adminUtils.removeDatabaseUser(existingUserId, appId);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -419,7 +419,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.setAppGlobal(appId, isPublic);
+			adminUtils.setDatabaseGlobal(appId, isPublic);
 		} catch (Exception e){
 			logger.error("Stacktrace: ",e);
 			Map<String, String> errorRet = new HashMap<String, String>();
@@ -457,7 +457,7 @@ public class AdminAppAuthorizationResource extends AbstractAdminResource {
 			errorMap.put(ResourceUtility.ERROR_KEY, e.getMessage());
 			return WebUtility.getResponse(errorMap, 401);
 		}
-		List<Map<String, Object>> ret = adminUtils.getAppUsersNoCredentials(appId);
+		List<Map<String, Object>> ret = adminUtils.getDatabaseUsersNoCredentials(appId);
 		return WebUtility.getResponse(ret, 200);
 	}
 	

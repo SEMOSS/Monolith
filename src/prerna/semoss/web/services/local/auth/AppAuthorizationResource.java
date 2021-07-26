@@ -78,7 +78,7 @@ public class AppAuthorizationResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
-		String permission = SecurityAppUtils.getActualUserAppPermission(user, appId);
+		String permission = SecurityAppUtils.getActualUserDatabasePermission(user, appId);
 		if(permission == null) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(), User.getSingleLogginName(user), "is trying to pull permission details for app " + appId + " without having proper access"));
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -114,7 +114,7 @@ public class AppAuthorizationResource {
 		
 		List<Map<String, Object>> ret = null;
 		try {
-			ret = SecurityAppUtils.getAppUsers(user, appId);
+			ret = SecurityAppUtils.getDatabaseUsers(user, appId);
 		} catch (IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(), User.getSingleLogginName(user), "is trying to pull users for app " + appId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -195,7 +195,7 @@ public class AppAuthorizationResource {
 		String newPermission = form.getFirst("permission");
 
 		try {
-			SecurityAppUtils.editAppUserPermission(user, existingUserId, appId, newPermission);
+			SecurityAppUtils.editDatabaseUserPermission(user, existingUserId, appId, newPermission);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(), User.getSingleLogginName(user), "is trying to edit user " + existingUserId + " permissions for app " + appId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -241,7 +241,7 @@ public class AppAuthorizationResource {
 		String appId = form.getFirst("appId");
 
 		try {
-			SecurityAppUtils.removeAppUser(user, existingUserId, appId);
+			SecurityAppUtils.removeDatabaseUser(user, existingUserId, appId);
 		} catch (IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(), User.getSingleLogginName(user), "is trying to remove user " + existingUserId + " from having access to app " + appId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -296,7 +296,7 @@ public class AppAuthorizationResource {
 		String logPublic = isPublic ? " public " : " private";
 
 		try {
-			SecurityAppUtils.setAppGlobal(user, appId, isPublic);
+			SecurityAppUtils.setDatabaseGlobal(user, appId, isPublic);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(), User.getSingleLogginName(user), "is trying to set the app " + appId + logPublic + " without having proper access"));
     		logger.error(Constants.STACKTRACE, e);
@@ -433,7 +433,7 @@ public class AppAuthorizationResource {
 		
 		List<Map<String, Object>> ret = null;
 		try {
-			ret = SecurityAppUtils.getAppUsersNoCredentials(user, appId);
+			ret = SecurityAppUtils.getDatabaseUsersNoCredentials(user, appId);
 		} catch (IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(), User.getSingleLogginName(user), " is trying to pull users for " + appId + " that do not have credentials without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
