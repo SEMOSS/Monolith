@@ -25,6 +25,7 @@ import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/admin/app")
+@Deprecated
 public class AdminDatabaseAuthorizationResource extends AbstractAdminResource {
 
 	private static final Logger logger = LogManager.getLogger(AdminDatabaseAuthorizationResource.class);

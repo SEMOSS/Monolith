@@ -28,6 +28,7 @@ import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/app")
+@Deprecated
 public class DatabaseAuthorizationResource {
 
 	private static final Logger logger = LogManager.getLogger(DatabaseAuthorizationResource.class);
@@ -43,7 +44,7 @@ public class DatabaseAuthorizationResource {
 	@GET
 	@Produces("application/json")
 	@Path("getApps")
-	public Response getUserApps(@Context HttpServletRequest request, @QueryParam("databaseId") String databaseId) {
+	public Response getApps(@Context HttpServletRequest request, @QueryParam("databaseId") String databaseId) {
 		User user = null;
 		try {
 			user = ResourceUtility.getUser(request);
