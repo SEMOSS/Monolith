@@ -35,6 +35,7 @@ import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/database")
+@Deprecated
 public class DatabaseAuthorizationResource2 {
 
 	private static final Logger logger = LogManager.getLogger(DatabaseAuthorizationResource2.class);
@@ -146,7 +147,7 @@ public class DatabaseAuthorizationResource2 {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
-		String permission = SecurityEngineUtils.getActualUserDatabasePermission(user, databaseId);
+		String permission = SecurityEngineUtils.getActualUserEnginePermission(user, databaseId);
 		if(permission == null) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to pull permission details for database " + databaseId + " without having proper access"));
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -183,8 +184,8 @@ public class DatabaseAuthorizationResource2 {
 		
 		Map<String, Object> ret = new HashMap<String, Object>();
 		try {
-			List<Map<String, Object>> members = SecurityEngineUtils.getDatabaseUsers(user, databaseId, userId, permission, limit, offset);
-			long totalMembers = SecurityEngineUtils.getDatabaseUsersCount(user, databaseId, userId, permission);
+			List<Map<String, Object>> members = SecurityEngineUtils.getEngineUsers(user, databaseId, userId, permission, limit, offset);
+			long totalMembers = SecurityEngineUtils.getEngineUsersCount(user, databaseId, userId, permission);
 			ret.put("totalMembers", totalMembers);
 			ret.put("members", members);
 		} catch (IllegalAccessException e) {
@@ -223,7 +224,7 @@ public class DatabaseAuthorizationResource2 {
 		String databaseId = form.getFirst("databaseId");
 		String permission = form.getFirst("permission");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to add users for database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -231,7 +232,7 @@ public class DatabaseAuthorizationResource2 {
 		}
 		
 		try {
-			SecurityEngineUtils.addDatabaseUser(user, newUserId, databaseId, permission);
+			SecurityEngineUtils.addEngineUser(user, newUserId, databaseId, permission);
 		} catch (Exception e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to add users for database " + databaseId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -270,7 +271,7 @@ public class DatabaseAuthorizationResource2 {
 		
 		String databaseId = form.getFirst("databaseId");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to add user permissions to database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -280,7 +281,7 @@ public class DatabaseAuthorizationResource2 {
 		// adding user permissions in bulk
 		List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
 		try {
-			SecurityEngineUtils.addDatabaseUserPermissions(user, databaseId, permission);
+			SecurityEngineUtils.addEngineUserPermissions(user, databaseId, permission);
 		} catch (Exception e) {
 			logger.error(Constants.STACKTRACE, e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -321,7 +322,7 @@ public class DatabaseAuthorizationResource2 {
 		String databaseId = form.getFirst("databaseId");
 		String newPermission = form.getFirst("permission");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to edit user " + existingUserId + " permissions for database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -329,7 +330,7 @@ public class DatabaseAuthorizationResource2 {
 		}
 		
 		try {
-			SecurityEngineUtils.editDatabaseUserPermission(user, existingUserId, databaseId, newPermission);
+			SecurityEngineUtils.editEngineUserPermission(user, existingUserId, databaseId, newPermission);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to edit user " + existingUserId + " permissions for database " + databaseId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -374,7 +375,7 @@ public class DatabaseAuthorizationResource2 {
 
 		String databaseId = form.getFirst("databaseId");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to edit user permissions for database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -383,7 +384,7 @@ public class DatabaseAuthorizationResource2 {
 
 		List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
 		try {
-			SecurityEngineUtils.editDatabaseUserPermissions(user, databaseId, requests);
+			SecurityEngineUtils.editEngineUserPermissions(user, databaseId, requests);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to edit user permissions for database " + databaseId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -428,7 +429,7 @@ public class DatabaseAuthorizationResource2 {
 		String existingUserId = form.getFirst("id");
 		String databaseId = form.getFirst("databaseId");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to remove user " + existingUserId + " from having access to database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -436,7 +437,7 @@ public class DatabaseAuthorizationResource2 {
 		}
 		
 		try {
-			SecurityEngineUtils.removeDatabaseUser(user, existingUserId, databaseId);
+			SecurityEngineUtils.removeEngineUser(user, existingUserId, databaseId);
 		} catch (IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to remove user " + existingUserId + " from having access to database " + databaseId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -482,7 +483,7 @@ public class DatabaseAuthorizationResource2 {
 		List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
 		String databaseId = form.getFirst("databaseId");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to remove users from having access to database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -490,7 +491,7 @@ public class DatabaseAuthorizationResource2 {
 		}
 		
 		try {
-			SecurityEngineUtils.removeDatabaseUsers(user, ids, databaseId);
+			SecurityEngineUtils.removeEngineUsers(user, ids, databaseId);
 		} catch (IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to remove users from having access to database " + databaseId + " without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -538,7 +539,7 @@ public class DatabaseAuthorizationResource2 {
 		String logPublic = isPublic ? " public " : " private";
 
 		boolean legacyAdminOnly = Boolean.parseBoolean(context.getInitParameter(Constants.ADMIN_SET_PUBLIC));
-		if ( (legacyAdminOnly || AbstractSecurityUtils.adminOnlyDbSetPublic()) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if ( (legacyAdminOnly || AbstractSecurityUtils.adminOnlyEngineSetPublic()) && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to set the database " + databaseId + logPublic + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -546,7 +547,7 @@ public class DatabaseAuthorizationResource2 {
 		}
 		
 		try {
-			SecurityEngineUtils.setDatabaseGlobal(user, databaseId, isPublic);
+			SecurityEngineUtils.setEngineGlobal(user, databaseId, isPublic);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to set the database " + databaseId + logPublic + " without having proper access"));
     		logger.error(Constants.STACKTRACE, e);
@@ -593,7 +594,7 @@ public class DatabaseAuthorizationResource2 {
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
 		String logDiscoverable = isDiscoverable ? " discoverable " : " not discoverable";
 
-		if (AbstractSecurityUtils.adminOnlyDbSetPublic() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineSetPublic() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to set the database " + databaseId + logDiscoverable + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "User session is invalid");
@@ -601,7 +602,7 @@ public class DatabaseAuthorizationResource2 {
 		}
 		
 		try {
-			SecurityEngineUtils.setDatabaseDiscoverable(user, databaseId, isDiscoverable);
+			SecurityEngineUtils.setEngineDiscoverable(user, databaseId, isDiscoverable);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to set the database " + databaseId + logDiscoverable + " without having proper access"));
     		logger.error(Constants.STACKTRACE, e);
@@ -649,7 +650,7 @@ public class DatabaseAuthorizationResource2 {
 		String logVisible = visible ? " visible " : " not visible";
 
 		try {
-			SecurityEngineUtils.setDbVisibility(user, databaseId, visible);
+			SecurityEngineUtils.setEngineVisibility(user, databaseId, visible);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to set the database " + databaseId + logVisible + " without having proper access"));
     		logger.error(Constants.STACKTRACE, e);
@@ -695,7 +696,7 @@ public class DatabaseAuthorizationResource2 {
 		String logFavorited = isFavorite ? " favorited " : " not favorited";
 
 		try {
-			SecurityEngineUtils.setDbFavorite(user, databaseId, isFavorite);
+			SecurityEngineUtils.setEngineFavorite(user, databaseId, isFavorite);
 		} catch(IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to set the database " + databaseId + logFavorited + " without having proper access"));
     		logger.error(Constants.STACKTRACE, e);
@@ -738,7 +739,7 @@ public class DatabaseAuthorizationResource2 {
 		
 		List<Map<String, Object>> ret = null;
 		try {
-			ret = SecurityEngineUtils.getDatabaseUsersNoCredentials(user, databaseId);
+			ret = SecurityEngineUtils.getEngineUsersNoCredentials(user, databaseId);
 		} catch (IllegalAccessException e) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), " is trying to pull users for " + databaseId + " that do not have credentials without having proper access"));
 			logger.error(Constants.STACKTRACE, e);
@@ -772,7 +773,7 @@ public class DatabaseAuthorizationResource2 {
 		
 		String databaseId = form.getFirst("databaseId");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to approve user access to database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
@@ -826,7 +827,7 @@ public class DatabaseAuthorizationResource2 {
 		
 		String databaseId = form.getFirst("databaseId");
 
-		if (AbstractSecurityUtils.adminOnlyDbAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (AbstractSecurityUtils.adminOnlyEngineAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 			logger.warn(ResourceUtility.getLogMessage(request, request.getSession(false), User.getSingleLogginName(user), "is trying to deny user access to database " + databaseId + " but is not an admin"));
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(ResourceUtility.ERROR_KEY, "This functionality is limited to only admins");
