@@ -1,5 +1,6 @@
 package prerna.semoss.web.services.local.auth;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,11 +24,13 @@ import com.google.gson.Gson;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.engine.api.IDatabase;
 import prerna.semoss.web.services.local.ResourceUtility;
 import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/admin/database")
+@Deprecated
 public class AdminDatabaseAuthorizationResource2 extends AbstractAdminResource {
 
 	private static final Logger logger = LogManager.getLogger(AdminDatabaseAuthorizationResource2.class);
@@ -57,7 +60,9 @@ public class AdminDatabaseAuthorizationResource2 extends AbstractAdminResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 		
-		return WebUtility.getResponse(adminUtils.getAllDatabaseSettings(databaseId), 200);
+		List<String> eTypes = new ArrayList<>();
+		eTypes.add(IDatabase.CATALOG_TYPE);
+		return WebUtility.getResponse(adminUtils.getAllEngineSettings(databaseId, eTypes), 200);
 	}
 	
 	@POST
@@ -78,7 +83,7 @@ public class AdminDatabaseAuthorizationResource2 extends AbstractAdminResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		return WebUtility.getResponse(adminUtils.getAllUserDbs(userId), 200);
+		return WebUtility.getResponse(adminUtils.getAllUserEngines(userId), 200);
 	}
 	
 	@POST
