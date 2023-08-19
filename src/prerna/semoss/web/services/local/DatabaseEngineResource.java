@@ -48,7 +48,7 @@ import prerna.util.Utility;
 import prerna.util.insight.TextToGraphic;
 import prerna.web.services.util.WebUtility;
 
-@Path("/app-{databaseId}")
+@Path("/database-{databaseId}")
 public class DatabaseEngineResource {
 
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
