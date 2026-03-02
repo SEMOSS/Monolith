@@ -80,7 +80,6 @@ public class OpenAIFilter implements Filter {
 			}
 		}
 
-		// This is a unique format we use when calling SEMOSS directly from OpenAI
 		// We pass our access key and secret key in an f string separated by a colon
 		// (ex. f"{access_key}:{secret_key}") in the api_key parameter
 		// OpenAI sets this as the "Bearer " authorization
