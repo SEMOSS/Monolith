@@ -20,6 +20,14 @@ rm -rf target/docker-js
 cp -R ../Semoss/js target/docker-js
 rm -rf target/docker-js/node_env/node_modules
 
+echo "Staging Semoss py folder (excluding install_config and caches)..."
+rm -rf target/docker-py
+mkdir -p target/docker-py
+tar -C ../Semoss/py \
+  --exclude='./install_config' \
+  --exclude='__pycache__' \
+  -cf - . | tar -C target/docker-py -xf -
+
 # Build Docker image from parent directory to access target folder
 echo "Building Docker image..."
 docker build --no-cache -f local-docker-testing/Dockerfile -t local-monolith .
