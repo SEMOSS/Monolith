@@ -2,6 +2,18 @@ name: local-monolith-with-postgres-minio-zk
 
 # shared environment for every semoss node in the cluster
 x-semoss-env: &semoss-env
+  SANDBOX_MODE: 'NAMESPACE'
+  SANDBOX_IO_DIR: '/opt/semoss-sandbox'
+  #SANDBOX_ALLOW_NETWORK: 'true'
+  #NAMESPACE_SHARE_INSIGHT_CACHE: 'false'
+  #NAMESPACE_PID_NAMESPACE: 'true'
+  #NAMESPACE_REQUIRE_RO: 'true'
+  #NAMESPACE_MASK_BINARIES: 'false'
+  #NAMESPACE_MINIMAL_ETC: 'false'
+  NAMESPACE_BASE_RO_PATHS: ''
+  NAMESPACE_BINARY_ALLOWLIST: ''
+  NAMESPACE_ETC_ALLOWLIST: ''
+
   SETSOCIAL: 'true'
   # should not use native for production use cases, instead integrate with external SSO
   ENABLE_NATIVE: 'true'
@@ -119,7 +131,15 @@ x-semoss-env: &semoss-env
 x-semoss-service: &semoss-service
   image: local-monolith
   user: "1001:1001"
-  command: /bin/bash -c "runCS.sh"
+  command: >
+    /bin/bash -c "
+    sed -i '1a SANDBOX_ALLOW_NETWORK\ttrue' /opt/semosshome/RDF_Map.prop;
+    sed -i '1i NAMESPACE_SHARE_INSIGHT_CACHE\tfalse' /opt/semosshome/RDF_Map.prop;
+    sed -i '1i NAMESPACE_PID_NAMESPACE\ttrue' /opt/semosshome/RDF_Map.prop;
+    sed -i '1i NAMESPACE_REQUIRE_RO\ttrue' /opt/semosshome/RDF_Map.prop;
+    sed -i '1i NAMESPACE_MASK_BINARIES\tfalse' /opt/semosshome/RDF_Map.prop;
+    sed -i '1i NAMESPACE_MINIMAL_ETC\tfalse' /opt/semosshome/RDF_Map.prop;
+    runCS.sh"
   depends_on:
     db:
       condition: service_healthy
@@ -129,6 +149,10 @@ x-semoss-service: &semoss-service
       condition: service_healthy
   networks:
     - mynetwork
+  tmpfs:
+    - /opt/semoss-sandbox:rw,mode=1777
+  security_opt:
+    - seccomp=unconfined
 
 services:
   semoss1:

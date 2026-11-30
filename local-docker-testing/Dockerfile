@@ -47,6 +47,8 @@ RUN set -eux; \
 
 COPY --chown=default:root target/docker-js /opt/semosshome/js
 
+COPY --chown=default:root target/docker-py/ /opt/semosshome/py/
+
 # Install the curated packages at build time and seed the RDF_Map opt-in
 # default (false) so the compose file can flip it the same way the
 # semoss-artifacts env passthrough scripts do (sed against an existing line).
