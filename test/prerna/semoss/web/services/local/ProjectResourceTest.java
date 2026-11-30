@@ -81,6 +81,7 @@ import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
+import prerna.engine.impl.SmssEditCopy;
 import prerna.notifications.NotificationDbUtils;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -110,6 +111,7 @@ class ProjectResourceTest {
 	Path tempDir;
 
 	private final User user = mock(User.class);
+	private IProject edited;
 
 	/**
 	 * Mocks {@link Utility} so the named methods return the given values and every
@@ -249,12 +251,21 @@ class ProjectResourceTest {
 		IProject project = project("Portal");
 		when(project.getSmssFilePath()).thenReturn(smss.toString());
 		when(project.getSmssProp()).thenReturn(props);
+		when(project.getEngineId()).thenReturn("p1");
+		when(project.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.PROJECT);
+		this.edited = project;
 		return project;
 	}
 
+	/**
+	 * A save of the smss made from the copy of it as it is now: it hands back the
+	 * hash that copy came with.
+	 */
 	private HttpServletRequest smssRequest(String smss) {
 		HttpServletRequest request = signedInRequest();
 		when(request.getParameter("smss")).thenReturn(smss);
+		when(request.getParameter(SmssEditCopy.SMSS_HASH))
+				.thenAnswer(invocation -> this.edited == null ? null : SmssEditCopy.read(this.edited).getSmssHash());
 		return request;
 	}
 
@@ -355,7 +366,8 @@ class ProjectResourceTest {
 			s.utilityValues.put("isNotificationDatabaseEnabled", true);
 			String updated = CURRENT_SMSS.replace("old", "new");
 
-			assertBody(new ProjectResource().updateSmssFile(smssRequest(updated), "p1"), 200, "{\"success\":true}");
+			assertBody(new ProjectResource().updateSmssFile(smssRequest(updated), "p1"), 200,
+					"\"smssHash\":\"" + SmssEditCopy.read(project).getSmssHash() + "\"");
 
 			assertEquals(updated, Files.readString(smss));
 			verify(project).close();
@@ -366,6 +378,100 @@ class ProjectResourceTest {
 					any(), any()));
 			s.email.verify(() -> EmailUtility.sendSmssUpdateEmailNotification(this.user, "p1",
 					EmailUtility.RESOURCE_TYPE.PROJECT));
+		}
+	}
+
+	@Test
+	void savesAChangedProjectDisplayNameAsTheOwner() throws Exception {
+		try (Statics s = new Statics()) {
+			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
+			s.admin.when(() -> SecurityAdminUtils.getInstance(this.user)).thenReturn(adminUtils);
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			IProject project = projectWithSmss(this.tempDir.resolve("p1.smss"));
+			s.utilityValues.put("getProject", project);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+
+			assertBody(
+					new ProjectResource().updateSmssFile(
+							smssRequest(CURRENT_SMSS + "PROJECT_DISPLAY_NAME\tCustomer Portal\n"), "p1"),
+					200, "\"success\":true");
+
+			s.projects.verify(() -> SecurityProjectUtils.setProjectDisplayName(this.user, "p1", "Customer Portal"));
+			Mockito.verifyNoInteractions(adminUtils);
+		}
+	}
+
+	@Test
+	void leavesTheProjectDisplayNameAloneWhenTheSaveKeepsItOrLeavesItBlank() throws Exception {
+		try (Statics s = new Statics()) {
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			IProject project = projectWithSmss(this.tempDir.resolve("p1.smss"));
+			project.getSmssProp().put(Constants.PROJECT_DISPLAY_NAME, "Customer Portal");
+			s.utilityValues.put("getProject", project);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+
+			for (String saved : new String[] { CURRENT_SMSS, CURRENT_SMSS + "PROJECT_DISPLAY_NAME\tCustomer Portal\n",
+					CURRENT_SMSS + "PROJECT_DISPLAY_NAME\t \n" }) {
+				assertEquals(200, new ProjectResource().updateSmssFile(smssRequest(saved), "p1").getStatus());
+			}
+			s.projects.verify(() -> SecurityProjectUtils.setProjectDisplayName(any(), any(), any()), never());
+		}
+	}
+
+	@Test
+	void savesTheProjectDisplayNameInAdminModeForAnAdminSave() throws Exception {
+		try (Statics s = new Statics()) {
+			IProject project = projectWithSmss(this.tempDir.resolve("p1.smss"));
+			s.utilityValues.put("getProject", project);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
+
+			ProjectResource.saveSmssFile(this.user, adminUtils, "p1",
+					CURRENT_SMSS + "PROJECT_DISPLAY_NAME\tCustomer Portal\n", SmssEditCopy.read(project).getSmssHash());
+
+			verify(adminUtils).setProjectDisplayName("p1", "Customer Portal");
+			s.projects.verify(() -> SecurityProjectUtils.setProjectDisplayName(any(), any(), any()), never());
+		}
+	}
+
+	@Test
+	void keepsTheSavedProjectSmssWhenTheDisplayNameCannotBeSaved() throws Exception {
+		try (Statics s = new Statics()) {
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			s.projects.when(() -> SecurityProjectUtils.setProjectDisplayName(this.user, "p1", "Customer Portal"))
+					.thenThrow(new IllegalArgumentException("An error occurred updating the project display name"));
+			Path smss = this.tempDir.resolve("p1.smss");
+			IProject project = projectWithSmss(smss);
+			s.utilityValues.put("getProject", project);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+			String updated = CURRENT_SMSS + "PROJECT_DISPLAY_NAME\tCustomer Portal\n";
+
+			assertBody(new ProjectResource().updateSmssFile(smssRequest(updated), "p1"), 200, "\"success\":true");
+
+			assertEquals(updated, Files.readString(smss));
+			s.cluster.verify(() -> ClusterUtil.pushProjectSmss("p1"));
+		}
+	}
+
+	@Test
+	void refusesAProjectSaveFromAnOlderCopyWith409() throws Exception {
+		try (Statics s = new Statics()) {
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			IProject project = projectWithSmss(smss);
+			s.utilityValues.put("getProject", project);
+			String olderHash = SmssEditCopy.read(project).getSmssHash();
+			String newer = CURRENT_SMSS.replace("old", "newer");
+			Files.writeString(smss, newer);
+			HttpServletRequest request = signedInRequest();
+			when(request.getParameter("smss")).thenReturn(CURRENT_SMSS.replace("old", "mine"));
+			when(request.getParameter(SmssEditCopy.SMSS_HASH)).thenReturn(olderHash);
+
+			Response response = new ProjectResource().updateSmssFile(request, "p1");
+
+			assertBody(response, 409, "\"" + ResourceUtility.ERROR_CODE + "\":\"" + SmssEditCopy.SMSS_CHANGED + "\"");
+			assertEquals(newer, Files.readString(smss));
+			verify(project, never()).close();
 		}
 	}
 
@@ -435,7 +541,8 @@ class ProjectResourceTest {
 			HttpServletRequest badBody = signedInRequest();
 			when(badBody.getReader()).thenReturn(new BufferedReader(new StringReader("[1,2]")));
 
-			assertBody(new ProjectResource().runReactor(unknown, "p1", "Missing"), 400, "Could not find custom reactor");
+			assertBody(new ProjectResource().runReactor(unknown, "p1", "Missing"), 400,
+					"Could not find custom reactor");
 			assertEquals(400, new ProjectResource().runReactor(badBody, "p1", "Hello").getStatus());
 		}
 	}
@@ -495,8 +602,9 @@ class ProjectResourceTest {
 		try (Statics s = new Statics()) {
 			assertBody(new ProjectResource().getProjectLandingPage(freshRequest(), signedInRequest(), "a/b"), 400,
 					"Invalid project id");
-			assertBody(new ProjectResource().getProjectLandingPage(freshRequest(), mock(HttpServletRequest.class),
-					"p1"), 401, "User session is invalid");
+			assertBody(
+					new ProjectResource().getProjectLandingPage(freshRequest(), mock(HttpServletRequest.class), "p1"),
+					401, "User session is invalid");
 			assertBody(new ProjectResource().getProjectLandingPage(freshRequest(), signedInRequest(), "p1"), 401,
 					"Project p1 does not exist or user does not have access");
 		}
@@ -564,8 +672,9 @@ class ProjectResourceTest {
 
 			assertEquals(200, response.getStatus());
 			assertEquals("console.log(1);", response.getEntity());
-			assertBody(new ProjectResource().downloadProjectAsset(freshRequest(), signedInRequest(), "p1",
-					"missing.js"), 404, "No file found");
+			assertBody(
+					new ProjectResource().downloadProjectAsset(freshRequest(), signedInRequest(), "p1", "missing.js"),
+					404, "No file found");
 		}
 	}
 
@@ -683,8 +792,9 @@ class ProjectResourceTest {
 			s.projects.when(() -> SecurityProjectUtils.userCanViewProject(this.user, "p1")).thenReturn(true);
 			s.utilityValues.put("getProject", project("Portal"));
 			Path version = Files.createDirectories(this.tempDir.resolve("version"));
-			s.engines.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, "p1",
-					"Portal")).thenReturn(version.toString());
+			s.engines.when(
+					() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, "p1", "Portal"))
+					.thenReturn(version.toString());
 			File stockImage = Files.writeString(this.tempDir.resolve("stock.svg"), "<svg/>").toFile();
 			s.stock.when(() -> DefaultImageGeneratorUtil.getStockImageForPath(anyString(), any()))
 					.thenReturn(stockImage);
@@ -733,13 +843,12 @@ class ProjectResourceTest {
 			s.utilityValues.put("getProject", project("Portal"));
 			Path version = Files.createDirectories(this.tempDir.resolve("version"));
 			s.assets.when(() -> AssetUtility.getProjectVersionFolder("Portal", "p1")).thenReturn(version.toString());
-			File plain = Files.write(Files.createDirectories(version.resolve("i1")).resolve("image.png"), PNG)
-					.toFile();
+			File plain = Files.write(Files.createDirectories(version.resolve("i1")).resolve("image.png"), PNG).toFile();
 			Path paramFolder = Files.createDirectories(version.resolve("i1/params/region-east"));
 			File withParams = Files.write(paramFolder.resolve("image.png"), PNG).toFile();
 
-			Response noParams = new ProjectResource().downloadInsightImage(freshRequest(), signedInRequest(), "p1", "i1",
-					"undefined");
+			Response noParams = new ProjectResource().downloadInsightImage(freshRequest(), signedInRequest(), "p1",
+					"i1", "undefined");
 			Response params = new ProjectResource().downloadInsightImage(freshRequest(), signedInRequest(), "p1", "i1",
 					"region-east");
 
@@ -786,8 +895,8 @@ class ProjectResourceTest {
 	@Test
 	void answersNoSuchInsightForAnUnknownJdbcInsight() throws IOException {
 		try (Statics s = new Statics()) {
-			assertEquals("\"No such insight\"",
-					body(new ProjectResource().getJDBCJsonOutput(null, "missing", "SELECT 1", signedInRequest(), null)));
+			assertEquals("\"No such insight\"", body(
+					new ProjectResource().getJDBCJsonOutput(null, "missing", "SELECT 1", signedInRequest(), null)));
 			assertEquals("\"No such insight\"",
 					body(new ProjectResource().getJDBCCSVOutput(null, "missing", "SELECT 1", signedInRequest(), null)));
 		}
@@ -803,8 +912,8 @@ class ProjectResourceTest {
 			when(insight.query("SELECT * FROM FRAME_1", "FRAME_1")).thenReturn(output);
 			storeSessionInsight(s, insight);
 
-			String json = body(
-					new ProjectResource().getJDBCJsonOutput(null, "i1", "SELECT * FROM FRAME_1", signedInRequest(), null));
+			String json = body(new ProjectResource().getJDBCJsonOutput(null, "i1", "SELECT * FROM FRAME_1",
+					signedInRequest(), null));
 
 			assertTrue(json.contains("\"INSIGHT_INSTANCE\":\"i1\""), json);
 			assertTrue(json.contains("\"data\":[1]"), json);
@@ -820,8 +929,8 @@ class ProjectResourceTest {
 			when(insight.query(anyString(), eq(null))).thenReturn(new HashMap<>(Map.of("frame", "default")));
 			storeSessionInsight(s, insight);
 
-			String named = body(new ProjectResource().getJDBCJsonOutput(null, "i1",
-					"select a from costs where b > 1", signedInRequest(), null));
+			String named = body(new ProjectResource().getJDBCJsonOutput(null, "i1", "select a from costs where b > 1",
+					signedInRequest(), null));
 			String unnamed = body(new ProjectResource().getJDBCJsonOutput(null, "i1", "select 1 from other",
 					signedInRequest(), null));
 
@@ -888,8 +997,7 @@ class ProjectResourceTest {
 			when(insight.getRdbmsId()).thenReturn("abc-1");
 			storeSessionInsight(s, insight);
 
-			new ProjectResource().getJDBCOutput(null, "i1", "SELECT * FROM \"abc_1\".F", null, signedInRequest(),
-					null);
+			new ProjectResource().getJDBCOutput(null, "i1", "SELECT * FROM \"abc_1\".F", null, signedInRequest(), null);
 
 			verify(insight).query("SELECT * FROM F", null);
 		}

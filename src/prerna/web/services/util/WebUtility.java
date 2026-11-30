@@ -86,6 +86,7 @@ import prerna.auth.User;
 import prerna.logging.SemossLogUtils;
 import prerna.om.ThreadStore;
 import prerna.security.SecretRedactor;
+import prerna.security.SessionIds;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.FstUtil;
@@ -297,7 +298,7 @@ public final class WebUtility {
 				if (addHeaders != null && !addHeaders.isEmpty()) {
 					for (int i = 0; i < addHeaders.size(); i++) {
 						String[] headerInfo = addHeaders.get(i);
-						builder.header(headerInfo[0], headerInfo[1]);
+						builder.header(responseHeaderValue(headerInfo[0]), responseHeaderValue(headerInfo[1]));
 					}
 				}
 				if (cookies != null && cookies.length > 0) {
@@ -307,7 +308,7 @@ public final class WebUtility {
 					for (NewCookie cookie : cookies) {
 						// add the cookie to the header
 						// with the SameSite Strict tag
-						builder.header("Set-Cookie", convertCookieToHeader(cookie));
+						builder.header("Set-Cookie", responseHeaderValue(convertCookieToHeader(cookie)));
 					}
 				}
 				return builder.build();
@@ -442,6 +443,11 @@ public final class WebUtility {
 			}
 		}
 		return null;
+	}
+
+	// strips CR/LF/NUL from a response header value without HTML-encoding it
+	public static String responseHeaderValue(String value) {
+		return value == null ? null : value.replace("\r", "").replace("\n", "").replace("\0", "");
 	}
 
 	/**
@@ -964,7 +970,7 @@ public final class WebUtility {
 	 */
 	public static void loggingContextLoginEvent(HttpSession session) {
 		if (session != null) {
-			ThreadContext.put(SemossLogUtils.SESSION_ID, session.getId());
+			ThreadContext.put(SemossLogUtils.SESSION_ID, SessionIds.hash(session.getId()));
 
 			User user = (User) session.getAttribute(Constants.SESSION_USER);
 			if (user != null) {
