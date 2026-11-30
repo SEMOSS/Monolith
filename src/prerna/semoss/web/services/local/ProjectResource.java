@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.Vector;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -77,11 +78,13 @@ import jakarta.ws.rs.core.Response.ResponseBuilder;
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.engine.impl.SmssEditCopy;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -98,10 +101,12 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.upload.CatalogImageUploader;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
+import prerna.util.ContentChangedException;
 import prerna.util.DefaultImageGeneratorUtil;
 import prerna.util.EmailUtility;
 import prerna.util.EngineUtility;
 import prerna.util.NotificationConstants;
+import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
 import prerna.web.requests.OverrideParametersServletRequest;
 import prerna.web.services.util.CatalogImageResponse;
@@ -165,40 +170,69 @@ public class ProjectResource {
 		}
 		if (!SecurityProjectUtils.userIsOwner(user, projectId)) {
 			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put("error", "Project " + projectId
-					+ " does not exist or user does not have permissions to update the smss of the project. "
-					+ "User must be the owner to perform this function.");
+			errorMap.put("error",
+					"Project " + projectId
+							+ " does not exist or user does not have permissions to update the smss of the project. "
+							+ "User must be the owner to perform this function.");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
 		try {
-			return WebUtility.getResponse(saveSmssFile(user, projectId, request.getParameter("smss")), 200);
+			return WebUtility.getResponse(saveSmssFile(user, null, projectId, request.getParameter("smss"),
+					request.getParameter(SmssEditCopy.SMSS_HASH)), 200);
+		} catch (ContentChangedException e) {
+			return ResourceUtility.changedResponse(e);
 		} catch (IllegalArgumentException e) {
 			return ResourceUtility.errorResponse(e.getMessage(), 400);
 		}
 	}
 
 	/**
-	 * Saves new smss content for a project and opens the project again with it.
+	 * Saves new smss content for a project and opens the project again with it. The
+	 * save is made from the copy of the smss the user read: it goes through only
+	 * while the smss is still as that copy was ({@link SmssEditCopy}), and holds
+	 * the project's lock so no other save comes between the check and the write.
 	 * The hidden values the new content left untouched are kept, and the smss file
 	 * is put back as it was when the project does not open with the new content.
-	 * The caller has checked that the user may update the project: its owner, or
-	 * an admin through the admin endpoint.
+	 * Once the save goes through, a changed {@code PROJECT_DISPLAY_NAME} is also
+	 * saved to the security database, which catalog listings, page headers and
+	 * search read the name from. The caller has checked that the user may update
+	 * the project: its owner, or an admin through the admin endpoint.
 	 *
 	 * @param user           the user saving the smss, for the notification
+	 * @param adminUtils     the admin utilities when an admin saves through the
+	 *                       admin endpoint, which saves a changed display name in
+	 *                       admin mode; null when the project's owner saves
 	 * @param projectId      the project
 	 * @param newSmssContent the new content of the smss file
-	 * @return the response body, which says the save went through
-	 * @throws IllegalArgumentException when the content cannot be saved, with the
-	 *                                  reason
+	 * @param smssHash       the hash that came with the copy the user edited
+	 * @return the response body, which says the save went through and carries the
+	 *         new {@code smssHash}
+	 * @throws ContentChangedException  when the smss changed since that copy was
+	 *                                  read
+	 * @throws IllegalArgumentException when the content cannot be saved or no hash
+	 *                                  is given, with the reason
 	 */
-	public static Map<String, Object> saveSmssFile(User user, String projectId, String newSmssContent) {
+	public static Map<String, Object> saveSmssFile(User user, SecurityAdminUtils adminUtils, String projectId,
+			String newSmssContent, String smssHash) {
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
+		try {
+			return saveSmssFileWhileLocked(user, adminUtils, projectId, newSmssContent, smssHash);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	private static Map<String, Object> saveSmssFileWhileLocked(User user, SecurityAdminUtils adminUtils,
+			String projectId, String newSmssContent, String smssHash) {
 		IProject project = Utility.getProject(projectId);
 		String currentSmssFileLocation = project.getSmssFilePath();
 		File currentSmssFile = new File(currentSmssFileLocation);
 		if (!currentSmssFile.exists() || !currentSmssFile.isFile()) {
 			throw new IllegalArgumentException("Could not find current project smss file");
 		}
+		SmssEditCopy.requireCurrent(project, smssHash);
 
 		// using the current smss properties
 		// and the new file contents
@@ -206,6 +240,8 @@ public class ProjectResource {
 		Properties currentSmssProperties = project.getSmssProp();
 		String unconcealedNewSmssContent = SmssUtilities.unconcealSmssSensitiveInfo(newSmssContent,
 				currentSmssProperties);
+		String oldDisplayName = currentSmssProperties.getProperty(Constants.PROJECT_DISPLAY_NAME);
+		String newDisplayName;
 
 		// validate the new SMSS
 		// that the user is not doing something they cannot do
@@ -215,9 +251,9 @@ public class ProjectResource {
 			if (!newProp.get(Constants.PROJECT).equals(currentSmssProperties.get(Constants.PROJECT))
 					|| !newProp.get(Constants.PROJECT_ALIAS).equals(currentSmssProperties.get(Constants.PROJECT_ALIAS))
 					|| !newProp.get(Constants.PROJECT_TYPE).equals(currentSmssProperties.get(Constants.PROJECT_TYPE))) {
-				throw new IllegalArgumentException(
-						"The project id, project name, and project type cannot be changed");
+				throw new IllegalArgumentException("The project id, project name, and project type cannot be changed");
 			}
+			newDisplayName = newProp.getProperty(Constants.PROJECT_DISPLAY_NAME);
 		}
 
 		// read the current smss as text in case of an error
@@ -256,6 +292,7 @@ public class ProjectResource {
 			throw new IllegalArgumentException(
 					"An error occurred initializing the new project details. Detailed message = " + e.getMessage());
 		}
+		syncDisplayNameToSecurityDb(user, adminUtils, projectId, oldDisplayName, newDisplayName);
 
 		// push to cloud
 		ClusterUtil.pushProjectSmss(projectId);
@@ -271,7 +308,40 @@ public class ProjectResource {
 
 		Map<String, Object> success = new HashMap<>();
 		success.put("success", true);
+		success.put(SmssEditCopy.SMSS_HASH, SmssEditCopy.read(project).getSmssHash());
 		return success;
+	}
+
+	/**
+	 * Saves the display name from a saved smss to the security database, where
+	 * catalog listings, page headers and search read it, when the
+	 * {@code PROJECT_DISPLAY_NAME} value changed and is not blank. The smss is
+	 * already saved when this runs, so a failure is logged and the save still goes
+	 * through.
+	 *
+	 * @param user           the user who saved the smss
+	 * @param adminUtils     the admin utilities for an admin's save, or null for
+	 *                       the owner's
+	 * @param projectId      the project
+	 * @param oldDisplayName the display name in the smss before the save
+	 * @param newDisplayName the display name in the saved smss
+	 */
+	private static void syncDisplayNameToSecurityDb(User user, SecurityAdminUtils adminUtils, String projectId,
+			String oldDisplayName, String newDisplayName) {
+		if (newDisplayName == null || newDisplayName.isBlank() || newDisplayName.equals(oldDisplayName)) {
+			return;
+		}
+		try {
+			if (adminUtils != null) {
+				adminUtils.setProjectDisplayName(projectId, newDisplayName);
+			} else {
+				SecurityProjectUtils.setProjectDisplayName(user, projectId, newDisplayName);
+			}
+		} catch (Exception e) {
+			classLogger.error(
+					"Saved the smss of project {} but could not save its display name to the security database",
+					projectId, e);
+		}
 	}
 
 	@POST
@@ -691,7 +761,7 @@ public class ProjectResource {
 			EntityTag etag = new EntityTag(Integer.toHexString(exportFile.getAbsolutePath().hashCode()) + "-"
 					+ exportFile.lastModified() + "-" + exportFile.length());
 			return CatalogImageResponse.withBrowserCache(coreRequest, Response.ok(exportFile)
-					.header("Content-Disposition", "attachment; filename=" + exportName).tag(etag).build());
+					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName)).tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "error sending image file");
@@ -799,7 +869,7 @@ public class ProjectResource {
 			}
 
 			return CatalogImageResponse.withContentType(Response.ok(exportFile)
-					.header("Content-Disposition", "attachment; filename=" + exportName).tag(etag).build());
+					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName)).tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Error sending image file");

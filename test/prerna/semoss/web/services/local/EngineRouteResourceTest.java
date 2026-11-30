@@ -71,6 +71,7 @@ import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
+import prerna.engine.impl.SmssEditCopy;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.notifications.NotificationDbUtils;
@@ -90,6 +91,7 @@ class EngineRouteResourceTest {
 	Path tempDir;
 
 	private final User user = mock(User.class);
+	private IEngine edited;
 
 	/**
 	 * Mocks {@link Utility} so the named methods return the given values and every
@@ -195,12 +197,19 @@ class EngineRouteResourceTest {
 		when(engine.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.DATABASE);
 		when(engine.getEngineId()).thenReturn("db1");
 		when(engine.getEngineName()).thenReturn("Sales");
+		this.edited = engine;
 		return engine;
 	}
 
+	/**
+	 * A save of the smss made from the copy of it as it is now: it hands back the
+	 * hash that copy came with.
+	 */
 	private HttpServletRequest smssRequest(String smss) {
 		HttpServletRequest request = signedInRequest();
 		when(request.getParameter("smss")).thenReturn(smss);
+		when(request.getParameter(SmssEditCopy.SMSS_HASH))
+				.thenAnswer(invocation -> this.edited == null ? null : SmssEditCopy.read(this.edited).getSmssHash());
 		return request;
 	}
 
@@ -379,7 +388,10 @@ class EngineRouteResourceTest {
 
 			Response response = new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1");
 
-			assertBody(response, 200, "{\"success\":true}");
+			String body = body(response);
+			assertEquals(200, response.getStatus());
+			assertTrue(body.contains("\"success\":true"), body);
+			assertTrue(body.contains("\"smssHash\":\"" + SmssEditCopy.read(engine).getSmssHash() + "\""), body);
 			assertEquals(CURRENT_SMSS.replace("USERNAME\tsa", "USERNAME\tadmin"), Files.readString(smss));
 			verify(engine).close();
 			verify(engine).open(smss.toString());
@@ -399,8 +411,8 @@ class EngineRouteResourceTest {
 
 			assertEquals(200, new EngineRouteResource().updateSmssFile(smssRequest(CURRENT_SMSS), "db1").getStatus());
 
-			s.notifications.verify(() -> NotificationDbUtils.createNotification(eq(this.user), any(), any(),
-					eq("db1"), any(), eq("database"), any(), any(), any(), any()));
+			s.notifications.verify(() -> NotificationDbUtils.createNotification(eq(this.user), any(), any(), eq("db1"),
+					any(), eq("database"), any(), any(), any(), any()));
 			s.email.verify(() -> EmailUtility.sendSmssUpdateEmailNotification(this.user, "db1",
 					EmailUtility.RESOURCE_TYPE.ENGINE));
 		}
@@ -426,7 +438,8 @@ class EngineRouteResourceTest {
 
 			Response response = new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1");
 
-			assertBody(response, 400, "An error occurred initializing the new engine details. Detailed message = bad url");
+			assertBody(response, 400,
+					"An error occurred initializing the new engine details. Detailed message = bad url");
 			assertEquals(updated, contentAtFirstOpen[0]);
 			assertEquals(2, opens[0]);
 			assertEquals(CURRENT_SMSS, Files.readString(smss));
@@ -464,7 +477,7 @@ class EngineRouteResourceTest {
 
 			Response response = new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1");
 
-			assertBody(response, 200, "{\"success\":true}");
+			assertBody(response, 200, "\"success\":true");
 			@SuppressWarnings("unchecked")
 			ArgumentCaptor<Map<String, Object>> written = ArgumentCaptor.forClass(Map.class);
 			verify(store).writeEngineSecrets(eq(IEngine.CATALOG_TYPE.DATABASE), eq("db1"), eq("Sales"),
@@ -480,6 +493,97 @@ class EngineRouteResourceTest {
 	}
 
 	@Test
+	void savesAChangedDisplayNameAsTheOwner() throws Exception {
+		try (Statics s = new Statics()) {
+			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
+			s.admin.when(() -> SecurityAdminUtils.getInstance(this.user)).thenReturn(adminUtils);
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			IEngine engine = engineWithSmss(this.tempDir.resolve("db1.smss"));
+			s.utilityValues.put("getEngine", engine);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+
+			Response response = new EngineRouteResource()
+					.updateSmssFile(smssRequest(CURRENT_SMSS + "ENGINE_DISPLAY_NAME\tSales Data\n"), "db1");
+
+			assertBody(response, 200, "\"success\":true");
+			s.security.verify(() -> SecurityEngineUtils.setEngineDisplayName(this.user, "db1", "Sales Data"));
+			Mockito.verifyNoInteractions(adminUtils);
+		}
+	}
+
+	@Test
+	void leavesTheDisplayNameAloneWhenTheSaveKeepsItOrLeavesItBlank() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			IEngine engine = engineWithSmss(this.tempDir.resolve("db1.smss"));
+			engine.getSmssProp().put(Constants.ENGINE_DISPLAY_NAME, "Sales Data");
+			s.utilityValues.put("getEngine", engine);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+
+			for (String saved : new String[] { CURRENT_SMSS, CURRENT_SMSS + "ENGINE_DISPLAY_NAME\tSales Data\n",
+					CURRENT_SMSS + "ENGINE_DISPLAY_NAME\t \n" }) {
+				assertEquals(200, new EngineRouteResource().updateSmssFile(smssRequest(saved), "db1").getStatus());
+			}
+			s.security.verify(() -> SecurityEngineUtils.setEngineDisplayName(any(), any(), any()), never());
+		}
+	}
+
+	@Test
+	void savesTheDisplayNameInAdminModeForAnAdminSave() throws Exception {
+		try (Statics s = new Statics()) {
+			IEngine engine = engineWithSmss(this.tempDir.resolve("db1.smss"));
+			s.utilityValues.put("getEngine", engine);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+			SecurityAdminUtils adminUtils = mock(SecurityAdminUtils.class);
+
+			EngineRouteResource.saveSmssFile(this.user, adminUtils, "db1",
+					CURRENT_SMSS + "ENGINE_DISPLAY_NAME\tSales Data\n", SmssEditCopy.read(engine).getSmssHash());
+
+			verify(adminUtils).setEngineDisplayName("db1", "Sales Data");
+			s.security.verify(() -> SecurityEngineUtils.setEngineDisplayName(any(), any(), any()), never());
+		}
+	}
+
+	@Test
+	void keepsTheSavedSmssWhenTheDisplayNameCannotBeSaved() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			s.security.when(() -> SecurityEngineUtils.setEngineDisplayName(this.user, "db1", "Sales Data"))
+					.thenThrow(new IllegalArgumentException("An error occurred updating the engine display name"));
+			Path smss = this.tempDir.resolve("db1.smss");
+			IEngine engine = engineWithSmss(smss);
+			s.utilityValues.put("getEngine", engine);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+			String updated = CURRENT_SMSS + "ENGINE_DISPLAY_NAME\tSales Data\n";
+
+			Response response = new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1");
+
+			assertBody(response, 200, "\"success\":true");
+			assertEquals(updated, Files.readString(smss));
+			s.cluster.verify(() -> ClusterUtil.pushEngineSmss("db1", IEngine.CATALOG_TYPE.DATABASE));
+		}
+	}
+
+	@Test
+	void savesAChangedDisplayNameWrittenToTheSecretStore() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			IEngine engine = engineWithSmss(this.tempDir.resolve("db1.smss"));
+			s.utilityValues.put("getEngine", engine);
+			ISecrets store = mock(ISecrets.class);
+			when(store.getEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, "db1", "Sales"))
+					.thenReturn(Map.of("PASSWORD", "vaulted"));
+			s.secrets.when(SecretsFactory::getSecretConnector).thenReturn(store);
+
+			Response response = new EngineRouteResource()
+					.updateSmssFile(smssRequest(CURRENT_SMSS + "ENGINE_DISPLAY_NAME\tSales Data\n"), "db1");
+
+			assertBody(response, 200, "\"success\":true");
+			s.security.verify(() -> SecurityEngineUtils.setEngineDisplayName(this.user, "db1", "Sales Data"));
+		}
+	}
+
+	@Test
 	void answers400WhenTheSecretStoreRejectsTheUpdate() throws Exception {
 		try (Statics s = new Statics()) {
 			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
@@ -491,6 +595,44 @@ class EngineRouteResourceTest {
 
 			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(CURRENT_SMSS), "db1"), 400,
 					"Detailed message = sealed");
+			verify(engine, never()).close();
+		}
+	}
+
+	@Test
+	void refusesASaveFromAnOlderCopyWith409() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("db1.smss");
+			IEngine engine = engineWithSmss(smss);
+			s.utilityValues.put("getEngine", engine);
+			String olderHash = SmssEditCopy.read(engine).getSmssHash();
+			String newer = CURRENT_SMSS.replace("USERNAME\tsa", "USERNAME\tother");
+			Files.writeString(smss, newer);
+			HttpServletRequest request = signedInRequest();
+			when(request.getParameter("smss")).thenReturn(CURRENT_SMSS);
+			when(request.getParameter(SmssEditCopy.SMSS_HASH)).thenReturn(olderHash);
+
+			Response response = new EngineRouteResource().updateSmssFile(request, "db1");
+
+			assertBody(response, 409, "\"" + ResourceUtility.ERROR_CODE + "\":\"" + SmssEditCopy.SMSS_CHANGED + "\"");
+			assertEquals(newer, Files.readString(smss));
+			verify(engine, never()).close();
+		}
+	}
+
+	@Test
+	void refusesASaveWithoutTheHashWith400() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("db1.smss");
+			IEngine engine = engineWithSmss(smss);
+			s.utilityValues.put("getEngine", engine);
+			HttpServletRequest request = signedInRequest();
+			when(request.getParameter("smss")).thenReturn(CURRENT_SMSS.replace("USERNAME\tsa", "USERNAME\tother"));
+
+			assertBody(new EngineRouteResource().updateSmssFile(request, "db1"), 400, SmssEditCopy.SMSS_HASH);
+			assertEquals(CURRENT_SMSS, Files.readString(smss));
 			verify(engine, never()).close();
 		}
 	}
@@ -542,10 +684,11 @@ class EngineRouteResourceTest {
 			s.security.when(() -> SecurityEngineUtils.userCanViewEngine(this.user, "db1")).thenReturn(true);
 			s.security.when(() -> SecurityEngineUtils.getEngineAliasForId("db1")).thenReturn("Sales");
 			Path version = Files.createDirectories(this.tempDir.resolve("version"));
-			File image = Files.write(version.resolve("image.png"), new byte[] { (byte) 0x89, 'P', 'N', 'G', 0x0D,
-					0x0A, 0x1A, 0x0A }).toFile();
-			s.engines.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.DATABASE,
-					"Sales__db1")).thenReturn(version.toString());
+			File image = Files.write(version.resolve("image.png"),
+					new byte[] { (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A }).toFile();
+			s.engines.when(
+					() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.DATABASE, "Sales__db1"))
+					.thenReturn(version.toString());
 
 			Response response = new EngineRouteResource().imageDownload(freshRequest(), signedInRequest(), "db1");
 
