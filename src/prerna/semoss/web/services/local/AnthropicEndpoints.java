@@ -69,8 +69,8 @@ import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.model.ModelPixelInvoker;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
-import prerna.engine.impl.model.message.GoogleInteractionsState;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.engine.impl.model.message.GoogleInteractionsState;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.om.Insight;
@@ -480,15 +480,20 @@ public class AnthropicEndpoints {
 										Map<String, Object> streamData = (Map<String, Object>) streamObj.get("data");
 										if (GoogleInteractionsState.KEY.equals(streamType)) {
 											try {
-												if (!Boolean.TRUE.equals(FINAL_DATAMAP.get("google_interactions_replay_available"))) {
-													throw new IOException("Room retention settings prevent preserving replay");
+												if (!Boolean.TRUE.equals(
+														FINAL_DATAMAP.get("google_interactions_replay_available"))) {
+													throw new IOException(
+															"Room retention settings prevent preserving replay");
 												}
-												ThoughtSignatureSidecar.appendInteraction(FINAL_ROOM.getRoomFolderPath(),
-														(List<Map<String, Object>>) FINAL_DATAMAP.get(AbstractModelEngine.FULL_PROMPT),
+												ThoughtSignatureSidecar.appendInteraction(
+														FINAL_ROOM.getRoomFolderPath(),
+														(List<Map<String, Object>>) FINAL_DATAMAP
+																.get(AbstractModelEngine.FULL_PROMPT),
 														(Map<String, Object>) streamData.get("assistant"),
 														streamData.get(GoogleInteractionsState.KEY));
 											} catch (IOException | IllegalArgumentException e) {
-												AnthropicMessagesHelper.writeErrorEvent("api_error", "Unable to preserve Google Interactions history", writer);
+												AnthropicMessagesHelper.writeErrorEvent("api_error",
+														"Unable to preserve Google Interactions history", writer);
 												break STREAM_COMPLETE_LOOP;
 											}
 											continue;
@@ -520,7 +525,8 @@ public class AnthropicEndpoints {
 											// Thinking must lead the message at index 0. If a text or tool
 											// block already opened we cannot insert it before them, so drop
 											// the chunk rather than corrupt content-block ordering.
-											if (thinkingChunk != null && !thinkingChunk.isEmpty() && !thinkingBlockClosed
+											if (thinkingChunk != null && !thinkingChunk.isEmpty()
+													&& !thinkingBlockClosed
 													&& (thinkingBlockStarted || nextBlockIndex == 0)) {
 												if (!thinkingBlockStarted) {
 													AnthropicMessagesHelper.writeThinkingContentBlockStart(0, writer);
@@ -537,7 +543,8 @@ public class AnthropicEndpoints {
 												String finishReason = (String) streamData.get("finish_reason");
 
 												if (textBlockIndex != null) {
-													AnthropicMessagesHelper.writeContentBlockStop(textBlockIndex, writer);
+													AnthropicMessagesHelper.writeContentBlockStop(textBlockIndex,
+															writer);
 													textBlockIndex = null;
 												}
 												for (Integer blockIndex : toolBlockIndexes.values()) {
@@ -569,10 +576,12 @@ public class AnthropicEndpoints {
 																	elapsed, asyncJobId);
 														}
 														textBlockIndex = nextBlockIndex++;
-														AnthropicMessagesHelper.writeTextContentBlockStart(textBlockIndex, writer);
+														AnthropicMessagesHelper
+																.writeTextContentBlockStart(textBlockIndex, writer);
 														textStreamed = true;
 													}
-													AnthropicMessagesHelper.writeTextDelta(textBlockIndex, newContent, writer);
+													AnthropicMessagesHelper.writeTextDelta(textBlockIndex, newContent,
+															writer);
 												}
 											}
 										} else if ("tool".equalsIgnoreCase(streamType)) {
@@ -580,7 +589,8 @@ public class AnthropicEndpoints {
 												String finishReason = (String) streamData.get("finish_reason");
 
 												if (textBlockIndex != null) {
-													AnthropicMessagesHelper.writeContentBlockStop(textBlockIndex, writer);
+													AnthropicMessagesHelper.writeContentBlockStop(textBlockIndex,
+															writer);
 													textBlockIndex = null;
 												}
 												for (Integer blockIndex : toolBlockIndexes.values()) {
@@ -612,9 +622,10 @@ public class AnthropicEndpoints {
 												AnthropicMessagesHelper.writeMessageStop(writer);
 												break STREAM_COMPLETE_LOOP;
 											} else {
-												Integer toolIndex = streamData.get("index") instanceof Number upstreamIndex
-														? upstreamIndex.intValue()
-														: 0;
+												Integer toolIndex = streamData
+														.get("index") instanceof Number upstreamIndex
+																? upstreamIndex.intValue()
+																: 0;
 
 												if (streamData.containsKey("id")) {
 													pendingToolIds.put(toolIndex, (String) streamData.get("id"));
@@ -656,7 +667,8 @@ public class AnthropicEndpoints {
 													// clients key content by index, so the open text block is closed
 													// and the tool takes the next free index
 													if (textBlockIndex != null) {
-														AnthropicMessagesHelper.writeContentBlockStop(textBlockIndex, writer);
+														AnthropicMessagesHelper.writeContentBlockStop(textBlockIndex,
+																writer);
 														textBlockIndex = null;
 													}
 													int blockIndex = nextBlockIndex++;
@@ -669,14 +681,15 @@ public class AnthropicEndpoints {
 														AnthropicMessagesHelper.writeInputJsonDelta(blockIndex,
 																accumulatedArgs.toString(), writer);
 													}
-												} else if (toolBlockIndexes.containsKey(toolIndex) && functionMap != null
+												} else if (toolBlockIndexes.containsKey(toolIndex)
+														&& functionMap != null
 														&& functionMap.containsKey("arguments")) {
 													Object argsObj = functionMap.get("arguments");
 													String argsChunk = argsObj instanceof String ? (String) argsObj
 															: GSON.toJson(argsObj);
 													if (argsChunk != null && !argsChunk.isEmpty()) {
-														AnthropicMessagesHelper.writeInputJsonDelta(toolBlockIndexes.get(toolIndex),
-																argsChunk, writer);
+														AnthropicMessagesHelper.writeInputJsonDelta(
+																toolBlockIndexes.get(toolIndex), argsChunk, writer);
 
 													}
 												}
@@ -758,9 +771,10 @@ public class AnthropicEndpoints {
 												}
 
 												int blockIndex = nextBlockIndex++;
-												AnthropicMessagesHelper.writeToolUseContentBlockStart(blockIndex, toolId,
-														toolName, writer);
-												AnthropicMessagesHelper.writeInputJsonDelta(blockIndex, argsJson, writer);
+												AnthropicMessagesHelper.writeToolUseContentBlockStart(blockIndex,
+														toolId, toolName, writer);
+												AnthropicMessagesHelper.writeInputJsonDelta(blockIndex, argsJson,
+														writer);
 												AnthropicMessagesHelper.writeContentBlockStop(blockIndex, writer);
 
 												Object sig = toolResp.get("thought_signature");
@@ -807,7 +821,8 @@ public class AnthropicEndpoints {
 
 								String failure = ModelPixelExecutor.streamFailureMessage(jobStatus);
 								if (failure != null) {
-									classLogger.warn("Anthropic stream for engine '{}' job '{}' ended with job status {}",
+									classLogger.warn(
+											"Anthropic stream for engine '{}' job '{}' ended with job status {}",
 											FINAL_ENGINE_ID, asyncJobId, jobStatus);
 									AnthropicMessagesHelper.writeErrorEvent("api_error", failure, writer);
 									break STREAM_COMPLETE_LOOP;

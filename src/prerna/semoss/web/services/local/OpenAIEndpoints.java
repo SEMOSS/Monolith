@@ -277,7 +277,8 @@ public class OpenAIEndpoints {
 										dataMap, SESSION_ID);
 								new OpenAIChatCompletionsStream(engineId, messageId, creationTimestamp, jobId) {
 									@Override
-									protected boolean writeChunk(Map<String, Object> chunk, Writer sink) throws IOException {
+									protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
+											throws IOException {
 										return preserveInteractionsChunk(FINAL_ROOM, dataMap, chunk) ? false
 												: super.writeChunk(chunk, sink);
 									}
@@ -465,8 +466,8 @@ public class OpenAIEndpoints {
 	}
 
 	@SuppressWarnings("unchecked")
-	private static void preserveInteractions(Room room, Map<String, Object> parameters,
-			AskModelEngineResponse response) throws IOException {
+	private static void preserveInteractions(Room room, Map<String, Object> parameters, AskModelEngineResponse response)
+			throws IOException {
 		Object state = response.getMetadata() == null ? null : response.getMetadata().get(GoogleInteractionsState.KEY);
 		if (state == null) {
 			return;
@@ -477,9 +478,10 @@ public class OpenAIEndpoints {
 	}
 
 	@SuppressWarnings("unchecked")
-	private static void preserveInteractions(Room room, Map<String, Object> parameters,
-			Map<String, Object> assistant, Object state) throws IOException {
-		// Non-Vertex engines never carry this flag (restoreInteractions only sets it for
+	private static void preserveInteractions(Room room, Map<String, Object> parameters, Map<String, Object> assistant,
+			Object state) throws IOException {
+		// Non-Vertex engines never carry this flag (restoreInteractions only sets it
+		// for
 		// Vertex), so there is nothing to preserve: skip cleanly rather than error.
 		if (!parameters.containsKey("google_interactions_replay_available")) {
 			return;
@@ -543,7 +545,8 @@ public class OpenAIEndpoints {
 									FINAL_DATA_MAP, FINAL_SESSION_ID);
 							new OpenAIResponsesStream(FINAL_ENGINE_ID, responseId, creationTimestamp, jobId) {
 								@Override
-								protected boolean writeChunk(Map<String, Object> chunk, Writer sink) throws IOException {
+								protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
+										throws IOException {
 									return preserveInteractionsChunk(FINAL_ROOM, FINAL_DATA_MAP, chunk) ? false
 											: super.writeChunk(chunk, sink);
 								}
