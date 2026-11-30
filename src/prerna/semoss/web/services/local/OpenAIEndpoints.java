@@ -68,6 +68,7 @@ import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.model.ModelPixelInvoker;
 import prerna.engine.impl.model.Room;
@@ -276,7 +277,8 @@ public class OpenAIEndpoints {
 										dataMap, SESSION_ID);
 								new OpenAIChatCompletionsStream(engineId, messageId, creationTimestamp, jobId) {
 									@Override
-									protected boolean writeChunk(Map<String, Object> chunk, Writer sink) throws IOException {
+									protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
+											throws IOException {
 										return preserveInteractionsChunk(FINAL_ROOM, dataMap, chunk) ? false
 												: super.writeChunk(chunk, sink);
 									}
@@ -447,9 +449,16 @@ public class OpenAIEndpoints {
 			message.remove(GoogleInteractionsState.KEY);
 			messages.add(message);
 		}
-		boolean replay = engine.keepInputOutput() && engine.keepsConversationHistory()
+		// Google Interactions replay is a Vertex-only feature. Only set the flag and
+		// run the sidecar for Vertex engines; any other engine (OpenAI, Anthropic, ...)
+		// must not get the parameter, or it leaks to that provider's API through the
+		// OpenAI-compatibility endpoint and the request is rejected.
+		boolean isVertex = engine.getModelType() == ModelTypeEnum.VERTEX;
+		boolean replay = isVertex && engine.keepInputOutput() && engine.keepsConversationHistory()
 				&& !"false".equalsIgnoreCase(String.valueOf(parameters.get("use_history")));
-		parameters.put("google_interactions_replay_available", replay);
+		if (isVertex) {
+			parameters.put("google_interactions_replay_available", replay);
+		}
 		if (replay) {
 			ThoughtSignatureSidecar.restoreInteractions(room.getRoomFolderPath(), messages);
 		}
@@ -457,8 +466,8 @@ public class OpenAIEndpoints {
 	}
 
 	@SuppressWarnings("unchecked")
-	private static void preserveInteractions(Room room, Map<String, Object> parameters,
-			AskModelEngineResponse response) throws IOException {
+	private static void preserveInteractions(Room room, Map<String, Object> parameters, AskModelEngineResponse response)
+			throws IOException {
 		Object state = response.getMetadata() == null ? null : response.getMetadata().get(GoogleInteractionsState.KEY);
 		if (state == null) {
 			return;
@@ -469,8 +478,14 @@ public class OpenAIEndpoints {
 	}
 
 	@SuppressWarnings("unchecked")
-	private static void preserveInteractions(Room room, Map<String, Object> parameters,
-			Map<String, Object> assistant, Object state) throws IOException {
+	private static void preserveInteractions(Room room, Map<String, Object> parameters, Map<String, Object> assistant,
+			Object state) throws IOException {
+		// Non-Vertex engines never carry this flag (restoreInteractions only sets it
+		// for
+		// Vertex), so there is nothing to preserve: skip cleanly rather than error.
+		if (!parameters.containsKey("google_interactions_replay_available")) {
+			return;
+		}
 		if (!Boolean.TRUE.equals(parameters.get("google_interactions_replay_available"))) {
 			throw new IOException("Room retention settings prevent preserving Google Interactions history");
 		}
@@ -530,7 +545,8 @@ public class OpenAIEndpoints {
 									FINAL_DATA_MAP, FINAL_SESSION_ID);
 							new OpenAIResponsesStream(FINAL_ENGINE_ID, responseId, creationTimestamp, jobId) {
 								@Override
-								protected boolean writeChunk(Map<String, Object> chunk, Writer sink) throws IOException {
+								protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
+										throws IOException {
 									return preserveInteractionsChunk(FINAL_ROOM, FINAL_DATA_MAP, chunk) ? false
 											: super.writeChunk(chunk, sink);
 								}
