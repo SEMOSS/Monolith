@@ -32,8 +32,6 @@ import java.util.List;
 import java.util.Map;
 
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.ToNumberPolicy;
 
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
@@ -47,13 +45,8 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.User;
-import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityModelUsageLimitUtils;
-import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
@@ -71,15 +64,6 @@ import prerna.web.services.util.WebUtility;
 public class ProjectAuthorizationResource {
 
 	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
-	/**
-	 * The field for a model usage limit, as JSON, empty for no limit defined. A
-	 * propagation without it keeps the limit of a person whose access to a model
-	 * changes.
-	 */
-	private static final String USAGE_LIMIT = "usageLimit";
-	/** Reads JSON rows, keeping whole numbers whole */
-	private static final Gson ROW_GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
-			.create();
 
 	@Context
 	protected ServletContext context;
@@ -322,99 +306,6 @@ public class ProjectAuthorizationResource {
 			SecurityProjectUtils.addProjectUser(user, newUserId, projectId, level, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
-			return ret;
-		});
-	}
-
-	/**
-	 * Gives a person access to the engines and projects an engine or project
-	 * depends on, or asks their owners for it. The engine or project is
-	 * {@code catalogId}. The person's usage limit on the models it depends on is
-	 * sent as {@code usageLimit} (JSON, empty for no limit defined). Without it, a
-	 * person added to a model gets no limit and a person whose access to a model
-	 * changes keeps their limit. Only a model's owners set a limit that differs
-	 * from the current one.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code id}, {@code type}, {@code catalogId},
-	 *                {@code permission}, {@code endDate} and {@code usageLimit}
-	 * @return the engines and projects by what was done for each
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("propagateCatalogDependencyPermission")
-	public Response propagateCatalogDependencyPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = WebUtility.inputSanitizer(form.getFirst("type"));
-		String catalogId = WebUtility.inputSanitizer(form.getFirst("catalogId"));
-		String requestedPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-
-		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
-		String usageLimit = form.getFirst(USAGE_LIMIT);
-		return ResourceUtility.respond(request,
-				"give user " + newUserId + " access to the dependencies of " + catalogId, user -> {
-					requireCatalogDependencyEditor(user, catalogId);
-					String level = AccessPermissionEnum.require(requestedPermission);
-
-					if (usageLimitSent) {
-						return SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
-								newUserType, level, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
-					}
-					return SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
-							newUserType, level, endDate);
-				});
-	}
-
-	/**
-	 * Gives people access to the engines and projects an engine or project depends
-	 * on, in bulk, as {@link #propagateCatalogDependencyPermission} does for one.
-	 * Each row of {@code userpermissions} can carry the person's usage limit on the
-	 * models it depends on as {@code usageLimit}. Without it, a person whose access
-	 * to a model changes keeps their limit.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code catalogId}, {@code endDate} and
-	 *                {@code userpermissions}, a JSON list of rows with
-	 *                {@code userid}, {@code type}, {@code permission} and
-	 *                {@code usageLimit}
-	 * @return the engines and projects by what was done for each, under each
-	 *         person's id
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("propagateCatalogDependencyPermissions")
-	public Response propagateCatalogDependencyPermissions(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String catalogId = WebUtility.inputSanitizer(form.getFirst("catalogId"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-		return ResourceUtility.respond(request, "give users access to the dependencies of " + catalogId, user -> {
-			List<Map<String, Object>> requests = ROW_GSON.fromJson(form.getFirst("userpermissions"), List.class);
-
-			requireCatalogDependencyEditor(user, catalogId);
-			// every row is checked before the first one is propagated
-			AccessPermissionEnum.requireEach(requests);
-
-			Map<String, Object> userRet = new HashMap<>();
-			for (Map<String, Object> userRequest : requests) {
-				String newUserId = textOf(userRequest.get("userid"));
-				String newUserType = textOf(userRequest.get("type"));
-				String requestedPermission = textOf(userRequest.get("permission"));
-				Map<String, Object> responses;
-				if (userRequest.containsKey(USAGE_LIMIT)) {
-					responses = SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
-							newUserType, requestedPermission, endDate, readUsageLimit(userRequest.get(USAGE_LIMIT)));
-				} else {
-					responses = SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
-							newUserType, requestedPermission, endDate);
-				}
-				userRet.put(newUserId, responses);
-			}
-
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			ret.put("users", userRet);
 			return ret;
 		});
 	}
@@ -791,30 +682,6 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Reads a row's {@code usageLimit}, sent as a JSON object or as JSON text.
-	 *
-	 * @param value the value sent, which may be null
-	 * @return the limit, or null for no limit defined
-	 * @throws IllegalArgumentException when the value is not a limit
-	 */
-	private static ModelUsageLimit readUsageLimit(Object value) {
-		if (value == null || value instanceof String) {
-			return SecurityModelUsageLimitUtils.readJson((String) value);
-		}
-		return SecurityModelUsageLimitUtils.readJson(ROW_GSON.toJson(value));
-	}
-
-	/**
-	 * Reads a value from one of the posted user permission requests as text.
-	 *
-	 * @param value a row's value, which may be null
-	 * @return the value as text, or null
-	 */
-	private static String textOf(Object value) {
-		return value == null ? null : value.toString();
-	}
-
-	/**
 	 * Lists the apps, agents and engines a project gives a permission to. An app's
 	 * custom reactors, an agent's runs, or an engine's own code, use the permission
 	 * in place of the signed in user's own. The project's editors and owners list
@@ -898,31 +765,6 @@ public class ProjectAuthorizationResource {
 			ret.put("success", true);
 			return ret;
 		});
-	}
-
-	/**
-	 * Checks that a user can give people access to what an engine or project
-	 * depends on: they can edit it, and they are an admin when only admins can add
-	 * people to it. An item that does not exist and an item they cannot edit get
-	 * the same answer.
-	 *
-	 * @param user      the user
-	 * @param catalogId the engine id or project id
-	 * @throws IllegalAccessException when they cannot
-	 */
-	private static void requireCatalogDependencyEditor(User user, String catalogId) throws IllegalAccessException {
-		String type;
-		try {
-			type = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId);
-		} catch (IllegalArgumentException e) {
-			throw new IllegalAccessException(e.getMessage());
-		}
-		boolean adminOnly = CatalogTypes.isProjectType(type)
-				? AbstractSecurityUtils.adminOnlyProjectAddAccess(catalogId)
-				: AbstractSecurityUtils.adminOnlyEngineAddAccess(catalogId);
-		if (adminOnly && !SecurityAdminUtils.userIsAdmin(user)) {
-			throw new IllegalAccessException(ADMINS_ONLY);
-		}
 	}
 
 }

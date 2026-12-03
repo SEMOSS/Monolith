@@ -62,6 +62,7 @@ import prerna.semoss.web.services.local.auth.AdminModelUsageResource;
 import prerna.semoss.web.services.local.auth.AdminPermissionBatchResource;
 import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResource;
 import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResource;
+import prerna.semoss.web.services.local.auth.CatalogDependencyAuthorizationResource;
 import prerna.semoss.web.services.local.auth.EngineAuthorizationResource;
 import prerna.semoss.web.services.local.auth.GroupAuthorizationResource;
 import prerna.semoss.web.services.local.auth.GroupEngineAuthorizationResource;
@@ -100,6 +101,7 @@ public class MonolithApplication extends Application {
 		classes.add(ProjectAuthorizationResource.class);
 		classes.add(InsightAuthorizationResource.class);
 		classes.add(UserAuthorizationResource.class);
+		classes.add(CatalogDependencyAuthorizationResource.class);
 		// admin authorization
 		classes.add(AdminEngineAuthorizationResource.class);
 		classes.add(AdminProjectAuthorizationResource.class);

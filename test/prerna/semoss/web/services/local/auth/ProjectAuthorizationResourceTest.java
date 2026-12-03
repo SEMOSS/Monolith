@@ -65,11 +65,8 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityModelUsageLimitUtils;
-import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
@@ -291,10 +288,6 @@ class ProjectAuthorizationResourceTest {
 							form("projectId", "p1", "userpermissions", "[]")),
 					resource.removeProjectUserPermission(requestFor(user), form("id", "bob", "projectId", "p1")),
 					resource.removeProjectUserPermissions(requestFor(user), form("projectId", "p1", "ids", "[]")),
-					resource.propagateCatalogDependencyPermission(requestFor(user),
-							form("id", "bob", "type", "NATIVE", "catalogId", "p1", "permission", "EDIT")),
-					resource.propagateCatalogDependencyPermissions(requestFor(user),
-							form("catalogId", "p1", "userpermissions", "[]")),
 					resource.approveProjectUserAccessRequest(requestFor(user),
 							form("projectId", "p1", "requests", "[]")),
 					resource.denyProjectUserAccessRequest(requestFor(user),
@@ -405,28 +398,6 @@ class ProjectAuthorizationResourceTest {
 		}
 	}
 
-	@Test
-	void refusesToPropagateTheAccessOfAProjectTheUserCannotEdit() throws Exception {
-		User user = signedIn("mallory");
-		try (Statics statics = new Statics()) {
-			String refusal = "Engine or project p1 does not exist or user does not have access to edit it";
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, "p1"))
-					.thenThrow(new IllegalArgumentException(refusal));
-
-			Response one = resource.propagateCatalogDependencyPermission(requestFor(user),
-					form("id", "bob", "type", "NATIVE", "catalogId", "p1", "permission", "OWNER"));
-			Response many = resource.propagateCatalogDependencyPermissions(requestFor(user), form("catalogId", "p1",
-					"userpermissions", "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"OWNER\"}]"));
-
-			for (Response response : List.of(one, many)) {
-				assertEquals(403, response.getStatus());
-				assertEquals(refusal, errorOf(response));
-			}
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
-					any(), any(), any()), never());
-		}
-	}
-
 	@ParameterizedTest
 	@ValueSource(strings = { "OWNR", "7", "" })
 	void refusesAnUnknownLevelWithoutSavingIt(String level) throws Exception {
@@ -439,10 +410,6 @@ class ProjectAuthorizationResourceTest {
 							form("id", "bob", "projectId", "p1", "permission", level)),
 					resource.editProjectUserPermission(requestFor(user),
 							form("id", "bob", "type", "NATIVE", "projectId", "p1", "permission", level)),
-					resource.propagateCatalogDependencyPermission(requestFor(user),
-							form("id", "bob", "type", "NATIVE", "catalogId", "p1", "permission", level)),
-					resource.propagateCatalogDependencyPermissions(requestFor(user),
-							form("catalogId", "p1", "userpermissions", rows)),
 					resource.addProjectUserPermissions(requestFor(user),
 							form("projectId", "p1", "userpermissions", rows)),
 					resource.editProjectUserPermissions(requestFor(user),
@@ -455,8 +422,6 @@ class ProjectAuthorizationResourceTest {
 				assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = " + level,
 						errorOf(response));
 			}
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
-					any(), any(), any()), never());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(any(), any(), any(), any(), any()),
 					never());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUserPermissions(any(), any(), any(), any()),
@@ -477,95 +442,6 @@ class ProjectAuthorizationResourceTest {
 					form("id", "bob", "projectId", "p1", "permission", " edit "));
 
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", "p1", "EDIT", null));
-		}
-	}
-
-	@Test
-	void propagatesAccessToTheProjectsDependenciesWithTheLoginType() throws Exception {
-		User user = signedIn("alice");
-		Map<String, Object> outcome = Map.of("accessGranted", List.of("m1"));
-		try (Statics statics = new Statics()) {
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
-					"NATIVE", "READ_ONLY", "2027-01-01")).thenReturn(outcome);
-
-			Response response = resource.propagateCatalogDependencyPermission(requestFor(user), form("id", "bob",
-					"type", "NATIVE", "catalogId", "p1", "permission", "READ_ONLY", "endDate", "2027-01-01"));
-
-			assertEquals(200, response.getStatus());
-			assertEquals(Map.of("accessGranted", List.of("m1")), body(response));
-			statics.limits.verifyNoInteractions();
-		}
-	}
-
-	@Test
-	void propagatesTheUsageLimitItIsSent() throws Exception {
-		User user = signedIn("alice");
-		ModelUsageLimit limit = new ModelUsageLimit();
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
-
-			Response response = resource.propagateCatalogDependencyPermission(requestFor(user), form("id", "bob",
-					"type", "NATIVE", "catalogId", "p1", "permission", "READ_ONLY", "usageLimit", "{}"));
-
-			assertEquals(200, response.getStatus());
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
-					"NATIVE", "READ_ONLY", null, limit));
-		}
-	}
-
-	@Test
-	void propagatesEveryRowWithItsOwnLimitAndKeepsLimitsForRowsWithout() throws Exception {
-		User user = signedIn("alice");
-		ModelUsageLimit limit = new ModelUsageLimit();
-		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":{\"unlimited\":true}},"
-				+ "{\"userid\":\"carol\",\"type\":\"LDAP\",\"permission\":\"READ_ONLY\"}]";
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{\"unlimited\":true}")).thenReturn(limit);
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
-					"NATIVE", "EDIT", null, limit)).thenReturn(Map.of("accessGranted", List.of("m1")));
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "carol",
-					"LDAP", "READ_ONLY", null)).thenReturn(Map.of("newRequestAdded", List.of("m1")));
-
-			Response response = resource.propagateCatalogDependencyPermissions(requestFor(user),
-					form("catalogId", "p1", "userpermissions", rows));
-
-			assertEquals(200, response.getStatus());
-			Map<?, ?> payload = (Map<?, ?>) body(response);
-			assertEquals(true, payload.get("success"));
-			assertEquals(Map.of("bob", Map.of("accessGranted", List.of("m1")), "carol",
-					Map.of("newRequestAdded", List.of("m1"))), payload.get("users"));
-		}
-	}
-
-	@Test
-	void readsARowLimitSentAsJsonText() throws Exception {
-		User user = signedIn("alice");
-		ModelUsageLimit limit = new ModelUsageLimit();
-		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":\"{}\"}]";
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
-
-			resource.propagateCatalogDependencyPermissions(requestFor(user),
-					form("catalogId", "p1", "userpermissions", rows));
-
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
-					"NATIVE", "EDIT", null, limit));
-		}
-	}
-
-	@Test
-	void refusesAnUnreadableRowLimitWith400() throws Exception {
-		User user = signedIn("alice");
-		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":{\"rules\":5}}]";
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson(anyString())).thenCallRealMethod();
-
-			Response response = resource.propagateCatalogDependencyPermissions(requestFor(user),
-					form("catalogId", "p1", "userpermissions", rows));
-
-			assertEquals(400, response.getStatus());
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
-					any(), any(), any(), any()), never());
 		}
 	}
 
@@ -903,9 +779,7 @@ class ProjectAuthorizationResourceTest {
 	}
 
 	/**
-	 * The Semoss statics these endpoints call, mocked for one test. The project
-	 * whose dependencies are propagated is a CODE app the user can edit, unless a
-	 * test says otherwise.
+	 * The Semoss statics these endpoints call, mocked for one test.
 	 */
 	private static final class Statics implements AutoCloseable {
 
@@ -913,25 +787,14 @@ class ProjectAuthorizationResourceTest {
 		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityProjectUtils> project = Mockito.mockStatic(SecurityProjectUtils.class);
-		private final MockedStatic<SecurityCatalogDependencyUtils> catalog = Mockito
-				.mockStatic(SecurityCatalogDependencyUtils.class);
-		private final MockedStatic<SecurityModelUsageLimitUtils> limits = Mockito
-				.mockStatic(SecurityModelUsageLimitUtils.class);
 		private final MockedStatic<MicrosoftGraphUserLookup> directory = Mockito
 				.mockStatic(MicrosoftGraphUserLookup.class);
 		private final MockedStatic<MsGraphUtility> graph = Mockito.mockStatic(MsGraphUtility.class);
-
-		private Statics() {
-			catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(any(), anyString()))
-					.thenReturn("CODE");
-		}
 
 		@Override
 		public void close() {
 			graph.close();
 			directory.close();
-			limits.close();
-			catalog.close();
 			project.close();
 			admin.close();
 			security.close();

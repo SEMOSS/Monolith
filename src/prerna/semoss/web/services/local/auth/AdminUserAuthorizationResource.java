@@ -442,4 +442,35 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		return WebUtility.getResponse(ret, 200);
 	}
 
+	/**
+	 * Every engine and project a person can use now, with their level on each and
+	 * where it comes from: their own grant, a custom team's grant, or the item
+	 * being public, as {@link SecurityAdminUtils#getUserCatalogAccess} reads it.
+	 * Grants and team memberships that have ended do not count.
+	 *
+	 * @param request  the request, whose session holds the admin
+	 * @param userId   the person's login id
+	 * @param userType the login's type, such as {@code NATIVE}; without it the id
+	 *                 alone is matched
+	 * @return {@code userId}, {@code userType} and {@code access}, a row for each
+	 *         engine and then each project; 400 without a user id, and 403 for a
+	 *         user who is not an admin
+	 */
+	@GET
+	@Path("/getUserCatalogAccess")
+	@Produces("application/json")
+	public Response getUserCatalogAccess(@Context HttpServletRequest request, @QueryParam("userId") String userId,
+			@QueryParam("userType") String userType) {
+		String sentUserId = WebUtility.inputSQLSanitizer(userId);
+		String sentUserType = ValueUtils.trimToNull(WebUtility.inputSanitizer(userType));
+		return ResourceUtility.respondAsAdmin(request, "read the catalog access of user " + sentUserId, user -> {
+			String id = ValueUtils.requireNonBlank(sentUserId, USER_ID_REQUIRED);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("userId", id);
+			ret.put("userType", sentUserType);
+			ret.put("access", SecurityAdminUtils.getUserCatalogAccess(id, sentUserType));
+			return ret;
+		});
+	}
+
 }
