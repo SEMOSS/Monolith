@@ -414,8 +414,8 @@ class EngineRouteResourceTest {
 
 			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(CURRENT_SMSS), "db1"), 400,
 					"cloud is down");
-			derivation.verify(() -> CatalogDependencyDerivation.syncSmss(eq(this.user), eq("db1"), eq("DATABASE"),
-					any()));
+			derivation.verify(
+					() -> CatalogDependencyDerivation.syncSmss(eq(this.user), eq("db1"), eq("DATABASE"), any()));
 		}
 	}
 

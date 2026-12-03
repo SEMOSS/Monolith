@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.semoss.web.services.local;
 
-import prerna.auth.utils.CatalogDependencyDerivation;
 import java.io.File;
 import java.io.FileFilter;
 import java.io.FileWriter;
@@ -65,6 +64,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Request;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -341,8 +341,9 @@ public class EngineRouteResource {
 						"An error occurred re-connecting to the engine with the new credentials. Detailed message = "
 								+ e.getMessage());
 			}
-			// the smss may name a different judge model, vector database or embedder; recorded
-			// first, since the engine is open with it now and the steps after can fail
+			// the smss may name a different judge model, vector
+			// database or embedder; recorded first, since the engine
+			// is open with it now and the steps after can fail
 			CatalogDependencyDerivation.syncSmss(user, engineId, engine.getCatalogType().name(), engine.getSmssProp());
 			syncDisplayNameToSecurityDb(user, adminUtils, engineId, oldDisplayName, newDisplayName);
 
@@ -409,8 +410,9 @@ public class EngineRouteResource {
 			throw new IllegalArgumentException(
 					"An error occurred initializing the new engine details. Detailed message = " + e.getMessage());
 		}
-		// the smss may name a different judge model, vector database or embedder; recorded
-		// first, since the engine is open with it now and the steps after can fail
+		// the smss may name a different judge model, vector
+		// database or embedder; recorded first, since the engine
+		// is open with it now and the steps after can fail
 		CatalogDependencyDerivation.syncSmss(user, engineId, engine.getCatalogType().name(), engine.getSmssProp());
 		syncDisplayNameToSecurityDb(user, adminUtils, engineId, oldDisplayName, newDisplayName);
 
