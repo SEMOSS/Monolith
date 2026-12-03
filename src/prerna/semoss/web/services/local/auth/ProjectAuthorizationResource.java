@@ -335,9 +335,10 @@ public class ProjectAuthorizationResource {
 	 * changes keeps their limit. Only a model's owners set a limit that differs
 	 * from the current one.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code id}, {@code type}, {@code catalogId},
+	 *                {@code permission}, {@code endDate} and {@code usageLimit}
+	 * @return the engines and projects by what was done for each
 	 */
 	@POST
 	@Produces("application/json")
@@ -373,9 +374,13 @@ public class ProjectAuthorizationResource {
 	 * models it depends on as {@code usageLimit}. Without it, a person whose access
 	 * to a model changes keeps their limit.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code catalogId}, {@code endDate} and
+	 *                {@code userpermissions}, a JSON list of rows with
+	 *                {@code userid}, {@code type}, {@code permission} and
+	 *                {@code usageLimit}
+	 * @return the engines and projects by what was done for each, under each
+	 *         person's id
 	 */
 	@POST
 	@Produces("application/json")

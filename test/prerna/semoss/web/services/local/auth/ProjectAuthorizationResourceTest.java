@@ -903,7 +903,9 @@ class ProjectAuthorizationResourceTest {
 	}
 
 	/**
-	 * The Semoss statics these endpoints call, mocked for one test.
+	 * The Semoss statics these endpoints call, mocked for one test. The project
+	 * whose dependencies are propagated is a CODE app the user can edit, unless a
+	 * test says otherwise.
 	 */
 	private static final class Statics implements AutoCloseable {
 
@@ -920,8 +922,6 @@ class ProjectAuthorizationResourceTest {
 		private final MockedStatic<MsGraphUtility> graph = Mockito.mockStatic(MsGraphUtility.class);
 
 		private Statics() {
-			// the dependencies propagated are those of a project the user can edit, unless
-			// a test says otherwise
 			catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(any(), anyString()))
 					.thenReturn("CODE");
 		}

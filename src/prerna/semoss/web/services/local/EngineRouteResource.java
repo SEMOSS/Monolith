@@ -64,7 +64,6 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Request;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -77,6 +76,7 @@ import prerna.io.connector.couch.CouchUtil;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.notifications.NotificationDbUtils;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.upload.CatalogImageUploader;
 import prerna.util.Constants;
 import prerna.util.ContentChangedException;
@@ -252,7 +252,10 @@ public class EngineRouteResource {
 	 * engine's id, name and type stay as they are, and the hidden values the new
 	 * content left untouched are kept. With a secret store the values go there;
 	 * otherwise the smss file is written, and put back as it was when the engine
-	 * does not open with the new content. Once the save goes through, a changed
+	 * does not open with the new content. Once the save goes through, the engines
+	 * the new smss names, such as a guardrail's judge model or a vector database's
+	 * embedder, are recorded as its catalog dependencies first, since the engine is
+	 * open with them and the steps after can fail. A changed
 	 * {@code ENGINE_DISPLAY_NAME} is also saved to the security database, which
 	 * catalog listings, page headers and search read the name from. The caller has
 	 * checked that the user may update the engine: its owner, or an admin through
@@ -341,9 +344,6 @@ public class EngineRouteResource {
 						"An error occurred re-connecting to the engine with the new credentials. Detailed message = "
 								+ e.getMessage());
 			}
-			// the smss may name a different judge model, vector
-			// database or embedder; recorded first, since the engine
-			// is open with it now and the steps after can fail
 			CatalogDependencyDerivation.syncSmss(user, engineId, engine.getCatalogType().name(), engine.getSmssProp());
 			syncDisplayNameToSecurityDb(user, adminUtils, engineId, oldDisplayName, newDisplayName);
 
@@ -410,9 +410,6 @@ public class EngineRouteResource {
 			throw new IllegalArgumentException(
 					"An error occurred initializing the new engine details. Detailed message = " + e.getMessage());
 		}
-		// the smss may name a different judge model, vector
-		// database or embedder; recorded first, since the engine
-		// is open with it now and the steps after can fail
 		CatalogDependencyDerivation.syncSmss(user, engineId, engine.getCatalogType().name(), engine.getSmssProp());
 		syncDisplayNameToSecurityDb(user, adminUtils, engineId, oldDisplayName, newDisplayName);
 
