@@ -51,7 +51,6 @@ import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.CatalogTypes;
-import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
@@ -902,42 +901,29 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Checks that a user can give people access to what an engine or project
 	 * depends on: they can edit it, and they are an admin when only admins can add
-	 * people to it.
+	 * people to it. An item that does not exist and an item they cannot edit get
+	 * the same answer.
 	 *
 	 * @param catalogId   the engine id or project id
 	 * @param catalogType its engine type or project type, or null to read it
-	 * @throws IllegalAccessException when they cannot
+	 * @throws IllegalAccessException   when they cannot
+	 * @throws IllegalArgumentException when they can, and the type given is not the
+	 *                                  item's type
 	 */
 	private static void requireCatalogDependencyEditor(User user, String catalogId, String catalogType)
 			throws IllegalAccessException {
-		String type = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId, catalogType);
-		boolean isProject = CatalogTypes.isProjectType(type);
-		boolean adminOnly = isProject ? AbstractSecurityUtils.adminOnlyProjectAddAccess(catalogId)
+		String type;
+		try {
+			type = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId, null);
+		} catch (IllegalArgumentException e) {
+			throw new IllegalAccessException(e.getMessage());
+		}
+		SecurityCatalogDependencyUtils.requireGivenTypeIsStoredType(catalogId, type, catalogType);
+		boolean adminOnly = CatalogTypes.isProjectType(type)
+				? AbstractSecurityUtils.adminOnlyProjectAddAccess(catalogId)
 				: AbstractSecurityUtils.adminOnlyEngineAddAccess(catalogId);
 		if (adminOnly && !SecurityAdminUtils.userIsAdmin(user)) {
 			throw new IllegalAccessException(ADMINS_ONLY);
-		}
-		if (isProject) {
-			requireProjectEditor(user, catalogId);
-		} else if (!SecurityEngineUtils.userCanEditEngine(user, catalogId)) {
-			throw new IllegalAccessException(
-					"Engine " + catalogId + " does not exist or user does not have access to edit it");
-		}
-	}
-
-	/**
-	 * Refuses a user who cannot edit the project. Propagating a project's
-	 * permissions gives people access to everything it depends on, so it is limited
-	 * to the project's editors.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project
-	 * @throws IllegalAccessException when the user cannot edit the project
-	 */
-	private static void requireProjectEditor(User user, String projectId) throws IllegalAccessException {
-		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
-			throw new IllegalAccessException(
-					"Project " + projectId + " does not exist or user does not have access to edit it");
 		}
 	}
 
