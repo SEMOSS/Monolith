@@ -329,8 +329,7 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Gives a person access to the engines and projects an engine or project
 	 * depends on, or asks their owners for it. The engine or project is
-	 * {@code catalogId}, with its engine type or project type as the optional
-	 * {@code catalogType}. The person's usage limit on the models it depends on is
+	 * {@code catalogId}. The person's usage limit on the models it depends on is
 	 * sent as {@code usageLimit} (JSON, empty for no limit defined). Without it, a
 	 * person added to a model gets no limit and a person whose access to a model
 	 * changes keeps their limit. Only a model's owners set a limit that differs
@@ -348,7 +347,6 @@ public class ProjectAuthorizationResource {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
 		String newUserType = WebUtility.inputSanitizer(form.getFirst("type"));
 		String catalogId = WebUtility.inputSanitizer(form.getFirst("catalogId"));
-		String catalogType = WebUtility.inputSanitizer(form.getFirst("catalogType"));
 		String requestedPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 
@@ -356,7 +354,7 @@ public class ProjectAuthorizationResource {
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request,
 				"give user " + newUserId + " access to the dependencies of " + catalogId, user -> {
-					requireCatalogDependencyEditor(user, catalogId, catalogType);
+					requireCatalogDependencyEditor(user, catalogId);
 					String level = AccessPermissionEnum.require(requestedPermission);
 
 					if (usageLimitSent) {
@@ -385,12 +383,11 @@ public class ProjectAuthorizationResource {
 	public Response propagateCatalogDependencyPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String catalogId = WebUtility.inputSanitizer(form.getFirst("catalogId"));
-		String catalogType = WebUtility.inputSanitizer(form.getFirst("catalogType"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "give users access to the dependencies of " + catalogId, user -> {
 			List<Map<String, Object>> requests = ROW_GSON.fromJson(form.getFirst("userpermissions"), List.class);
 
-			requireCatalogDependencyEditor(user, catalogId, catalogType);
+			requireCatalogDependencyEditor(user, catalogId);
 			// every row is checked before the first one is propagated
 			AccessPermissionEnum.requireEach(requests);
 
@@ -904,21 +901,17 @@ public class ProjectAuthorizationResource {
 	 * people to it. An item that does not exist and an item they cannot edit get
 	 * the same answer.
 	 *
-	 * @param catalogId   the engine id or project id
-	 * @param catalogType its engine type or project type, or null to read it
-	 * @throws IllegalAccessException   when they cannot
-	 * @throws IllegalArgumentException when they can, and the type given is not the
-	 *                                  item's type
+	 * @param user      the user
+	 * @param catalogId the engine id or project id
+	 * @throws IllegalAccessException when they cannot
 	 */
-	private static void requireCatalogDependencyEditor(User user, String catalogId, String catalogType)
-			throws IllegalAccessException {
+	private static void requireCatalogDependencyEditor(User user, String catalogId) throws IllegalAccessException {
 		String type;
 		try {
-			type = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId, null);
+			type = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId);
 		} catch (IllegalArgumentException e) {
 			throw new IllegalAccessException(e.getMessage());
 		}
-		SecurityCatalogDependencyUtils.requireGivenTypeIsStoredType(catalogId, type, catalogType);
 		boolean adminOnly = CatalogTypes.isProjectType(type)
 				? AbstractSecurityUtils.adminOnlyProjectAddAccess(catalogId)
 				: AbstractSecurityUtils.adminOnlyEngineAddAccess(catalogId);

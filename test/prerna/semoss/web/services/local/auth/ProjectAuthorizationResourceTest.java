@@ -410,7 +410,7 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("mallory");
 		try (Statics statics = new Statics()) {
 			String refusal = "Engine or project p1 does not exist or user does not have access to edit it";
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, "p1", null))
+			statics.catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, "p1"))
 					.thenThrow(new IllegalArgumentException(refusal));
 
 			Response one = resource.propagateCatalogDependencyPermission(requestFor(user),
@@ -422,24 +422,6 @@ class ProjectAuthorizationResourceTest {
 				assertEquals(403, response.getStatus());
 				assertEquals(refusal, errorOf(response));
 			}
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
-					any(), any(), any()), never());
-		}
-	}
-
-	@Test
-	void answersABadRequestWhenTheTypeGivenIsNotTheTypeOfAnItemTheUserCanEdit() throws Exception {
-		User user = signedIn("alice");
-		try (Statics statics = new Statics()) {
-			statics.catalog
-					.when(() -> SecurityCatalogDependencyUtils.requireGivenTypeIsStoredType("p1", "CODE", "MODEL"))
-					.thenThrow(new IllegalArgumentException("p1 is a CODE, not a MODEL"));
-
-			Response response = resource.propagateCatalogDependencyPermission(requestFor(user), form("id", "bob",
-					"type", "NATIVE", "catalogId", "p1", "catalogType", "MODEL", "permission", "EDIT"));
-
-			assertEquals(400, response.getStatus());
-			assertEquals("p1 is a CODE, not a MODEL", errorOf(response));
 			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
 					any(), any(), any()), never());
 		}
@@ -940,7 +922,7 @@ class ProjectAuthorizationResourceTest {
 		private Statics() {
 			// the dependencies propagated are those of a project the user can edit, unless
 			// a test says otherwise
-			catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(any(), anyString(), any()))
+			catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(any(), anyString()))
 					.thenReturn("CODE");
 		}
 
