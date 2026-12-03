@@ -56,6 +56,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -178,8 +179,10 @@ class AdminUserAuthorizationResourceTest {
 	}
 
 	static Stream<Named<Endpoint>> allEndpoints() {
-		return Stream.concat(Stream.of(endpoint("isAdminUser", (r, q) -> r.isAdminUser(q)),
-				endpoint("registerUser", (r, q) -> r.registerUser(q, form("userId", "u1")))),
+		return Stream.concat(
+				Stream.of(endpoint("isAdminUser", (r, q) -> r.isAdminUser(q)),
+						endpoint("registerUser", (r, q) -> r.registerUser(q, form("userId", "u1"))),
+						endpoint("getUserCatalogAccess", (r, q) -> r.getUserCatalogAccess(q, "u1", "NATIVE"))),
 				adminCheckedEndpoints());
 	}
 
@@ -645,6 +648,68 @@ class AdminUserAuthorizationResourceTest {
 
 			assertEquals("api1", body(users).getAsJsonArray().get(0).getAsJsonObject().get("id").getAsString());
 			assertEquals(3, body(count).getAsLong());
+		}
+	}
+
+	@Test
+	void readsEveryEngineAndProjectAUserCanUseByTheirIdAndLoginType() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			List<Map<String, Object>> rows = List.of(
+					Map.of("id", "m1", "kind", "ENGINE", "permission", 2, "source", "TEAM", "teamId", "team",
+							"teamType", "CUSTOM"),
+					Map.of("id", "app1", "kind", "PROJECT", "permission", 3, "source", "PUBLIC"));
+			f.admin.when(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", "NATIVE")).thenReturn(rows);
+
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "jdoe", "NATIVE");
+
+			assertEquals(200, response.getStatus());
+			JsonObject reply = body(response).getAsJsonObject();
+			assertEquals("jdoe", reply.get("userId").getAsString());
+			assertEquals("NATIVE", reply.get("userType").getAsString());
+			JsonObject engine = reply.getAsJsonArray("access").get(0).getAsJsonObject();
+			assertEquals("m1", engine.get("id").getAsString());
+			assertEquals("ENGINE", engine.get("kind").getAsString());
+			assertEquals(2, engine.get("permission").getAsInt());
+			assertEquals("TEAM", engine.get("source").getAsString());
+			assertEquals("team", engine.get("teamId").getAsString());
+			assertEquals("CUSTOM", engine.get("teamType").getAsString());
+			assertEquals("app1", reply.getAsJsonArray("access").get(1).getAsJsonObject().get("id").getAsString());
+		}
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { "", " " })
+	void readsTheCatalogAccessOfTheIdAloneWithoutALoginType(String type) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "jdoe", type);
+
+			assertEquals(200, response.getStatus());
+			f.admin.verify(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", null));
+		}
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { "", " " })
+	void refusesACatalogAccessReadWithoutAUserIdWith400(String userId) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, userId, "NATIVE");
+
+			assertEquals(400, response.getStatus());
+			assertEquals("The user id ('userId') cannot be null or empty", errorMessage(response));
+			f.admin.verify(() -> SecurityAdminUtils.getUserCatalogAccess(any(), any()), never());
+		}
+	}
+
+	@Test
+	void refusesANonAdminCatalogAccessReadWith403() throws Exception {
+		try (Fixture f = new Fixture(signedIn("jdoe"), false)) {
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "bob", "NATIVE");
+
+			assertEquals(403, response.getStatus());
+			assertEquals("This functionality is limited to only admins", errorMessage(response));
+			f.admin.verify(() -> SecurityAdminUtils.getUserCatalogAccess(any(), any()), never());
 		}
 	}
 }

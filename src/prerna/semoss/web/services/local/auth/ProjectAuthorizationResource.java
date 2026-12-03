@@ -32,8 +32,6 @@ import java.util.List;
 import java.util.Map;
 
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.ToNumberPolicy;
 
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
@@ -47,11 +45,8 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.User;
-import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
@@ -69,15 +64,6 @@ import prerna.web.services.util.WebUtility;
 public class ProjectAuthorizationResource {
 
 	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
-	/**
-	 * The field for a model usage limit, as JSON, empty for no limit defined. A
-	 * propagation without it keeps the limit of a person whose access to a model
-	 * changes.
-	 */
-	private static final String USAGE_LIMIT = "usageLimit";
-	/** Reads JSON rows, keeping whole numbers whole */
-	private static final Gson ROW_GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
-			.create();
 
 	@Context
 	protected ServletContext context;
@@ -250,7 +236,8 @@ public class ProjectAuthorizationResource {
 		String project = WebUtility.inputSanitizer(projectId);
 		String action = "read their permission on project " + project;
 		return ResourceUtility.respond(request, action, user -> {
-			String permission = SecurityProjectUtils.getActualUserProjectPermission(user, project);
+			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, project);
+			String permission = level == null ? null : level.getPermission();
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityProjectUtils.projectIsDiscoverable(project)) {
@@ -319,100 +306,6 @@ public class ProjectAuthorizationResource {
 			SecurityProjectUtils.addProjectUser(user, newUserId, projectId, level, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
-			return ret;
-		});
-	}
-
-	/**
-	 * Propagate project dependent permissions. The person's usage limit on the
-	 * models the project depends on is sent as {@code usageLimit} (JSON, empty for
-	 * no limit defined). Without it, a person added to a model gets no limit and a
-	 * person whose access to a model changes keeps their limit. Only a model's
-	 * owners set a limit that differs from the current one.
-	 *
-	 * @param request
-	 * @param form
-	 * @return
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("propagateProjectDependencyPermission")
-	public Response propagateProjectDependencyPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = WebUtility.inputSanitizer(form.getFirst("type"));
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String requestedPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-
-		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
-		String usageLimit = form.getFirst(USAGE_LIMIT);
-		return ResourceUtility.respond(request, "give user " + newUserId + " access to project " + projectId, user -> {
-			// Determine if admin right are required to add users and, if so, if requester
-			// has those rights.
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
-				throw new IllegalAccessException(ADMINS_ONLY);
-			}
-			requireProjectEditor(user, projectId);
-			String level = AccessPermissionEnum.require(requestedPermission);
-
-			if (usageLimitSent) {
-				return SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType, level,
-						endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
-			}
-			return SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType, level,
-					endDate);
-		});
-	}
-
-	/**
-	 * Propagate project dependent permissions, in bulk. Each row of
-	 * {@code userpermissions} can carry the person's usage limit on the models the
-	 * project depends on as {@code usageLimit}. Without it, a person whose access
-	 * to a model changes keeps their limit.
-	 *
-	 * @param request
-	 * @param form
-	 * @return
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("propagateProjectDependencyPermissions")
-	public Response propagateProjectDependencyPermissions(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-		return ResourceUtility.respond(request, "give users access to project " + projectId, user -> {
-			List<Map<String, Object>> requests = ROW_GSON.fromJson(form.getFirst("userpermissions"), List.class);
-
-			// Determine if admin right are required to add users and, if so, if requester
-			// has those rights.
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
-				throw new IllegalAccessException(ADMINS_ONLY);
-			}
-			requireProjectEditor(user, projectId);
-			// every row is checked before the first one is propagated
-			AccessPermissionEnum.requireEach(requests);
-
-			Map<String, Object> userRet = new HashMap<>();
-			for (Map<String, Object> userRequest : requests) {
-				String newUserId = textOf(userRequest.get("userid"));
-				String newUserType = textOf(userRequest.get("type"));
-				String requestedPermission = textOf(userRequest.get("permission"));
-				Map<String, Object> responses;
-				if (userRequest.containsKey(USAGE_LIMIT)) {
-					responses = SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType,
-							requestedPermission, endDate, readUsageLimit(userRequest.get(USAGE_LIMIT)));
-				} else {
-					responses = SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType,
-							requestedPermission, endDate);
-				}
-				userRet.put(newUserId, responses);
-			}
-
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			ret.put("users", userRet);
 			return ret;
 		});
 	}
@@ -789,30 +682,6 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Reads a row's {@code usageLimit}, sent as a JSON object or as JSON text.
-	 *
-	 * @param value the value sent, which may be null
-	 * @return the limit, or null for no limit defined
-	 * @throws IllegalArgumentException when the value is not a limit
-	 */
-	private static ModelUsageLimit readUsageLimit(Object value) {
-		if (value == null || value instanceof String) {
-			return SecurityModelUsageLimitUtils.readJson((String) value);
-		}
-		return SecurityModelUsageLimitUtils.readJson(ROW_GSON.toJson(value));
-	}
-
-	/**
-	 * Reads a value from one of the posted user permission requests as text.
-	 *
-	 * @param value a row's value, which may be null
-	 * @return the value as text, or null
-	 */
-	private static String textOf(Object value) {
-		return value == null ? null : value.toString();
-	}
-
-	/**
 	 * Lists the apps, agents and engines a project gives a permission to. An app's
 	 * custom reactors, an agent's runs, or an engine's own code, use the permission
 	 * in place of the signed in user's own. The project's editors and owners list
@@ -896,22 +765,6 @@ public class ProjectAuthorizationResource {
 			ret.put("success", true);
 			return ret;
 		});
-	}
-
-	/**
-	 * Refuses a user who cannot edit the project. Propagating a project's
-	 * permissions gives people access to everything it depends on, so it is limited
-	 * to the project's editors.
-	 *
-	 * @param user      the signed in user
-	 * @param projectId the project
-	 * @throws IllegalAccessException when the user cannot edit the project
-	 */
-	private static void requireProjectEditor(User user, String projectId) throws IllegalAccessException {
-		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
-			throw new IllegalAccessException(
-					"Project " + projectId + " does not exist or user does not have access to edit it");
-		}
 	}
 
 }

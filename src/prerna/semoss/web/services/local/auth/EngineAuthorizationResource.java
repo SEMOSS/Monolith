@@ -259,7 +259,8 @@ public class EngineAuthorizationResource {
 		String engine = WebUtility.inputSanitizer(engineId);
 		String action = "read their permission on engine " + engine;
 		return ResourceUtility.respond(request, action, user -> {
-			String permission = SecurityEngineUtils.getActualUserEnginePermission(user, engine);
+			AccessPermissionEnum level = SecurityEngineUtils.getCurrentUserEngineLevel(user, engine);
+			String permission = level == null ? null : level.getPermission();
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityEngineUtils.engineIsDiscoverable(engine)) {
@@ -518,10 +519,9 @@ public class EngineAuthorizationResource {
 	/**
 	 * Gives an app or another engine a permission on an engine, or changes the one
 	 * it has, so the app's custom reactors or the other engine's own code can use
-	 * the engine for people who have no access to it. Only the engine's owners
-	 * can. On a model the App Limit or Engine Limit is sent as {@code usageLimit}
-	 * (JSON, empty for no limit defined); without it the grantee keeps the limit
-	 * it has.
+	 * the engine for people who have no access to it. Only the engine's owners can.
+	 * On a model the App Limit or Engine Limit is sent as {@code usageLimit} (JSON,
+	 * empty for no limit defined); without it the grantee keeps the limit it has.
 	 *
 	 * @param request the request, whose session holds the user
 	 * @param form    {@code engineId}, {@code granteeEngineId},
@@ -543,8 +543,8 @@ public class EngineAuthorizationResource {
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		boolean givesUsageLimit = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
-		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission
-				+ " access to engine " + engineId;
+		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to engine "
+				+ engineId;
 		return ResourceUtility.respond(request, action, user -> {
 			String level = AccessPermissionEnum.require(permission);
 			if (givesUsageLimit) {
