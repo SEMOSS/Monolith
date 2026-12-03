@@ -253,7 +253,8 @@ public class ProjectAuthorizationResource {
 		String project = WebUtility.inputSanitizer(projectId);
 		String action = "read their permission on project " + project;
 		return ResourceUtility.respond(request, action, user -> {
-			String permission = SecurityProjectUtils.getActualUserProjectPermission(user, project);
+			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, project);
+			String permission = level == null ? null : level.getPermission();
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityProjectUtils.projectIsDiscoverable(project)) {
@@ -330,11 +331,11 @@ public class ProjectAuthorizationResource {
 	 * Gives a person access to the engines and projects an engine or project
 	 * depends on, or asks their owners for it. The engine or project is
 	 * {@code catalogId}, with its engine type or project type as the optional
-	 * {@code catalogType}. The person's usage limit on the
-	 * models it depends on is sent as {@code usageLimit} (JSON, empty for
-	 * no limit defined). Without it, a person added to a model gets no limit and a
-	 * person whose access to a model changes keeps their limit. Only a model's
-	 * owners set a limit that differs from the current one.
+	 * {@code catalogType}. The person's usage limit on the models it depends on is
+	 * sent as {@code usageLimit} (JSON, empty for no limit defined). Without it, a
+	 * person added to a model gets no limit and a person whose access to a model
+	 * changes keeps their limit. Only a model's owners set a limit that differs
+	 * from the current one.
 	 *
 	 * @param request
 	 * @param form
@@ -356,16 +357,16 @@ public class ProjectAuthorizationResource {
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request,
 				"give user " + newUserId + " access to the dependencies of " + catalogId, user -> {
-			requireCatalogDependencyEditor(user, catalogId, catalogType);
-			String level = AccessPermissionEnum.require(requestedPermission);
+					requireCatalogDependencyEditor(user, catalogId, catalogType);
+					String level = AccessPermissionEnum.require(requestedPermission);
 
-			if (usageLimitSent) {
-				return SecurityCatalogDependencyUtils.propagatePermission(user, catalogId, newUserId, newUserType, level,
-						endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
-			}
-			return SecurityCatalogDependencyUtils.propagatePermission(user, catalogId, newUserId, newUserType, level,
-					endDate);
-		});
+					if (usageLimitSent) {
+						return SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
+								newUserType, level, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
+					}
+					return SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
+							newUserType, level, endDate);
+				});
 	}
 
 	/**
@@ -401,11 +402,11 @@ public class ProjectAuthorizationResource {
 				String requestedPermission = textOf(userRequest.get("permission"));
 				Map<String, Object> responses;
 				if (userRequest.containsKey(USAGE_LIMIT)) {
-					responses = SecurityCatalogDependencyUtils.propagatePermission(user, catalogId, newUserId, newUserType,
-							requestedPermission, endDate, readUsageLimit(userRequest.get(USAGE_LIMIT)));
+					responses = SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
+							newUserType, requestedPermission, endDate, readUsageLimit(userRequest.get(USAGE_LIMIT)));
 				} else {
-					responses = SecurityCatalogDependencyUtils.propagatePermission(user, catalogId, newUserId, newUserType,
-							requestedPermission, endDate);
+					responses = SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
+							newUserType, requestedPermission, endDate);
 				}
 				userRet.put(newUserId, responses);
 			}

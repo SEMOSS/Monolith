@@ -61,6 +61,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -167,8 +168,8 @@ class ProjectAuthorizationResourceTest {
 	void readsTheCallersOwnPermissionOnAProject() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.getActualUserProjectPermission(user, "p1"))
-					.thenReturn("EDIT");
+			statics.project.when(() -> SecurityProjectUtils.getCurrentUserProjectLevel(user, "p1"))
+					.thenReturn(AccessPermissionEnum.EDIT);
 
 			Response response = resource.getUserProjectPermission(requestFor(user), "p1", null);
 
@@ -419,9 +420,8 @@ class ProjectAuthorizationResourceTest {
 				assertEquals(403, response.getStatus());
 				assertEquals("Project p1 does not exist or user does not have access to edit it", errorOf(response));
 			}
-			statics.catalog.verify(
-					() -> SecurityCatalogDependencyUtils.propagatePermission(any(), any(), any(), any(), any(), any()),
-					never());
+			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
+					any(), any(), any()), never());
 		}
 	}
 
@@ -453,9 +453,8 @@ class ProjectAuthorizationResourceTest {
 				assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = " + level,
 						errorOf(response));
 			}
-			statics.catalog.verify(
-					() -> SecurityCatalogDependencyUtils.propagatePermission(any(), any(), any(), any(), any(), any()),
-					never());
+			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
+					any(), any(), any()), never());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(any(), any(), any(), any(), any()),
 					never());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUserPermissions(any(), any(), any(), any()),
@@ -484,8 +483,8 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		Map<String, Object> outcome = Map.of("accessGranted", List.of("m1"));
 		try (Statics statics = new Statics()) {
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.propagatePermission(user, "p1", "bob", "NATIVE",
-					"READ_ONLY", "2027-01-01")).thenReturn(outcome);
+			statics.catalog.when(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
+					"NATIVE", "READ_ONLY", "2027-01-01")).thenReturn(outcome);
 
 			Response response = resource.propagateCatalogDependencyPermission(requestFor(user), form("id", "bob",
 					"type", "NATIVE", "catalogId", "p1", "permission", "READ_ONLY", "endDate", "2027-01-01"));
@@ -507,8 +506,8 @@ class ProjectAuthorizationResourceTest {
 					"type", "NATIVE", "catalogId", "p1", "permission", "READ_ONLY", "usageLimit", "{}"));
 
 			assertEquals(200, response.getStatus());
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.propagatePermission(user, "p1", "bob", "NATIVE",
-					"READ_ONLY", null, limit));
+			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
+					"NATIVE", "READ_ONLY", null, limit));
 		}
 	}
 
@@ -520,10 +519,10 @@ class ProjectAuthorizationResourceTest {
 				+ "{\"userid\":\"carol\",\"type\":\"LDAP\",\"permission\":\"READ_ONLY\"}]";
 		try (Statics statics = new Statics()) {
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{\"unlimited\":true}")).thenReturn(limit);
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.propagatePermission(user, "p1", "bob", "NATIVE",
-					"EDIT", null, limit)).thenReturn(Map.of("accessGranted", List.of("m1")));
-			statics.catalog.when(() -> SecurityCatalogDependencyUtils.propagatePermission(user, "p1", "carol", "LDAP",
-					"READ_ONLY", null)).thenReturn(Map.of("newRequestAdded", List.of("m1")));
+			statics.catalog.when(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
+					"NATIVE", "EDIT", null, limit)).thenReturn(Map.of("accessGranted", List.of("m1")));
+			statics.catalog.when(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "carol",
+					"LDAP", "READ_ONLY", null)).thenReturn(Map.of("newRequestAdded", List.of("m1")));
 
 			Response response = resource.propagateCatalogDependencyPermissions(requestFor(user),
 					form("catalogId", "p1", "userpermissions", rows));
@@ -547,8 +546,8 @@ class ProjectAuthorizationResourceTest {
 			resource.propagateCatalogDependencyPermissions(requestFor(user),
 					form("catalogId", "p1", "userpermissions", rows));
 
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.propagatePermission(user, "p1", "bob", "NATIVE",
-					"EDIT", null, limit));
+			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
+					"NATIVE", "EDIT", null, limit));
 		}
 	}
 
@@ -563,8 +562,8 @@ class ProjectAuthorizationResourceTest {
 					form("catalogId", "p1", "userpermissions", rows));
 
 			assertEquals(400, response.getStatus());
-			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.propagatePermission(any(), any(), any(), any(),
-					any(), any(), any()), never());
+			statics.catalog.verify(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(any(), any(), any(),
+					any(), any(), any(), any()), never());
 		}
 	}
 
@@ -922,7 +921,8 @@ class ProjectAuthorizationResourceTest {
 			// propagation needs edit access to the project; yes unless a test says no
 			project.when(() -> SecurityProjectUtils.userCanEditProject(any(), anyString())).thenReturn(true);
 			// the dependencies propagated are a project's unless a test says otherwise
-			catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogType(anyString(), any())).thenReturn("CODE");
+			catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogType(anyString(), any()))
+					.thenReturn("CODE");
 		}
 
 		@Override
