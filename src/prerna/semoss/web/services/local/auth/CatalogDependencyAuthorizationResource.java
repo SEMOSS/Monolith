@@ -84,16 +84,18 @@ public class CatalogDependencyAuthorizationResource {
 	/**
 	 * Whether the signed in user has everything an engine or a project they can
 	 * view needs, as {@link UserCatalogDependencyAccess#check} reads it: each
-	 * dependency, all the way down, is covered when the user can use it themselves,
-	 * or when it gives a delegated permission to the item that uses it. An item
-	 * that does not exist and an item the user cannot view get the same answer.
+	 * dependency, all the way down every path the item's calls take, is covered
+	 * when the user can use it themselves, or when it gives a delegated permission
+	 * to the item that uses it or to the app or agent behind the path. An item that
+	 * does not exist and an item the user cannot view get the same answer.
 	 *
 	 * @param request   the request, whose session holds the user
 	 * @param catalogId the engine id or project id
 	 * @return {@code ready}, true when nothing is missing; {@code missing}, each
-	 *         dependency nothing covers; and {@code delegated}, each one a
-	 *         delegated permission covers, with {@code delegatedTo}, the id of the
-	 *         app, agent or engine that holds it. Each has its {@code id},
+	 *         dependency a path reaches with nothing to cover it; and
+	 *         {@code delegated}, each one delegated permissions cover on every
+	 *         path, with {@code delegatedTo}, the ids of the apps, agents and
+	 *         engines that hold them. Each has its {@code id},
 	 *         {@code kind}, {@code type}, {@code isPrivate}, its {@code name} when
 	 *         it is not private, {@code dependentId} and {@code role}. 400 without
 	 *         an id, and 403 for a user who cannot view the item.
