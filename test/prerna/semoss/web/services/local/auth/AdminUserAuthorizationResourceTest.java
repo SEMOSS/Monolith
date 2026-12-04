@@ -652,13 +652,16 @@ class AdminUserAuthorizationResourceTest {
 	}
 
 	@Test
-	void readsEveryEngineAndProjectAUserCanUseByTheirIdAndLoginType() throws Exception {
+	void readsEveryEngineAndProjectAUserCanUseAndTheLinksTheyReachByTheirIdAndLoginType() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			List<Map<String, Object>> rows = List.of(
 					Map.of("id", "m1", "kind", "ENGINE", "permission", 2, "source", "TEAM", "teamId", "team",
 							"teamType", "CUSTOM"),
 					Map.of("id", "app1", "kind", "PROJECT", "permission", 3, "source", "PUBLIC"));
-			f.admin.when(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", "NATIVE")).thenReturn(rows);
+			List<Map<String, Object>> links = List.of(Map.of("id", "app1|g1|MODEL", "access", "DELEGATED",
+					"delegatedTo", List.of("app1")));
+			f.admin.when(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", "NATIVE"))
+					.thenReturn(Map.of("access", rows, "links", links, "reachedIds", List.of("g1")));
 
 			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "jdoe", "NATIVE");
 
@@ -674,6 +677,11 @@ class AdminUserAuthorizationResourceTest {
 			assertEquals("team", engine.get("teamId").getAsString());
 			assertEquals("CUSTOM", engine.get("teamType").getAsString());
 			assertEquals("app1", reply.getAsJsonArray("access").get(1).getAsJsonObject().get("id").getAsString());
+			JsonObject link = reply.getAsJsonArray("links").get(0).getAsJsonObject();
+			assertEquals("app1|g1|MODEL", link.get("id").getAsString());
+			assertEquals("DELEGATED", link.get("access").getAsString());
+			assertEquals("app1", link.getAsJsonArray("delegatedTo").get(0).getAsString());
+			assertEquals("g1", reply.getAsJsonArray("reachedIds").get(0).getAsString());
 		}
 	}
 
@@ -682,6 +690,8 @@ class AdminUserAuthorizationResourceTest {
 	@ValueSource(strings = { "", " " })
 	void readsTheCatalogAccessOfTheIdAloneWithoutALoginType(String type) throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
+			f.admin.when(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", null)).thenReturn(Map.of());
+
 			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "jdoe", type);
 
 			assertEquals(200, response.getStatus());

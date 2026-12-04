@@ -443,18 +443,24 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Every engine and project a person can use now, with their level on each and
-	 * where it comes from: their own grant, a custom team's grant, or the item
-	 * being public, as {@link SecurityAdminUtils#getUserCatalogAccess} reads it.
-	 * Grants and team memberships that have ended do not count.
+	 * What a person can use now, and how they get through each dependency link, as
+	 * {@link SecurityAdminUtils#getUserCatalogAccess} reads it: every engine and
+	 * project they can use, with their level on each and where it comes from (their
+	 * own grant, a custom team's grant, or the item being public), and every link
+	 * their calls reach from those, with whether they can use its dependency
+	 * themselves, reach it through delegated permissions on every path, or reach it
+	 * on a path that nothing covers. Grants and team memberships that have ended do
+	 * not count.
 	 *
 	 * @param request  the request, whose session holds the admin
 	 * @param userId   the person's login id
 	 * @param userType the login's type, such as {@code NATIVE}; without it the id
 	 *                 alone is matched
-	 * @return {@code userId}, {@code userType} and {@code access}, a row for each
-	 *         engine and then each project; 400 without a user id, and 403 for a
-	 *         user who is not an admin
+	 * @return {@code userId}, {@code userType}, {@code access}, a row for each
+	 *         engine and then each project, {@code links}, a row for each link
+	 *         reached, and {@code reachedIds}, the engines and projects reached
+	 *         only through delegated permissions; 400 without a user id, and 403
+	 *         for a user who is not an admin
 	 */
 	@GET
 	@Path("/getUserCatalogAccess")
@@ -468,7 +474,9 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("userId", id);
 			ret.put("userType", sentUserType);
-			ret.put("access", SecurityAdminUtils.getUserCatalogAccess(id, sentUserType));
+			// The person's access, the links their calls reach and how they get through
+			// each, and what they reach only through delegated permissions
+			ret.putAll(SecurityAdminUtils.getUserCatalogAccess(id, sentUserType));
 			return ret;
 		});
 	}
