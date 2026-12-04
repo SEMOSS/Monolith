@@ -638,6 +638,39 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
+	 * Saves changes to some of the smss values of any engine, in admin mode, and
+	 * opens the engine again with them. A changed key keeps its place in the smss,
+	 * a new key goes at the end, and every other line stays as it is. The owner's
+	 * endpoint is {@code /e-<engineId>/updateSmssValues}.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code engineId}; {@code changes}, a JSON array in the order
+	 *                the changes are applied, each a {@code key} with its new
+	 *                {@code value} or with {@code "remove": true}; and
+	 *                {@code smssHash}, the hash that came with the copy read
+	 * @return 200 with the new {@code smssHash} when the changes are saved, 400 with
+	 *         the reason when they cannot be, 403 for a user who is not an admin,
+	 *         and 409 with {@code errorCode} {@code SMSS_CHANGED} when the smss
+	 *         changed since that copy was read
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("updateSmssValues")
+	public Response updateSmssValues(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		String requestedId = WebUtility.inputSanitizer(form.getFirst("engineId"));
+		String engineId = WebUtility.safePathSegment(requestedId);
+		String changes = form.getFirst(SmssEditCopy.CHANGES);
+		String smssHash = form.getFirst(SmssEditCopy.SMSS_HASH);
+		return ResourceUtility.respondAsAdmin(request, "update the smss values of engine " + requestedId,
+				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
+					if (engineId == null || !SecurityEngineUtils.engineExists(engineId)) {
+						throw new IllegalArgumentException("Engine " + requestedId + " does not exist");
+					}
+					return EngineRouteResource.saveSmssValues(user, adminUtils, engineId, changes, smssHash);
+				});
+	}
+
+	/**
 	 * Add a user to a engine. A model's usage limit is sent as {@code usageLimit}
 	 * (JSON, empty for no limit defined); without it the person gets no limit.
 	 *
