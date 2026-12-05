@@ -1044,22 +1044,8 @@ public class NameServer {
 	@Path("/result")
 	@Produces("application/json")
 	public StreamingOutput result(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
-		HttpSession session = request.getSession(true);
 		String jobId = WebUtility.inputSQLSanitizer(form.getFirst("jobId"));
-		if (session.getAttribute(jobId) == null) {
-			classLogger.warn("Result requested for jobId '{}' which does not exist in the session", jobId);
-			return WebUtility.getSO("NULL");
-		}
-		session.removeAttribute(jobId);
-
-		PixelJobRunner jobRunner = PixelJobManager.getManager().getJob(jobId);
-		PixelRunner dataReturn = PixelJobManager.getManager().getOutput(jobId);
-		try {
-			return PixelStreamUtility.collectPixelData(dataReturn, jobRunner);
-		} finally {
-			PixelJobManager.getManager().clearJob(jobId);
-			PixelJobManager.getManager().removeJob(jobId);
-		}
+		return AsyncPixelResults.take(request.getSession(true), jobId);
 	}
 
 	/**
