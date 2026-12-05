@@ -49,7 +49,8 @@ import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
@@ -217,6 +218,8 @@ public class CatalogDependencyAuthorizationResource {
 		if (value == null || value instanceof String) {
 			return SecurityModelUsageLimitUtils.readJson((String) value);
 		}
+		// A limit sent as a JSON object was parsed along with its row, so it is
+		// written back to JSON text for the reader
 		return SecurityModelUsageLimitUtils.readJson(ROW_GSON.toJson(value));
 	}
 
@@ -234,6 +237,8 @@ public class CatalogDependencyAuthorizationResource {
 		try {
 			return SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
 		} catch (IllegalArgumentException e) {
+			// Rethrown so ResourceUtility.respond answers the refusal with 403, not
+			// the 400 an IllegalArgumentException gets
 			throw new IllegalAccessException(e.getMessage());
 		}
 	}
@@ -253,11 +258,15 @@ public class CatalogDependencyAuthorizationResource {
 		try {
 			type = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId);
 		} catch (IllegalArgumentException e) {
+			// Rethrown so ResourceUtility.respond answers the refusal with 403, not
+			// the 400 an IllegalArgumentException gets
 			throw new IllegalAccessException(e.getMessage());
 		}
+		// Projects and engines each have their own admin-only add setting, so the
+		// item's type picks the one that applies
 		boolean adminOnly = CatalogTypes.isProjectType(type)
-				? AbstractSecurityUtils.adminOnlyProjectAddAccess(catalogId)
-				: AbstractSecurityUtils.adminOnlyEngineAddAccess(catalogId);
+				? CatalogAdminSettings.adminOnlyForProject(catalogId, Operation.ADD_ACCESS)
+				: CatalogAdminSettings.adminOnlyForEngine(catalogId, Operation.ADD_ACCESS);
 		if (adminOnly && !SecurityAdminUtils.userIsAdmin(user)) {
 			throw new IllegalAccessException(ADMINS_ONLY);
 		}
