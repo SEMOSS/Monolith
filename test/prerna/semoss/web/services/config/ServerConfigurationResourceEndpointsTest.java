@@ -240,11 +240,26 @@ class ServerConfigurationResourceEndpointsTest {
 			assertEquals(30.0, config.get("timeout").getAsDouble());
 			assertTrue(config.get("security").getAsBoolean());
 			assertFalse(config.get("csrf").getAsBoolean());
+			assertFalse(config.get("appTestAllowHeaded").getAsBoolean());
 			assertEquals(0, config.getAsJsonObject("logins").size());
 			assertFalse(config.has("primaryLogin"));
 			assertFalse(config.has("connectorAccess"), "which connectors work is only told to a signed in user");
 			assertTrue(config.has("systemDate"));
 			verify(session).invalidate();
+		}
+	}
+
+	@Test
+	void exposesOnlyTheCurrentHeadedRegressionCapability() {
+		HttpSession session = mock(HttpSession.class);
+		try (ConfigStatics statics = new ConfigStatics()) {
+			statics.utility.when(() -> Utility.getDIHelperProperty(prerna.reactor.apptest.AppTestBrowserPolicy.ALLOW_HEADED_PROPERTY)).thenReturn("true");
+			JsonObject allowed = json(resource.getServerConfig(configRequest(session, session), mock(HttpServletResponse.class), mock(FilterChain.class)));
+			assertTrue(allowed.get("appTestAllowHeaded").getAsBoolean());
+			assertFalse(allowed.has("APP_TEST_ALLOW_HEADED"));
+			statics.utility.when(() -> Utility.getDIHelperProperty(prerna.reactor.apptest.AppTestBrowserPolicy.ALLOW_HEADED_PROPERTY)).thenReturn("false");
+			JsonObject denied = json(resource.getServerConfig(configRequest(session, session), mock(HttpServletResponse.class), mock(FilterChain.class)));
+			assertFalse(denied.get("appTestAllowHeaded").getAsBoolean());
 		}
 	}
 
@@ -338,13 +353,15 @@ class ServerConfigurationResourceEndpointsTest {
 
 		private final List<MockedStatic<?>> opened = new ArrayList<>();
 		private final MockedStatic<PyUtils> py;
+		private final MockedStatic<Utility> utility;
 
 		private ConfigStatics() {
-			opened.add(mockStatic(Utility.class, invocation -> switch (invocation.getMethod().getName()) {
+			utility = mockStatic(Utility.class, invocation -> switch (invocation.getMethod().getName()) {
 			case "getCurrentZonedDateTimeUTC" -> ZonedDateTime.now(ZoneOffset.UTC);
 			case "getSameSiteCookieValue" -> "Strict";
 			default -> RETURNS_DEFAULTS.answer(invocation);
-			}));
+			});
+			opened.add(utility);
 			py = mockStatic(PyUtils.class);
 			opened.add(py);
 			opened.add(mockStatic(AbstractSecurityUtils.class));
