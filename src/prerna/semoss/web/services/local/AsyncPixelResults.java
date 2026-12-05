@@ -64,7 +64,11 @@ final class AsyncPixelResults {
 
 		synchronized (jobRunner) {
 			PixelJobStatus status = jobRunner.getPixelJobStatus();
-			if (session.getAttribute(jobId) == null || status == PixelJobStatus.CANCELED) {
+			if (session.getAttribute(jobId) == null) {
+				return WebUtility.getSO("NULL");
+			}
+			if (status == PixelJobStatus.CANCELED) {
+				session.removeAttribute(jobId);
 				return WebUtility.getSO("NULL");
 			}
 			if (status != PixelJobStatus.PROGRESS_COMPLETE && status != PixelJobStatus.COMPLETE
