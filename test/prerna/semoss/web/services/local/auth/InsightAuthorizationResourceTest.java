@@ -62,6 +62,8 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -182,7 +184,8 @@ class InsightAuthorizationResourceTest {
 	void addsSomeoneWithProjectAccessWhileProjectAddsAreAdminOnly() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.project.when(() -> SecurityProjectUtils.getUserProjectPermission("bob", "p1"))
 					.thenReturn(AccessPermissionEnum.EDIT.getId());
 
@@ -199,7 +202,8 @@ class InsightAuthorizationResourceTest {
 	void refusesToGiveProjectAccessWithAnInsightWhenProjectAddsAreAdminOnly() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.project.when(() -> SecurityProjectUtils.getUserProjectPermission("bob", "p1")).thenReturn(null);
 
 			Response response = resource.addInsightUserPermission(requestFor(user),
@@ -216,7 +220,8 @@ class InsightAuthorizationResourceTest {
 		User user = signedIn("admin1");
 		try (Statics statics = new Statics()) {
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.security.when(AbstractSecurityUtils::adminOnlyInsightAddAccess).thenReturn(true);
 
 			Response response = resource.addInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
@@ -544,6 +549,7 @@ class InsightAuthorizationResourceTest {
 	private static HttpServletRequest requestFor(User user) {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		HttpSession session = mock(HttpSession.class);
+		// ResourceUtility.respond logs the endpoint as the method and the path
 		when(request.getMethod()).thenReturn("POST");
 		when(request.getRequestURI()).thenReturn("/Monolith/api/auth/insight");
 		when(request.getSession(false)).thenReturn(session);
@@ -573,8 +579,11 @@ class InsightAuthorizationResourceTest {
 	 */
 	private static final class Statics implements AutoCloseable {
 
+		// WebUtility.getResponse records every error response through
+		// UserAuditTrailUtils, which is mocked so the refusals here record nothing
 		private final MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class);
 		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+		private final MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityProjectUtils> project = Mockito.mockStatic(SecurityProjectUtils.class);
 		private final MockedStatic<SecurityInsightUtils> insight = Mockito.mockStatic(SecurityInsightUtils.class);
@@ -584,6 +593,7 @@ class InsightAuthorizationResourceTest {
 			insight.close();
 			project.close();
 			admin.close();
+			settings.close();
 			security.close();
 			audit.close();
 		}
