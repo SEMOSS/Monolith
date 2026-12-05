@@ -76,6 +76,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -187,6 +188,9 @@ class ProjectResourceTest {
 	@BeforeAll
 	static void initializeEngineUtilityWithABaseFolder(@TempDir Path base) throws ClassNotFoundException {
 		try (MockedStatic<Utility> u = utility(Map.of("getBaseFolder", base.toString()))) {
+			// EngineUtility fills its folder constants from Utility.getBaseFolder
+			// when the class loads, so it is loaded here while that returns a temp
+			// folder
 			Class.forName(EngineUtility.class.getName(), true, ProjectResourceTest.class.getClassLoader());
 		}
 	}
@@ -194,12 +198,15 @@ class ProjectResourceTest {
 	@BeforeEach
 	@AfterEach
 	void resetTheCachedEmbedLogo() throws ReflectiveOperationException {
+		// ProjectResource keeps the embed logo path in static fields after its
+		// first read
 		Field logo = ProjectResource.class.getDeclaredField("defaultEmbedLogo");
 		logo.setAccessible(true);
 		logo.set(null, null);
 		Field noLogo = ProjectResource.class.getDeclaredField("noLogo");
 		noLogo.setAccessible(true);
 		noLogo.set(null, false);
+		// runReactor puts the user, session and insight id on this thread
 		ThreadStore.remove();
 	}
 
@@ -258,12 +265,26 @@ class ProjectResourceTest {
 	}
 
 	/**
+	 * A project that points at the external MCP server https://mcp.example.com/mcp,
+	 * with its smss file holding the content given.
+	 */
+	private IProject projectWithExternalMcp(Path smss, String content) throws IOException {
+		IProject project = projectWithSmss(smss);
+		Files.writeString(smss, content);
+		project.getSmssProp().put(IProject.MCP_ENDPOINT, "https://mcp.example.com/mcp");
+		when(project.getRemoteMCPEndpoint()).thenReturn("https://mcp.example.com/mcp");
+		return project;
+	}
+
+	/**
 	 * A save of the smss made from the copy of it as it is now: it hands back the
 	 * hash that copy came with.
 	 */
 	private HttpServletRequest smssRequest(String smss) {
 		HttpServletRequest request = signedInRequest();
 		when(request.getParameter("smss")).thenReturn(smss);
+		// The hash is read when the endpoint asks for it, so it matches the smss
+		// file as the test has left it by then
 		when(request.getParameter(SmssEditCopy.SMSS_HASH))
 				.thenAnswer(invocation -> this.edited == null ? null : SmssEditCopy.read(this.edited).getSmssHash());
 		return request;
@@ -454,6 +475,85 @@ class ProjectResourceTest {
 	}
 
 	@Test
+	void refusesAnOwnerWhoIsNotAnAdminAddingAnExternalMcpWith403() throws Exception {
+		try (Statics s = new Statics();
+				MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class)) {
+			settings.when(CatalogAdminSettings::adminOnlyExternalMcp).thenReturn(true);
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			IProject project = projectWithSmss(smss);
+			s.utilityValues.put("getProject", project);
+
+			assertBody(
+					new ProjectResource().updateSmssFile(
+							smssRequest(CURRENT_SMSS + "MCP_ENDPOINT\thttps://mcp.example.com/mcp\n"), "p1"),
+					403, "Only admins can point a project at an external MCP server");
+
+			assertEquals(CURRENT_SMSS, Files.readString(smss));
+			verify(project, never()).close();
+		}
+	}
+
+	@Test
+	void letsAnOwnerChangeTheAuthOfTheExternalMcpTheProjectHas() throws Exception {
+		try (Statics s = new Statics();
+				MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class)) {
+			settings.when(CatalogAdminSettings::adminOnlyExternalMcp).thenReturn(true);
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			String current = CURRENT_SMSS + "MCP_ENDPOINT\thttps://mcp.example.com/mcp\n";
+			IProject project = projectWithExternalMcp(smss, current);
+			s.utilityValues.put("getProject", project);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+			String updated = current + "MCP_AUTH_SCHEME\tBasic\nMCP_AUTH_TOKEN\tnew-token\n";
+
+			assertBody(new ProjectResource().updateSmssFile(smssRequest(updated), "p1"), 200, "\"success\":true");
+
+			assertEquals(updated, Files.readString(smss));
+		}
+	}
+
+	@Test
+	void refusesAnOwnerWhoIsNotAnAdminChangingTheExternalMcpEndpointWith403() throws Exception {
+		try (Statics s = new Statics();
+				MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class)) {
+			settings.when(CatalogAdminSettings::adminOnlyExternalMcp).thenReturn(true);
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			String current = CURRENT_SMSS + "MCP_ENDPOINT\thttps://mcp.example.com/mcp\n";
+			IProject project = projectWithExternalMcp(smss, current);
+			s.utilityValues.put("getProject", project);
+
+			assertBody(
+					new ProjectResource()
+							.updateSmssFile(smssRequest(current.replace("mcp.example.com", "other.example.com")), "p1"),
+					403, "the smss cannot change MCP_ENDPOINT");
+
+			assertEquals(current, Files.readString(smss));
+			verify(project, never()).close();
+		}
+	}
+
+	@Test
+	void letsAnAdminAddAnExternalMcpThroughTheAdminSave() throws Exception {
+		try (Statics s = new Statics();
+				MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class)) {
+			settings.when(CatalogAdminSettings::adminOnlyExternalMcp).thenReturn(true);
+			s.admin.when(() -> SecurityAdminUtils.userIsAdmin(this.user)).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			IProject project = projectWithSmss(smss);
+			s.utilityValues.put("getProject", project);
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+			String updated = CURRENT_SMSS + "MCP_ENDPOINT\thttps://mcp.example.com/mcp\n";
+
+			ProjectResource.saveSmssFile(this.user, mock(SecurityAdminUtils.class), "p1", updated,
+					SmssEditCopy.read(project).getSmssHash());
+
+			assertEquals(updated, Files.readString(smss));
+		}
+	}
+
+	@Test
 	void refusesAProjectSaveFromAnOlderCopyWith409() throws Exception {
 		try (Statics s = new Statics()) {
 			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
@@ -482,6 +582,8 @@ class ProjectResourceTest {
 			Path smss = this.tempDir.resolve("p1.smss");
 			IProject project = projectWithSmss(smss);
 			s.utilityValues.put("getProject", project);
+			// The first open, with the new content, fails and the second, with the
+			// content put back, succeeds
 			int[] opens = new int[1];
 			Mockito.doAnswer(i -> {
 				if (opens[0]++ == 0) {
@@ -505,6 +607,7 @@ class ProjectResourceTest {
 			Path smss = this.tempDir.resolve("p1.smss");
 			IProject project = projectWithSmss(smss);
 			s.utilityValues.put("getProject", project);
+			// Every open fails, the one after the content is put back included
 			doThrow(new IllegalStateException("down")).when(project).open(smss.toString());
 
 			assertBody(new ProjectResource().updateSmssFile(smssRequest(CURRENT_SMSS), "p1"), 400,
@@ -770,6 +873,7 @@ class ProjectResourceTest {
 	@Test
 	void servesTheSystemBadgeForASystemProject() throws IOException {
 		try (Statics s = new Statics()) {
+			// Being discoverable is enough to download a project's image
 			s.projects.when(() -> SecurityProjectUtils.projectIsDiscoverable("p1")).thenReturn(true);
 			File badge = Files.writeString(this.tempDir.resolve("instance-managed-dark.svg"), "<svg/>").toFile();
 			s.stock.when(() -> DefaultImageGeneratorUtil.getSystemProjectImage("p1", "dark")).thenReturn(badge);
@@ -884,6 +988,7 @@ class ProjectResourceTest {
 			s.utilityValues.put("getProject", project("Portal"));
 			Path version = Files.createDirectories(this.tempDir.resolve("version"));
 			s.assets.when(() -> AssetUtility.getProjectVersionFolder("Portal", "p1")).thenReturn(version.toString());
+			// An image where the params would lead if they were followed as a path
 			Files.write(this.tempDir.resolve("image.png"), PNG);
 
 			assertBody(new ProjectResource().downloadInsightImage(freshRequest(), signedInRequest(), "p1", "i1",
@@ -895,6 +1000,8 @@ class ProjectResourceTest {
 	@Test
 	void answersNoSuchInsightForAnUnknownJdbcInsight() throws IOException {
 		try (Statics s = new Statics()) {
+			// A null project id reads the insight straight from the store, so no
+			// OpenInsight runs and no ResourceContext is needed
 			assertEquals("\"No such insight\"", body(
 					new ProjectResource().getJDBCJsonOutput(null, "missing", "SELECT 1", signedInRequest(), null)));
 			assertEquals("\"No such insight\"",
@@ -994,6 +1101,7 @@ class ProjectResourceTest {
 	void stripsTheInsightPrefixFromBinaryJdbcSql() {
 		try (Statics s = new Statics()) {
 			Insight insight = insightWithFrames("F");
+			// The saved id has a dash, which the SQL writes as an underscore
 			when(insight.getRdbmsId()).thenReturn("abc-1");
 			storeSessionInsight(s, insight);
 

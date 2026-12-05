@@ -65,7 +65,8 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.graph.utility.MsGraphUtility;
@@ -89,6 +90,8 @@ class ProjectAuthorizationResourceTest {
 	void listsTheCallersProjectsWithEveryFilterTheyGive() throws Exception {
 		User user = signedIn("alice");
 		NounStore store = new NounStore("all");
+		// The endpoint builds its own MyProjectsReactor, so every one built in the
+		// test is a mock that hands back this store and a fixed result
 		try (Statics statics = new Statics();
 				MockedConstruction<MyProjectsReactor> reactors = Mockito.mockConstruction(MyProjectsReactor.class,
 						(reactor, context) -> {
@@ -275,7 +278,8 @@ class ProjectAuthorizationResourceTest {
 	void keepsEveryAccessChangeToAdminsWhenTheProjectSaysSo() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 
 			List<Response> responses = List.of(
 					resource.addProjectUserPermission(requestFor(user),
@@ -305,7 +309,8 @@ class ProjectAuthorizationResourceTest {
 	void letsAnAdminChangeAccessWhenOnlyAdminsCan() throws Exception {
 		User user = signedIn("root");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 
 			Response response = resource.removeProjectUserPermission(requestFor(user),
@@ -532,7 +537,8 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response allowed = resource.setProjectGlobal(requestFor(user), form("projectId", "p1", "public", "true"));
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectSetPublic("p2")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p2", Operation.SET_PUBLIC))
+					.thenReturn(true);
 			Response refused = resource.setProjectGlobal(requestFor(user), form("projectId", "p2", "public", "false"));
 
 			assertEquals(200, allowed.getStatus());
@@ -547,10 +553,12 @@ class ProjectAuthorizationResourceTest {
 	void makesAProjectDiscoverableUnderItsOwnAdminSetting() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectSetPublic("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.SET_PUBLIC))
+					.thenReturn(true);
 			Response allowed = resource.setProjectDiscoverable(requestFor(user),
 					form("projectId", "p1", "discoverable", "true"));
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectSetDiscoverable("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.SET_DISCOVERABLE))
+					.thenReturn(true);
 			Response refused = resource.setProjectDiscoverable(requestFor(user),
 					form("projectId", "p1", "discoverable", "false"));
 
@@ -623,7 +631,7 @@ class ProjectAuthorizationResourceTest {
 			assertEquals(401, response.getStatus());
 			assertEquals("User session is invalid", errorOf(response));
 			statics.project.verifyNoInteractions();
-			statics.security.verifyNoInteractions();
+			statics.settings.verifyNoInteractions();
 		}
 	}
 
@@ -754,6 +762,7 @@ class ProjectAuthorizationResourceTest {
 	private static HttpServletRequest requestFor(User user) {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		HttpSession session = mock(HttpSession.class);
+		// ResourceUtility.respond logs the endpoint as the method and the path
 		when(request.getMethod()).thenReturn("POST");
 		when(request.getRequestURI()).thenReturn("/Monolith/api/auth/project");
 		when(request.getSession(false)).thenReturn(session);
@@ -783,8 +792,10 @@ class ProjectAuthorizationResourceTest {
 	 */
 	private static final class Statics implements AutoCloseable {
 
+		// WebUtility.getResponse records every error response through
+		// UserAuditTrailUtils, which is mocked so the refusals here record nothing
 		private final MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class);
-		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+		private final MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityProjectUtils> project = Mockito.mockStatic(SecurityProjectUtils.class);
 		private final MockedStatic<MicrosoftGraphUserLookup> directory = Mockito
@@ -797,7 +808,7 @@ class ProjectAuthorizationResourceTest {
 			directory.close();
 			project.close();
 			admin.close();
-			security.close();
+			settings.close();
 			audit.close();
 		}
 	}

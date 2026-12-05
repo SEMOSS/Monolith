@@ -58,7 +58,8 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityModelUsageLimitUtils;
@@ -161,8 +162,12 @@ class CatalogDependencyAuthorizationResourceTest {
 		try (Statics statics = new Statics()) {
 			statics.catalog.when(() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, "c1"))
 					.thenReturn(catalogType);
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("c1")).thenReturn(true);
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineAddAccess("c1")).thenReturn(true);
+			// Both settings keep adds to admins, so a CODE app is refused by the
+			// project setting and a MODEL by the engine setting
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("c1", Operation.ADD_ACCESS))
+					.thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("c1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 
 			List<Response> responses = List.of(
 					resource.propagateCatalogDependencyPermission(requestFor(user),
@@ -183,7 +188,8 @@ class CatalogDependencyAuthorizationResourceTest {
 	void letsAnAdminPropagateWhenOnlyAdminsCanAddPeople() throws Exception {
 		User user = signedIn("root");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 
 			Response response = resource.propagateCatalogDependencyPermission(requestFor(user),
@@ -296,6 +302,7 @@ class CatalogDependencyAuthorizationResourceTest {
 		User user = signedIn("alice");
 		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":{\"rules\":5}}]";
 		try (Statics statics = new Statics()) {
+			// The real reader runs, so the row's limit is read and refused
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson(anyString())).thenCallRealMethod();
 
 			Response response = resource.propagateCatalogDependencyPermissions(requestFor(user),
@@ -327,6 +334,7 @@ class CatalogDependencyAuthorizationResourceTest {
 	private static HttpServletRequest requestFor(User user) {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		HttpSession session = mock(HttpSession.class);
+		// ResourceUtility.respond logs the endpoint as the method and the path
 		when(request.getMethod()).thenReturn("POST");
 		when(request.getRequestURI()).thenReturn("/Monolith/api/auth/catalogDependency");
 		when(request.getSession(false)).thenReturn(session);
@@ -358,8 +366,10 @@ class CatalogDependencyAuthorizationResourceTest {
 	 */
 	private static final class Statics implements AutoCloseable {
 
+		// WebUtility.getResponse records every error response through
+		// UserAuditTrailUtils, which is mocked so the refusals here record nothing
 		private final MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class);
-		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+		private final MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityCatalogDependencyUtils> catalog = Mockito
 				.mockStatic(SecurityCatalogDependencyUtils.class);
@@ -379,7 +389,7 @@ class CatalogDependencyAuthorizationResourceTest {
 			access.close();
 			catalog.close();
 			admin.close();
-			security.close();
+			settings.close();
 			audit.close();
 		}
 	}

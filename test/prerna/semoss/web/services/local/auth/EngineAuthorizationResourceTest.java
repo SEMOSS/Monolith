@@ -66,7 +66,8 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelUsageLimitUtils;
@@ -91,6 +92,8 @@ class EngineAuthorizationResourceTest {
 	void listsTheCallersEnginesWithEveryFilterTheyGive() throws Exception {
 		User user = signedIn("alice");
 		NounStore store = new NounStore("all");
+		// The endpoint builds its own MyEnginesReactor, so every one built in the
+		// test is a mock that hands back this store and a fixed result
 		try (Statics statics = new Statics();
 				MockedConstruction<MyEnginesReactor> reactors = Mockito.mockConstruction(MyEnginesReactor.class,
 						(reactor, context) -> {
@@ -249,6 +252,7 @@ class EngineAuthorizationResourceTest {
 	void refusesAnUnreadableLimitWith400() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
+			// The real reader runs, so the limit is read and refused
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson(anyString())).thenCallRealMethod();
 
 			Response response = resource.addEngineUserPermission(requestFor(user),
@@ -263,7 +267,8 @@ class EngineAuthorizationResourceTest {
 	void keepsEveryAccessChangeToAdminsWhenTheEngineSaysSo() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineAddAccess("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 
 			List<Response> responses = List.of(
 					resource.addEngineUserPermission(requestFor(user),
@@ -291,7 +296,8 @@ class EngineAuthorizationResourceTest {
 	void letsAnAdminChangeAccessWhenOnlyAdminsCan() throws Exception {
 		User user = signedIn("root");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineAddAccess("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 
 			Response response = resource.removeEngineUserPermission(requestFor(user),
@@ -347,6 +353,7 @@ class EngineAuthorizationResourceTest {
 	void editsAUserRemovingTheirLimitForAnEmptyOne() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
+			// The real reader runs, which reads an empty limit as none
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson(anyString())).thenCallRealMethod();
 
 			resource.editEngineUserPermission(requestFor(user),
@@ -389,7 +396,8 @@ class EngineAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response allowed = resource.setEngineGlobal(requestFor(user), form("engineId", "e1", "public", "true"));
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineSetPublic("e2")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e2", Operation.SET_PUBLIC))
+					.thenReturn(true);
 			Response refused = resource.setEngineGlobal(requestFor(user), form("engineId", "e2", "public", "true"));
 
 			assertEquals(200, allowed.getStatus());
@@ -416,7 +424,8 @@ class EngineAuthorizationResourceTest {
 	void keepsDiscoverabilityToAdminsWhenOnlyTheDiscoverableSettingSaysSo() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineSetDiscoverable("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.SET_DISCOVERABLE))
+					.thenReturn(true);
 
 			Response response = resource.setEngineDiscoverable(requestFor(user),
 					form("engineId", "e1", "discoverable", "true"));
@@ -431,7 +440,8 @@ class EngineAuthorizationResourceTest {
 	void letsAnOwnerMakeAnEngineDiscoverableWhenOnlyPublicIsAdminOnly() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineSetPublic("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.SET_PUBLIC))
+					.thenReturn(true);
 
 			Response response = resource.setEngineDiscoverable(requestFor(user),
 					form("engineId", "e1", "discoverable", "true"));
@@ -556,7 +566,7 @@ class EngineAuthorizationResourceTest {
 
 			assertEquals(401, response.getStatus());
 			statics.engine.verifyNoInteractions();
-			statics.security.verifyNoInteractions();
+			statics.settings.verifyNoInteractions();
 		}
 	}
 
@@ -750,6 +760,7 @@ class EngineAuthorizationResourceTest {
 	private static HttpServletRequest requestFor(User user) {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		HttpSession session = mock(HttpSession.class);
+		// ResourceUtility.respond logs the endpoint as the method and the path
 		when(request.getMethod()).thenReturn("POST");
 		when(request.getRequestURI()).thenReturn("/Monolith/api/auth/engine");
 		when(request.getSession(false)).thenReturn(session);
@@ -779,8 +790,10 @@ class EngineAuthorizationResourceTest {
 	 */
 	private static final class Statics implements AutoCloseable {
 
+		// WebUtility.getResponse records every error response through
+		// UserAuditTrailUtils, which is mocked so the refusals here record nothing
 		private final MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class);
-		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+		private final MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityEngineUtils> engine = Mockito.mockStatic(SecurityEngineUtils.class);
 		private final MockedStatic<SecurityModelUsageLimitUtils> limits = Mockito
@@ -796,7 +809,7 @@ class EngineAuthorizationResourceTest {
 			limits.close();
 			engine.close();
 			admin.close();
-			security.close();
+			settings.close();
 			audit.close();
 		}
 	}

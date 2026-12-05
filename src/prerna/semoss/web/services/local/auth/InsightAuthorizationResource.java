@@ -46,6 +46,8 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -76,6 +78,7 @@ public class InsightAuthorizationResource {
 		String offsetValue = WebUtility.inputSanitizer(offset);
 		String limitValue = WebUtility.inputSanitizer(limit);
 		return ResourceUtility.respond(request, "search their insights", user -> {
+			// A blank project id searches the insights of every project
 			List<String> projectFilter = null;
 			if (project != null && !project.trim().isEmpty()) {
 				projectFilter = new ArrayList<>();
@@ -180,13 +183,15 @@ public class InsightAuthorizationResource {
 		return ResourceUtility.respond(request,
 				"add user " + newUserId + " to insight " + insightId + " of project " + projectId, user -> {
 					boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
+					// One admin-only add setting covers every insight; the user's own
+					// level on the insight is checked when the change is saved
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !isAdmin) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
 					String level = AccessPermissionEnum.require(permission);
 					// a person with no access to the project also gets Read-Only access to it,
 					// which the project's own admin-only add setting governs
-					if (!isAdmin && AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId)
+					if (!isAdmin && CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
 							&& SecurityProjectUtils.getUserProjectPermission(newUserId, projectId) == null) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
@@ -307,6 +312,9 @@ public class InsightAuthorizationResource {
 		String visibility = isPublic ? "public" : "private";
 		return ResourceUtility.respond(request,
 				"make insight " + insightId + " of project " + projectId + " " + visibility, user -> {
+					// The admin-only setting covers making an insight public only; for
+					// either change, setInsightGlobalWithinProject checks that the user
+					// owns the insight
 					if (isPublic && AbstractSecurityUtils.adminOnlyInsightSetPublic()
 							&& !SecurityAdminUtils.userIsAdmin(user)) {
 						throw new IllegalAccessException("Only an admin can set an insight as public");
