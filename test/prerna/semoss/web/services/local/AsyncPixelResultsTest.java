@@ -105,6 +105,23 @@ class AsyncPixelResultsTest {
 		}
 	}
 
+	@Test
+	void readingACanceledResultClearsTheSessionMarker() throws Exception {
+		when(session.getAttribute(JOB_ID)).thenReturn("TRUE");
+		when(jobs.getJob(JOB_ID)).thenReturn(job);
+		when(job.getPixelJobStatus()).thenReturn(PixelJobStatus.CANCELED);
+		try (var manager = mockStatic(PixelJobManager.class)) {
+			manager.when(PixelJobManager::getManager).thenReturn(jobs);
+
+			var result = new ByteArrayOutputStream();
+			requestResult().write(result);
+
+			assertEquals("\"NULL\"", result.toString(StandardCharsets.UTF_8));
+			verify(session).removeAttribute(JOB_ID);
+			verify(jobs, never()).removeJob(JOB_ID);
+		}
+	}
+
 	private StreamingOutput requestResult() {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		when(request.getSession(true)).thenReturn(session);
