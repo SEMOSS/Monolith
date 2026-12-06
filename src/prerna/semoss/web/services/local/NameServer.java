@@ -1186,12 +1186,14 @@ public class NameServer {
 	@Path("/agentRunStreaming")
 	@Produces("application/json")
 	public Response agentRunStreaming(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
+		// The run the poll asks about; a poll without one is a bad request
 		String runId = WebUtility.inputSQLSanitizer(form.getFirst("runId"));
 		if (runId == null || runId.trim().isEmpty()) {
 			Map<String, Object> errorRet = new HashMap<>();
 			errorRet.put("errorMessage", "runId is required");
 			return WebUtility.getResponseNoCache(errorRet, 400);
 		}
+		// Only a signed in user may poll: no session, or no user on it, is refused
 		HttpSession session = request.getSession(false);
 		User user = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
 		if (user == null) {
@@ -1199,23 +1201,30 @@ public class NameServer {
 			errorRet.put("errorMessage", "Agent run streaming requires an authenticated user");
 			return WebUtility.getResponseNoCache(errorRet, 401);
 		}
+		// An insight that carries only the user, for the run store to scope by
 		Insight authInsight = new Insight();
 		authInsight.setUser(user);
 		try {
 			// Ownership check happens here: the run store scopes by the insight user,
 			// so another user's runId behaves like an unknown run.
 			Map<String, Object> runSnapshot = AgentRunService.get().getRunSnapshot(runId.trim(), authInsight);
+			// The events buffered since the last poll are taken out, so each one goes
+			// to one poll only; none when this server holds no session for the run
 			AgentRunStreamService.DrainResult drained = AgentRunStreamService.get().drain(runId.trim());
+			// The run's snapshot, the drained events, oldest first, and how many events
+			// the buffer dropped for overflow since the last poll
 			Map<String, Object> dataReturn = new HashMap<>();
 			dataReturn.put("run", runSnapshot);
 			dataReturn.put("events", drained.getEvents());
 			dataReturn.put("droppedEvents", drained.getDroppedEvents());
 			return WebUtility.getResponseNoCache(dataReturn, 200);
 		} catch (SecurityException e) {
+			// The run store found no signed in user on the insight
 			Map<String, Object> errorRet = new HashMap<>();
 			errorRet.put("errorMessage", "Agent run streaming requires an authenticated user");
 			return WebUtility.getResponseNoCache(errorRet, 401);
 		} catch (IllegalArgumentException e) {
+			// No run with this id for this user: another user's run reads as missing
 			Map<String, Object> errorRet = new HashMap<>();
 			errorRet.put("errorMessage", "No agent run found for runId=" + runId);
 			return WebUtility.getResponseNoCache(errorRet, 404);
