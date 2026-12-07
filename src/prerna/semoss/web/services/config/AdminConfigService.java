@@ -97,7 +97,7 @@ public class AdminConfigService {
 		Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 		List<String> ids = GSON.fromJson(idString, List.class);
 		for (String id : ids) {
-			SecurityUpdateUtils.registerUser(id, null, null, null, null, null, null, null, true, true, true, null);
+			SecurityUpdateUtils.registerInitialAdmin(id);
 		}
 
 		// take the user back to the login page
