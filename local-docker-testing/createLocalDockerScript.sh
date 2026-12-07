@@ -35,6 +35,6 @@ echo "Build process completed successfully!"
 
 cd local-docker-testing
 
-echo "Optional: attempting to use trivy to scan image"
-trivy image --severity HIGH,CRITICAL --scanners vuln --output results.txt local-monolith:latest
-echo "Done scanning imgae, output file in results.txt"
+#echo "Optional: attempting to use trivy to scan image"
+#trivy image --severity HIGH,CRITICAL --scanners vuln --output results.txt local-monolith:latest
+#echo "Done scanning imgae, output file in results.txt"

@@ -2,17 +2,17 @@ name: local-monolith-with-postgres-minio-zk
 
 # shared environment for every semoss node in the cluster
 x-semoss-env: &semoss-env
-  SANDBOX_MODE: 'NAMESPACE'
-  SANDBOX_IO_DIR: '/opt/semoss-sandbox'
-  #SANDBOX_ALLOW_NETWORK: 'true'
-  #NAMESPACE_SHARE_INSIGHT_CACHE: 'false'
-  #NAMESPACE_PID_NAMESPACE: 'true'
-  #NAMESPACE_REQUIRE_RO: 'true'
-  #NAMESPACE_MASK_BINARIES: 'false'
-  #NAMESPACE_MINIMAL_ETC: 'false'
-  NAMESPACE_BASE_RO_PATHS: ''
-  NAMESPACE_BINARY_ALLOWLIST: ''
-  NAMESPACE_ETC_ALLOWLIST: ''
+  # SANDBOX_MODE: 'NAMESPACE'
+  # SANDBOX_IO_DIR: '/opt/semoss-sandbox'
+  # SANDBOX_ALLOW_NETWORK: 'true'
+  # NAMESPACE_SHARE_INSIGHT_CACHE: 'false'
+  # NAMESPACE_PID_NAMESPACE: 'true'
+  # NAMESPACE_REQUIRE_RO: 'true'
+  # NAMESPACE_MASK_BINARIES: 'false'
+  # NAMESPACE_MINIMAL_ETC: 'false'
+  # NAMESPACE_BASE_RO_PATHS: ''
+  # NAMESPACE_BINARY_ALLOWLIST: ''
+  # NAMESPACE_ETC_ALLOWLIST: ''
 
   SETSOCIAL: 'true'
   # should not use native for production use cases, instead integrate with external SSO
@@ -127,19 +127,24 @@ x-semoss-env: &semoss-env
   # each semoss service below. (If omitted entirely, Semoss falls back to a
   # random node id, which also stays unique - it just isn't stable across restarts.)
 
+    # sed -i '1a SANDBOX_ALLOW_NETWORK\ttrue' /opt/semosshome/RDF_Map.prop;
+    # sed -i '1i NAMESPACE_SHARE_INSIGHT_CACHE\ttrue' /opt/semosshome/RDF_Map.prop;
+    # sed -i '1i NAMESPACE_PID_NAMESPACE\ttrue' /opt/semosshome/RDF_Map.prop;
+    # sed -i '1i NAMESPACE_REQUIRE_RO\ttrue' /opt/semosshome/RDF_Map.prop;
+    # sed -i '1i NAMESPACE_MASK_BINARIES\tfalse' /opt/semosshome/RDF_Map.prop;
+    # sed -i '1i NAMESPACE_MINIMAL_ETC\tfalse' /opt/semosshome/RDF_Map.prop;
+
 # shared service definition for every semoss node in the cluster
 x-semoss-service: &semoss-service
   image: local-monolith
   user: "1001:1001"
-  command: >
-    /bin/bash -c "
-    sed -i '1a SANDBOX_ALLOW_NETWORK\ttrue' /opt/semosshome/RDF_Map.prop;
-    sed -i '1i NAMESPACE_SHARE_INSIGHT_CACHE\tfalse' /opt/semosshome/RDF_Map.prop;
-    sed -i '1i NAMESPACE_PID_NAMESPACE\ttrue' /opt/semosshome/RDF_Map.prop;
-    sed -i '1i NAMESPACE_REQUIRE_RO\ttrue' /opt/semosshome/RDF_Map.prop;
-    sed -i '1i NAMESPACE_MASK_BINARIES\tfalse' /opt/semosshome/RDF_Map.prop;
-    sed -i '1i NAMESPACE_MINIMAL_ETC\tfalse' /opt/semosshome/RDF_Map.prop;
-    runCS.sh"
+  command:
+    - /bin/bash
+    - -c
+    - |
+      test -f "$$TOMCAT_HOME/conf/localhost-rsa.jks" || keytool -genkeypair -noprompt -alias localhost -keyalg RSA -keysize 2048 -validity 3650 -storetype JKS -keystore "$$TOMCAT_HOME/conf/localhost-rsa.jks" -storepass changeit -keypass changeit -dname "CN=localhost, OU=Development, O=Local, L=Local, ST=Local, C=US" -ext "SAN=dns:localhost,ip:127.0.0.1"
+      perl -0pi -e 's{<!--\s*(<Connector port="8443".*?</Connector>)\s*-->}{$1}s' "$$TOMCAT_HOME/conf/server.xml"
+      exec runCS.sh
   depends_on:
     db:
       condition: service_healthy
@@ -159,11 +164,12 @@ services:
     <<: *semoss-service
     container_name: semoss1
     ports:
-      - "9090:8080"
+      - "9080:8080"
+      - "9090:8443"
     environment:
       <<: *semoss-env
-      REDIRECT: "http://localhost:9090/#/"
-      HOST_IP: 'semoss1:8080'
+      REDIRECT: "https://localhost:9090/#/"
+      HOST_IP: 'semoss1:8443'
 
   semoss2:
     <<: *semoss-service
