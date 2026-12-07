@@ -29,15 +29,17 @@ package prerna.semoss.web.services.local.auth;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executor;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
@@ -60,9 +62,12 @@ import prerna.auth.utils.SecurityUserUtils;
 import prerna.auth.utils.UserRegistrationEmailService;
 import prerna.date.SemossDate;
 import prerna.semoss.web.services.local.ResourceUtility;
-import prerna.semoss.web.services.local.UserResource;
+import prerna.theme.AdminThemeUtils;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
+import prerna.util.Utility;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/user")
@@ -72,6 +77,29 @@ public class UserAuthorizationResource {
 	private static final Logger classLogger = LogManager.getLogger(UserAuthorizationResource.class);
 
 	private static final String RESET_PASSWORD = "/resetPassword/";
+	private static final Set<String> PASSWORD_RESET_TYPES = Set.of(AuthProvider.NATIVE.name(),
+			AuthProvider.LDAP.name(), AuthProvider.LINOTP.name());
+	private static final String RESET_REQUESTED_MESSAGE = "If an account with that email exists, a password reset link has been sent to it.";
+	private static final String DEFAULT_PRODUCT_NAME = "SEMOSS";
+	final Executor passwordResetSender;
+
+	/**
+	 * Creates the resource the way RESTEasy does, sending password reset emails on
+	 * virtual threads.
+	 */
+	public UserAuthorizationResource() {
+		this(task -> Thread.ofVirtual().name("password-reset-email").start(task));
+	}
+
+	/**
+	 * Creates the resource with the executor that stores the reset token and sends
+	 * the reset email once the request has answered.
+	 *
+	 * @param passwordResetSender runs each password reset email
+	 */
+	UserAuthorizationResource(Executor passwordResetSender) {
+		this.passwordResetSender = passwordResetSender;
+	}
 
 	/**
 	 * Edit user properties. The user information is passed in the request body as a
@@ -85,57 +113,50 @@ public class UserAuthorizationResource {
 	@Produces("application/json")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
 	public Response editUser(@Context HttpServletRequest request) {
-		User user = null;
-		Map<String, String> errorMap = new HashMap<String, String>();
-
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Failed to update user.", e);
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		Map<String, Object> userInfo = null;
-		String contentType = request.getContentType();
-		if (contentType != null && contentType.startsWith("application/json")) {
-			try {
-				StringBuilder jsonBuffer = new StringBuilder();
-				String line;
-				try (BufferedReader reader = request.getReader()) {
-					while ((line = reader.readLine()) != null) {
-						jsonBuffer.append(line);
+		return ResourceUtility.respond(request, "edit their user details", user -> {
+			Map<String, Object> userInfo = null;
+			String contentType = request.getContentType();
+			if (contentType != null && contentType.startsWith("application/json")) {
+				try {
+					StringBuilder jsonBuffer = new StringBuilder();
+					String line;
+					try (BufferedReader reader = request.getReader()) {
+						while ((line = reader.readLine()) != null) {
+							jsonBuffer.append(line);
+						}
 					}
+					JSONObject jsonObj = new JSONObject(jsonBuffer.toString());
+					userInfo = jsonObj.toMap();
+				} catch (IOException | org.json.JSONException e) {
+					throw new IllegalArgumentException("Error reading request body.");
 				}
-				JSONObject jsonObj = new JSONObject(jsonBuffer.toString());
-				userInfo = jsonObj.toMap();
-			} catch (IOException | org.json.JSONException e) {
-				classLogger.error("Failed to update user.", e);
-				errorMap.put(Constants.ERROR_MESSAGE, "Error reading request body.");
-				return WebUtility.getResponse(errorMap, 400);
+			} else {
+				// for x-www-form-urlencoded, assume it's in a 'user' parameter as a JSON string
+				String userJson = WebUtility.inputSQLSanitizer(request.getParameter("user"));
+				try {
+					JSONObject jsonObj = new JSONObject(userJson);
+					userInfo = jsonObj.toMap();
+				} catch (org.json.JSONException e) {
+					throw new IllegalArgumentException("Error parsing user JSON from form data.");
+				}
 			}
-		} else {
-			// for x-www-form-urlencoded, assume it's in a 'user' parameter as a JSON string
-			String userJson = WebUtility.inputSQLSanitizer(request.getParameter("user"));
-			try {
-				JSONObject jsonObj = new JSONObject(userJson);
-				userInfo = jsonObj.toMap();
-			} catch (org.json.JSONException e) {
-				classLogger.error("Failed to update user.", e);
-				errorMap.put(Constants.ERROR_MESSAGE, "Error parsing user JSON from form data.");
-				return WebUtility.getResponse(errorMap, 400);
+
+			boolean update = SecurityUserUtils.editUser(user, userInfo);
+			if (update) {
+				AccessToken authToken = AccessToken.copyToken(user.getAccessToken(user.getLogins().get(0)));
+				authToken.setName((String) userInfo.get("name"));
+				authToken.setEmail((String) userInfo.get("newEmail"));
+				// Refresh the authenticated session without reporting a new authentication.
+				user.setAccessToken(authToken);
+				WebUtility.loggingContextLoginEvent(request.getSession(false));
+				UserAuditTrailUtils.recordUserAdmin(user, null, AuditEventType.USER_UPDATE, authToken.getId(),
+						authToken.getProvider() == null ? null : authToken.getProvider().getLabel(),
+						authToken.getName(), null, null,
+						Map.of("changedFields", new ArrayList<>(userInfo.keySet()), "selfService", true));
 			}
-		}
 
-		boolean update = SecurityUserUtils.editUser(user, userInfo);
-		if (update) {
-			AccessToken authToken = AccessToken.copyToken(user.getAccessToken(user.getLogins().get(0)));
-			authToken.setName((String) userInfo.get("name"));
-			authToken.setEmail((String) userInfo.get("newEmail"));
-			UserResource.addAccessToken(authToken, request, false);
-		}
-
-		return WebUtility.getResponse(userInfo, 200);
+			return userInfo;
+		});
 	}
 
 	/**
@@ -175,76 +196,49 @@ public class UserAuthorizationResource {
 	@Path("createUserAccessKey")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
 	public Response createUserAccessKey(@Context HttpServletRequest request) {
-		User user = (User) request.getSession().getAttribute(Constants.SESSION_USER);
-		if (user == null) {
-			Map<String, String> ret = new HashMap<>();
-			ret.put(Constants.ERROR_MESSAGE, "No active session. Please login");
-			return WebUtility.getResponse(ret, 401);
-		}
-		AccessToken token = user.getPrimaryLoginToken();
-		boolean accessKeysAllowed = SocialPropertiesUtil.getInstance().accessKeysAllowed(token.getProvider());
-		if (!accessKeysAllowed) {
-			Map<String, String> ret = new HashMap<>();
-			ret.put(Constants.ERROR_MESSAGE,
-					"Creating access keys is not allowed. Please reach out to an administrator if you require this functionality");
-			return WebUtility.getResponse(ret, 401);
-		}
+		return ResourceUtility.respond(request, "create an access key", user -> {
+			AccessToken token = user.getPrimaryLoginToken();
+			boolean accessKeysAllowed = SocialPropertiesUtil.getInstance().accessKeysAllowed(token.getProvider());
+			if (!accessKeysAllowed) {
+				throw new IllegalAccessException(
+						"Creating access keys is not allowed. Please reach out to an administrator if you require this functionality");
+			}
 
-		String tokenName = null;
-		String tokenDescription = null;
+			String tokenName = null;
+			String tokenDescription = null;
 
-		String contentType = request.getContentType();
-		if (contentType != null && contentType.startsWith("application/json")) {
-			try {
-				StringBuilder jsonBuffer = new StringBuilder();
-				String line;
-				try (BufferedReader reader = request.getReader()) {
-					while ((line = reader.readLine()) != null) {
-						jsonBuffer.append(line);
+			String contentType = request.getContentType();
+			if (contentType != null && contentType.startsWith("application/json")) {
+				try {
+					StringBuilder jsonBuffer = new StringBuilder();
+					String line;
+					try (BufferedReader reader = request.getReader()) {
+						while ((line = reader.readLine()) != null) {
+							jsonBuffer.append(line);
+						}
 					}
+					JSONObject root = new JSONObject(jsonBuffer.toString());
+					tokenName = root.has("tokenName") ? root.getString("tokenName") : null;
+					tokenDescription = root.has("tokenDescription") ? root.getString("tokenDescription") : null;
+				} catch (IOException | org.json.JSONException e) {
+					throw new IllegalArgumentException("Error parsing JSON request body.");
 				}
-				JSONObject root = new JSONObject(jsonBuffer.toString());
-				tokenName = root.has("tokenName") ? root.getString("tokenName") : null;
-				tokenDescription = root.has("tokenDescription") ? root.getString("tokenDescription") : null;
-			} catch (IOException | org.json.JSONException e) {
-				classLogger.error("Failed to create user access key.", e);
-				Map<String, String> errorMap = new HashMap<String, String>();
-				errorMap.put(Constants.ERROR_MESSAGE, "Error parsing JSON request body.");
-				return WebUtility.getResponse(errorMap, 400);
+			} else {
+				tokenName = request.getParameter("tokenName");
+				tokenDescription = request.getParameter("tokenDescription");
 			}
-		} else {
-			tokenName = request.getParameter("tokenName");
-			tokenDescription = request.getParameter("tokenDescription");
-		}
 
-		tokenName = WebUtility.inputSQLSanitizer(tokenName);
-		if (tokenName != null) {
-			if (tokenName.length() > 255) {
-				Map<String, String> ret = new HashMap<>();
-				ret.put(Constants.ERROR_MESSAGE, "Token name must be less than 255 characters long");
-				return WebUtility.getResponse(ret, 400);
+			tokenName = WebUtility.inputSQLSanitizer(tokenName);
+			if (tokenName != null && tokenName.length() > 255) {
+				throw new IllegalArgumentException("Token name must be less than 255 characters long");
 			}
-		}
-		tokenDescription = WebUtility.inputSQLSanitizer(tokenDescription);
-		if (tokenDescription != null) {
-			if (tokenDescription.length() > 500) {
-				Map<String, String> ret = new HashMap<>();
-				ret.put(Constants.ERROR_MESSAGE, "Token description must be less than 500 characters long");
-				return WebUtility.getResponse(ret, 400);
+			tokenDescription = WebUtility.inputSQLSanitizer(tokenDescription);
+			if (tokenDescription != null && tokenDescription.length() > 500) {
+				throw new IllegalArgumentException("Token description must be less than 500 characters long");
 			}
-		}
 
-		Map<String, String> oneTimeDetails;
-		try {
-			oneTimeDetails = SecurityUserAccessKeyUtils.createUserAccessToken(token, tokenName, tokenDescription);
-			classLogger.info("User created new access and secret key for login");
-			return WebUtility.getResponse(oneTimeDetails, 200);
-		} catch (SQLException e) {
-			classLogger.error("Error trying to create user access and secret key for login", e);
-			Map<String, String> ret = new HashMap<>();
-			ret.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(ret, 400);
-		}
+			return SecurityUserAccessKeyUtils.createUserAccessToken(token, tokenName, tokenDescription);
+		});
 	}
 
 	/**
@@ -330,29 +324,27 @@ public class UserAuthorizationResource {
 	@Path("/getUserAccessKeys")
 	@Produces("application/json")
 	public Response getUserAccessKeys(@Context HttpServletRequest request) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Failed to retrieve user access keys.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		List<Map<String, Object>> results = SecurityUserAccessKeyUtils
-				.getUserAccessKeyInfo(user.getPrimaryLoginToken());
-		return WebUtility.getResponse(results, 200);
+		return ResourceUtility.respond(request, "list their access keys",
+				user -> SecurityUserAccessKeyUtils.getUserAccessKeyInfo(user.getPrimaryLoginToken()));
 	}
 
 	/**
-	 * Set up a password reset request for a user. This will send an email to the
-	 * user with a password reset link.
-	 * 
+	 * Set up a password reset request for a user. When an account with the email
+	 * exists for the login type, it is emailed a link to this application's reset
+	 * page, built from the configured application URL; the request (a
+	 * caller-supplied URL or the Host header) never decides where the reset token
+	 * goes, and the subject comes from the active theme, not the caller. The answer
+	 * is the same whether or not the account exists, so the endpoint cannot be used
+	 * to find out which emails are registered. The token and the email are handled
+	 * on a background thread after the answer, so an existing account does not take
+	 * longer to answer than a missing one.
+	 *
 	 * @param context The servlet context.
 	 * @param request The HTTP request.
-	 * @return A response indicating whether the password reset email was sent
-	 *         successfully.
+	 * @return 200 with the same message whether or not the account exists; 400 for
+	 *         a missing email or a login type that cannot reset passwords; 401 when
+	 *         only administrators may change passwords; 500 when no mail server is
+	 *         configured
 	 */
 	@POST
 	@Produces("application/json")
@@ -375,8 +367,6 @@ public class UserAuthorizationResource {
 
 		String email = null;
 		String type = null;
-		String resetEmailUrl = null;
-		String subject = null;
 
 		String contentType = request.getContentType();
 		if (contentType != null && contentType.startsWith("application/json")) {
@@ -391,8 +381,6 @@ public class UserAuthorizationResource {
 				JSONObject root = new JSONObject(jsonBuffer.toString());
 				email = root.has("email") ? root.getString("email") : null;
 				type = root.has("type") ? root.getString("type") : null;
-				resetEmailUrl = root.has("url") ? root.getString("url") : null;
-				subject = root.has("subject") ? root.getString("subject") : null;
 			} catch (IOException | org.json.JSONException e) {
 				classLogger.error("Failed to setup reset password.", e);
 				Map<String, String> errorMap = new HashMap<String, String>();
@@ -402,47 +390,112 @@ public class UserAuthorizationResource {
 		} else {
 			email = request.getParameter("email");
 			type = request.getParameter("type");
-			resetEmailUrl = request.getParameter("url");
-			subject = request.getParameter("subject");
 		}
 
 		email = WebUtility.inputSQLSanitizer(email);
 		type = WebUtility.inputSQLSanitizer(type);
-		resetEmailUrl = WebUtility.inputSQLSanitizer(resetEmailUrl);
-		subject = WebUtility.inputSQLSanitizer(subject);
 
-		String uniqueToken = null;
-		try {
-			uniqueToken = SecurityPasswordResetUtils.allowUserResetPassword(email, type);
-		} catch (Exception e) {
-			classLogger.error("Failed to setup reset password.", e);
+		if (email == null || (email = email.trim()).isEmpty()) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 401);
+			errorMap.put(Constants.ERROR_MESSAGE, "An email is required to reset a password");
+			return WebUtility.getResponse(errorMap, 400);
 		}
-
-		if (resetEmailUrl == null || (resetEmailUrl = resetEmailUrl.trim()).isEmpty()) {
-			String fullUrl = WebUtility.cleanHttpResponse(request.getRequestURL().toString());
-			String contextPath = request.getContextPath();
-			resetEmailUrl = fullUrl.substring(0, fullUrl.indexOf(contextPath) + contextPath.length()) + RESET_PASSWORD
-					+ "index.html?token=" + uniqueToken;
-		} else {
-			resetEmailUrl += "?token=" + uniqueToken;
-		}
-
-		if (!UserRegistrationEmailService.getInstance().sendPasswordResetRequestEmail(email, resetEmailUrl, subject)) {
+		if (type == null || !PASSWORD_RESET_TYPES.contains(type)) {
 			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Error occurred sending email to " + email);
-			SecurityPasswordResetUtils.deleteToken(uniqueToken);
+			errorMap.put(Constants.ERROR_MESSAGE, "Passwords can only be reset for NATIVE, LDAP and LINOTP logins");
+			return WebUtility.getResponse(errorMap, 400);
+		}
+		if (SocialPropertiesUtil.getInstance().getSmtpEngine() == null) {
+			classLogger.error("Cannot send password reset emails, no mail server is configured");
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "Password reset emails are not available on this server");
 			return WebUtility.getResponse(errorMap, 500);
 		}
 
-		classLogger.info("User has requested a password reset for email = {}", email);
+		if (!SecurityPasswordResetUtils.userEmailExists(email, type)) {
+			classLogger.info("Password reset requested for an email with no {} account", type);
+			return resetRequestedResponse();
+		}
 
+		String accountEmail = email;
+		String accountType = type;
+		passwordResetSender.execute(() -> sendResetEmail(accountEmail, accountType));
+		return resetRequestedResponse();
+	}
+
+	/**
+	 * Stores a reset token for an existing account and emails it the reset link.
+	 * It runs after the request has answered, so failures only reach the log; a
+	 * token whose email did not go out is deleted.
+	 *
+	 * @param email the account's email
+	 * @param type  the account's login type
+	 */
+	private static void sendResetEmail(String email, String type) {
+		String uniqueToken = null;
+		try {
+			uniqueToken = SecurityPasswordResetUtils.allowUserResetPassword(email, type);
+			String resetEmailUrl = Utility.getApplicationUrl() + RESET_PASSWORD + "index.html?token=" + uniqueToken;
+			if (UserRegistrationEmailService.getInstance().sendPasswordResetRequestEmail(email, resetEmailUrl,
+					resetEmailSubject())) {
+				classLogger.info("User has requested a password reset for email = {}", email);
+				return;
+			}
+			classLogger.error("Failed to send the password reset email for a {} account", type);
+		} catch (Exception e) {
+			classLogger.error("Failed to set up the password reset for a {} account", type, e);
+		}
+		if (uniqueToken != null) {
+			try {
+				SecurityPasswordResetUtils.deleteToken(uniqueToken);
+			} catch (RuntimeException e) {
+				classLogger.error("Failed to delete an unsent password reset token", e);
+			}
+		}
+	}
+
+	/**
+	 * Returns the one answer a password reset request gets, whether or not the
+	 * account exists and whether or not its email went out.
+	 *
+	 * @return 200 with {@link #RESET_REQUESTED_MESSAGE}
+	 */
+	private static Response resetRequestedResponse() {
 		Map<String, Object> retMap = new HashMap<>();
 		retMap.put("success", true);
-		retMap.put("message", "Email has been sent to: " + email);
+		retMap.put("message", RESET_REQUESTED_MESSAGE);
 		return WebUtility.getResponse(retMap, 200);
+	}
+
+	/**
+	 * Builds the subject of the password reset email from the active admin theme's
+	 * name, the name the login page shows, so a caller cannot choose the wording of
+	 * an email the server sends to someone else.
+	 *
+	 * @return the subject, such as {@code SEMOSS Reset Password Request}
+	 */
+	private static String resetEmailSubject() {
+		String name = null;
+		if (AdminThemeUtils.getActiveAdminTheme() instanceof Map<?, ?> theme
+				&& theme.get("THEME_MAP") instanceof String themeMap) {
+			try {
+				Object parsed = new JSONTokener(themeMap).nextValue();
+				// some servers store the theme encoded twice, as a JSON string of JSON
+				if (parsed instanceof String encoded) {
+					parsed = new JSONTokener(encoded).nextValue();
+				}
+				if (parsed instanceof JSONObject json && json.opt("name") instanceof String themeName) {
+					name = themeName;
+				}
+			} catch (org.json.JSONException e) {
+				classLogger.warn("The active admin theme map is not valid JSON", e);
+			}
+		}
+		// whitespace runs, line breaks included, become single spaces in a mail header
+		if (name == null || (name = name.replaceAll("\\s+", " ").trim()).isEmpty()) {
+			name = DEFAULT_PRODUCT_NAME;
+		}
+		return name + " Reset Password Request";
 	}
 
 	/**
@@ -521,6 +574,8 @@ public class UserAuthorizationResource {
 
 		classLogger.info("User has changed password for user id = {} for reset request on {} with email {}", userId,
 				dateAdded, email);
+		UserAuditTrailUtils.recordUserAdmin(null, null, AuditEventType.USER_PASSWORD_RESET, userId, null, null, null,
+				null, Map.of("method", "RESET_LINK"));
 
 		UserRegistrationEmailService.getInstance().sendPasswordResetSuccessEmail(email, sender);
 
@@ -542,72 +597,50 @@ public class UserAuthorizationResource {
 	@Path("setUserMetadata")
 	@Produces("application/json")
 	public Response setUserMetadata(@Context HttpServletRequest request) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Failed to update user metadata.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 401);
-		}
+		return ResourceUtility.respond(request, "set their user metadata", user -> {
+			String metaKey = null;
+			Object metaValue = null;
 
-		String metaKey = null;
-		Object metaValue = null;
-
-		String contentType = request.getContentType();
-		if (contentType != null && contentType.startsWith("application/json")) {
-			try {
-				StringBuilder jsonBuffer = new StringBuilder();
-				String line;
-				try (BufferedReader reader = request.getReader()) {
-					while ((line = reader.readLine()) != null) {
-						jsonBuffer.append(line);
+			String contentType = request.getContentType();
+			if (contentType != null && contentType.startsWith("application/json")) {
+				try {
+					StringBuilder jsonBuffer = new StringBuilder();
+					String line;
+					try (BufferedReader reader = request.getReader()) {
+						while ((line = reader.readLine()) != null) {
+							jsonBuffer.append(line);
+						}
 					}
+					JSONObject root = new JSONObject(jsonBuffer.toString());
+					metaKey = root.has("metaKey") ? root.getString("metaKey") : null;
+					boolean arrayValue = root.optJSONArray("metaValue") != null;
+					if (arrayValue) {
+						metaValue = root.getJSONArray("metaValue").toList();
+					} else {
+						metaValue = root.has("metaValue") ? root.getString("metaValue") : null;
+					}
+				} catch (IOException | org.json.JSONException e) {
+					throw new IllegalArgumentException("Error parsing JSON request body.");
 				}
-				JSONObject root = new JSONObject(jsonBuffer.toString());
-				metaKey = root.has("metaKey") ? root.getString("metaKey") : null;
-				boolean arrayValue = root.optJSONArray("metaValue") != null;
-				if (arrayValue) {
-					metaValue = root.getJSONArray("metaValue").toList();
-				} else {
-					metaValue = root.has("metaValue") ? root.getString("metaValue") : null;
-				}
-			} catch (IOException | org.json.JSONException e) {
-				classLogger.error("Failed to update user metadata.", e);
-				Map<String, String> errorMap = new HashMap<String, String>();
-				errorMap.put(Constants.ERROR_MESSAGE, "Error parsing JSON request body.");
-				return WebUtility.getResponse(errorMap, 400);
+			} else {
+				Map<String, String[]> paramMap = request.getParameterMap();
+				metaKey = paramMap.get("metaKey") != null ? paramMap.get("metaKey")[0] : null;
+				metaValue = paramMap.get("metaValue") != null ? Arrays.asList(paramMap.get("metaValue")) : null;
 			}
-		} else {
-			Map<String, String[]> paramMap = request.getParameterMap();
-			metaKey = paramMap.get("metaKey") != null ? paramMap.get("metaKey")[0] : null;
-			metaValue = paramMap.get("metaValue") != null ? Arrays.asList(paramMap.get("metaValue")) : null;
-		}
 
-		if (metaKey == null) {
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Parameter metaKey cannot be null");
-			return WebUtility.getResponse(errorMap, 400);
-		}
-		if (metaValue == null) {
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Parameter metaValue cannot be null");
-			return WebUtility.getResponse(errorMap, 400);
-		}
+			if (metaKey == null) {
+				throw new IllegalArgumentException("Parameter metaKey cannot be null");
+			}
+			if (metaValue == null) {
+				throw new IllegalArgumentException("Parameter metaValue cannot be null");
+			}
 
-		try {
 			SecurityUserUtils.updateUserMetadata(user, metaKey, metaValue);
-		} catch (Exception e) {
-			classLogger.error("Failed to update user metadata.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
-			return WebUtility.getResponse(errorRet, 500);
-		}
 
-		Map<String, String> successMap = new HashMap<>();
-		successMap.put("userMetadata", "Metadata " + metaKey + " updated to " + metaValue);
-		return WebUtility.getResponse(successMap, 200);
+			Map<String, String> successMap = new HashMap<>();
+			successMap.put("userMetadata", "Metadata " + metaKey + " updated to " + metaValue);
+			return successMap;
+		});
 	}
 
 	/**
@@ -677,6 +710,8 @@ public class UserAuthorizationResource {
 					SecurityNativeUserUtils.performResetPassword(userId, newPassword);
 
 					classLogger.info("User has changed their password");
+					UserAuditTrailUtils.recordUserAdmin(null, null, AuditEventType.USER_PASSWORD_RESET, userId, null,
+							null, null, null, Map.of("method", "CHANGE_PASSWORD", "selfService", true));
 
 					Map<String, Object> retMap = new HashMap<>();
 					retMap.put("success", true);

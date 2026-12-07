@@ -47,6 +47,7 @@ import prerna.auth.SyncUserAssetsThread;
 import prerna.auth.User;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.model.Room;
+import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.r.IRUserConnection;
 import prerna.om.ClientProcessWrapper;
@@ -54,18 +55,27 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.LocalUserStore;
 import prerna.reactor.playwright.PlaywrightSession;
+import prerna.semoss.web.services.local.A2AResource;
 import prerna.semoss.web.services.local.MCPResource;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.usertracking.UserTrackingUtils;
 import prerna.util.Constants;
 import prerna.util.FileSystemUtil;
 import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
+import prerna.util.openshell.OpenShellUserSandboxes;
 
 @WebListener
 public class UserSessionLoader implements HttpSessionListener {
 
+	/** How far short of its timeout an idle session still counts as timed out. */
+	private static final long SESSION_EXPIRY_SLACK_MS = 5000L;
+
 	public static final String IS_USER_LOGOUT = "IS_USER_LOGOUT";
+	// set when the app invalidates a live session on purpose (not a logout, not a server stop)
+	public static final String IS_SESSION_ENDED = "IS_SESSION_ENDED";
+	public static final String USER_LOGOUT_IP_ADDR = "USER_LOGOUT_IP_ADDR";
 
 	private static final Logger classLogger = LogManager.getLogger(UserSessionLoader.class);
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
@@ -95,6 +105,11 @@ public class UserSessionLoader implements HttpSessionListener {
 		String sessionId = session.getId();
 
 		User thisUser = (User) session.getAttribute(Constants.SESSION_USER);
+		// A user sandbox outlives a server stop, which also destroys every session: only a
+		// logout or a real timeout ends the user's claim on it (see OpenShellUserSandboxes).
+		String openshellOwner = OpenShellUserSandboxes.ownerForSession(thisUser,
+				session.getAttribute(OpenShellUserSandboxes.SESSION_OWNER_ATTR));
+		boolean sessionOver = openshellOwner == null || sessionIsOver(session);
 		if (thisUser == null) {
 			// no need to log a new session that is auto dropped
 			// this just keeps writing to the log
@@ -131,6 +146,10 @@ public class UserSessionLoader implements HttpSessionListener {
 				}
 				classLogger.info("Trying to drop insight {}", insightId);
 				try {
+					if (!sessionOver) {
+						// the user's python outlives this server; keep the insight's variables
+						insight.setDeletePythonGlobalsOnDropInsight(false);
+					}
 					InsightUtility.dropInsight(insight);
 					classLogger.info("Dropped insight {}", insightId);
 				} catch (Exception e) {
@@ -148,24 +167,24 @@ public class UserSessionLoader implements HttpSessionListener {
 		inStore.clearSession(sessionId);
 
 		try {
-			String sessionStorage = Utility.getInsightCacheDir() + DIR_SEPARATOR + sessionId;
+			String sessionStorage = Utility.getInsightCacheDir() + DIR_SEPARATOR
+					+ InsightUtility.getFolderDirSessionId(sessionId);
 			FileSystemUtil.deleteFolderIfExists(sessionStorage);
 		} catch (Exception e) {
 			classLogger.error("Failed to delete user session cache folder", e);
 		}
 
-		// clear from the mcp thread
+		// clear the insights the MCP and A2A endpoints cached for this session
 		Object mcpKeysObj = session.getAttribute(MCPResource.MCP_AUTH_KEY);
 		if (mcpKeysObj instanceof Set) {
 			Set<String> mcpKeys = (Set<String>) mcpKeysObj;
-			if (mcpKeys != null) {
-				for (String authKey : mcpKeys) {
-					MCPResource.clearInsight(authKey);
-				}
+			for (String cacheKey : mcpKeys) {
+				MCPResource.clearInsight(cacheKey);
+				A2AResource.clearInsight(cacheKey);
 			}
 		}
-		// also attempt to clear via just the sessionId
 		MCPResource.clearSessionState(sessionId);
+		A2AResource.clearInsight(sessionId);
 
 		// clear temporal user values and identify any agent user for cleanup
 		User subAgent = removeAgentUserFromTemporalAccessKey(thisUser);
@@ -197,11 +216,12 @@ public class UserSessionLoader implements HttpSessionListener {
 		}
 
 		// stop netty/python wrappers and chroot mounts for session user
-		cleanupUserProcessAndChroot(thisUser, "session user");
+		cleanupUserProcessAndChroot(thisUser, openshellOwner, sessionId, sessionOver, "session user");
 
 		// remove agent users
 		if (subAgent != thisUser) {
-			cleanupUserProcessAndChroot(subAgent, "agent user");
+			cleanupUserProcessAndChroot(subAgent, OpenShellUserSandboxes.ownerForSession(subAgent, null), sessionId,
+					sessionOver, "agent user");
 		}
 
 		// if cloud sync enabled, push and clear the rooms
@@ -210,32 +230,66 @@ public class UserSessionLoader implements HttpSessionListener {
 			cleanupUserRooms(subAgent, "agent user");
 		}
 
+		// drop cached room projections from Redis; they reload from the DB on next open
+		evictRedisRooms(thisUser);
+		if (subAgent != thisUser) {
+			evictRedisRooms(subAgent);
+		}
+
 		cleanupPlaywrightSessions(thisUser);
 
 		// register the successful logout
 		UserTrackingUtils.registerLogout(sessionId);
+		if (thisUser != null) {
+			String logoutIpAddr = (String) session.getAttribute(UserSessionLoader.USER_LOGOUT_IP_ADDR);
+			UserAuditTrailUtils.recordLogout(thisUser, sessionId,
+					Boolean.parseBoolean(session.getAttribute(UserSessionLoader.IS_USER_LOGOUT) + "") ? "USER_LOGOUT"
+							: "SESSION_ENDED",
+					logoutIpAddr);
+		}
 		classLogger.info("Finished logout");
 	}
 
 	/**
 	 * Cleans up user-owned client process and optional chroot resources.
 	 *
-	 * @param user     the user to clean up
-	 * @param userType descriptive label used in logs (for example, session user)
+	 * @param user           the user to clean up
+	 * @param openshellOwner owner of the user's OpenShell sandbox, or null outside that mode
+	 * @param sessionId      the session that ended
+	 * @param over           true for a logout or timeout, false when the server is stopping
+	 * @param userType       descriptive label used in logs (for example, session user)
 	 */
-	private void cleanupUserProcessAndChroot(User user, String userType) {
+	private void cleanupUserProcessAndChroot(User user, String openshellOwner, String sessionId, boolean over,
+			String userType) {
 		if (user == null) {
 			return;
 		}
 
+		boolean openshellUserSandbox = openshellOwner != null;
 		try {
-			// stop the netty thread if used for either r or python
-			ClientProcessWrapper cpw = user.getPythonClientProcessWrapper();
-			if (cpw != null) {
-				cpw.shutdown(true);
+			if (openshellUserSandbox) {
+				// The python worker and chroot belong to the user, not this session: they
+				// go when the user's last session here ends, and the sandbox when their
+				// last session anywhere does.
+				OpenShellUserSandboxes.sessionEnded(openshellOwner, sessionId, over);
+			} else {
+				// stop the netty thread if used for either r or python
+				ClientProcessWrapper cpw = user.getPythonClientProcessWrapper();
+				if (cpw != null) {
+					cpw.shutdown(true);
+				}
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to shut down client process wrapper during {} cleanup", userType, e);
+		}
+
+		try {
+			ClientProcessWrapper javaCpw = user.getJavaClientProcessWrapper();
+			if (javaCpw != null) {
+				javaCpw.shutdown(true);
+			}
+		} catch (Exception e) {
+			classLogger.error("Failed to shut down Java worker client process wrapper during {} cleanup", userType, e);
 		}
 
 		try {
@@ -250,7 +304,7 @@ public class UserSessionLoader implements HttpSessionListener {
 
 		// remove mounts if chroot is enabled
 		try {
-			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+			if (!openshellUserSandbox && Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				SymlinkHelper chrootHelper = user.getUserSymlinkHelper();
 				if (chrootHelper != null) {
 					chrootHelper.removeChrootFolder();
@@ -268,6 +322,17 @@ public class UserSessionLoader implements HttpSessionListener {
 	 * @param user     the user whose room map should be processed
 	 * @param userType descriptive label used in logs (for example, session user)
 	 */
+	private void evictRedisRooms(User user) {
+		if (user == null || user.getRoomHash() == null) {
+			return;
+		}
+		try {
+			RoomMessageStore.evictRedisProjections(user.getRoomHash().keySet());
+		} catch (Exception e) {
+			classLogger.warn("Failed to evict Redis room projections during session cleanup", e);
+		}
+	}
+
 	private void cleanupUserRooms(User user, String userType) {
 		if (!ClusterUtil.IS_CLUSTER || user == null || user.getRoomHash() == null) {
 			return;
@@ -360,4 +425,27 @@ public class UserSessionLoader implements HttpSessionListener {
 		}
 	}
 
+	/**
+	 * Whether the user has really left: an explicit logout, a session the app ended on
+	 * purpose, or idle past the session timeout. Anything else that destroys a session --
+	 * a server stop above all -- is not the user leaving.
+	 *
+	 * @param session the session being destroyed
+	 * @return true for a logout, an app-ended session or a timeout
+	 */
+	private static boolean sessionIsOver(HttpSession session) {
+		try {
+			if (Boolean.parseBoolean(String.valueOf(session.getAttribute(UserSessionLoader.IS_USER_LOGOUT)))
+					|| Boolean.parseBoolean(String.valueOf(session.getAttribute(UserSessionLoader.IS_SESSION_ENDED)))) {
+				return true;
+			}
+			int maxInactive = session.getMaxInactiveInterval();
+			long idleMs = System.currentTimeMillis() - session.getLastAccessedTime();
+			// the container expires a session a little after its interval, never before
+			return maxInactive > 0 && idleMs >= maxInactive * 1000L - SESSION_EXPIRY_SLACK_MS;
+		} catch (IllegalStateException e) {
+			// unreadable: keep the lease; the sweeper deletes it once it lapses
+			return false;
+		}
+	}
 }

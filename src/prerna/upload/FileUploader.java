@@ -52,6 +52,7 @@ import com.google.gson.reflect.TypeToken;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -87,7 +88,7 @@ import prerna.web.services.util.WebUtility;
 
 @Path("/uploadFile")
 @PermitAll
-public class FileUploader extends Uploader {
+public class FileUploader extends AbstractUploader {
 
 	private static final long serialVersionUID = 1L;
 
@@ -298,23 +299,17 @@ public class FileUploader extends Uploader {
 			return WebUtility.getResponse(errorMap, 400);
 		}
 
-		Insight in = getValidInsight(insightId);
+		User user = getSessionUser(request);
+		Insight in = getValidInsight(insightId, user);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
-		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
 			return permResponse;
-		}
-
-		if (user.isAnonymous() && in.isSavedInsight()) {
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload files to a saved insight");
-			return WebUtility.getResponse(errorMap, 400);
 		}
 
 		if (in.isSavedInsight() && !SecurityInsightUtils.userCanEditInsight(user, in.getProjectId(), in.getRdbmsId())) {
@@ -476,23 +471,17 @@ public class FileUploader extends Uploader {
 		insightId = WebUtility.safePathSegment(WebUtility.inputSanitizer(insightId));
 		relativePath = WebUtility.inputSanitizer(relativePath);
 
-		Insight in = getValidInsight(insightId);
+		User user = getSessionUser(request);
+		Insight in = getValidInsight(insightId, user);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
-		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
 			return permResponse;
-		}
-
-		if (user.isAnonymous()) {
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload files to user assets");
-			return WebUtility.getResponse(errorMap, 400);
 		}
 
 		ThreadStore.setSessionId(request.getSession().getId());
@@ -541,13 +530,13 @@ public class FileUploader extends Uploader {
 		relativePath = WebUtility.inputSanitizer(relativePath);
 		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
 
-		Insight in = getValidInsight(insightId);
+		User user = getSessionUser(request);
+		Insight in = getValidInsight(insightId, user);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
-		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
@@ -612,13 +601,13 @@ public class FileUploader extends Uploader {
 		relativePath = WebUtility.inputSanitizer(relativePath);
 		engineId = WebUtility.safePathSegment(WebUtility.inputSanitizer(engineId));
 
-		Insight in = getValidInsight(insightId);
+		User user = getSessionUser(request);
+		Insight in = getValidInsight(insightId, user);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
-		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
@@ -659,14 +648,29 @@ public class FileUploader extends Uploader {
 	}
 
 	/**
-	 * Validates that the insight and user are valid.
-	 * 
-	 * @param insightId The insight ID to validate.
-	 * @return The Insight object if valid, otherwise null.
+	 * Returns the signed in user making the request.
+	 *
+	 * @param request the HTTP servlet request
+	 * @return the session's user, or null when nobody is signed in
 	 */
-	private Insight getValidInsight(String insightId) {
+	private static User getSessionUser(HttpServletRequest request) {
+		HttpSession session = request.getSession(false);
+		return session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
+	}
+
+	/**
+	 * Returns the open insight with this id when it belongs to the caller. An
+	 * upload acts as the caller and may write into the insight's own folder, so
+	 * another user's insight is treated as one that is not open.
+	 *
+	 * @param insightId the insight id
+	 * @param caller    the signed in user making the request, or null
+	 * @return the insight, or null when there is no caller or the insight is not
+	 *         theirs
+	 */
+	private Insight getValidInsight(String insightId, User caller) {
 		Insight in = InsightStore.getInstance().get(insightId);
-		if (in == null || in.getUser() == null) {
+		if (in == null || in.getUser() == null || caller == null || !caller.isSamePerson(in.getUser())) {
 			return null;
 		}
 		return in;
@@ -679,12 +683,6 @@ public class FileUploader extends Uploader {
 	 * @return A Response object if permissions are denied, otherwise null.
 	 */
 	private Response checkGeneralUserPermissions(User user) {
-		if (user.isAnonymous() && !AbstractSecurityUtils.anonymousUserUploadData()) {
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload files");
-			return WebUtility.getResponse(errorMap, 400);
-		}
-
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(user)) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE,
@@ -844,14 +842,20 @@ public class FileUploader extends Uploader {
 				// Check for viruses on upload
 				checkForViruses(fi);
 
+				// normalize the name first so the uniqueness check, the write and the reply use the same name
+				String baseName = name == null ? null : FilenameUtils.getName(name);
+				name = baseName == null ? null : WebUtility.normalizePath(baseName);
+				if (!WebUtility.isSafePathSegment(name)) {
+					throw new IllegalArgumentException("Invalid upload file name");
+				}
 				String fileLocation = Utility.getUniqueFilePath(filePath, name);
-				File file = new File(WebUtility.normalizePath(fileLocation));
+				File file = containedUploadFile(filePath, fileLocation);
 
 				// instead of adding unique
 				// we will do what a normal OS system does
 				writeFile(fi, file);
 
-				String savedName = FilenameUtils.getName(fileLocation);
+				String savedName = file.getName();
 				Map<String, String> fileMap = new HashMap<String, String>();
 				fileMap.put("fileName", savedName);
 				if (fePath.endsWith(DIR_SEPARATOR)) {
@@ -870,11 +874,11 @@ public class FileUploader extends Uploader {
 
 				String fileLocation = Utility.getUniqueFilePath(filePath, "AutoGeneratedFile.txt");
 
-				File file = new File(WebUtility.normalizePath(fileLocation));
+				File file = containedUploadFile(filePath, fileLocation);
 				writeFile(fi, file);
 				classLogger.info("Saved Pasted Data To {}", Utility.cleanLogString(file.toString()));
 
-				String savedName = FilenameUtils.getName(fileLocation);
+				String savedName = file.getName();
 				Map<String, String> fileMap = new HashMap<String, String>();
 				fileMap.put("fileName", savedName);
 				if (fePath.endsWith(DIR_SEPARATOR)) {
@@ -889,6 +893,24 @@ public class FileUploader extends Uploader {
 		}
 
 		return retData;
+	}
+
+	// the upload target must be a direct child of the upload folder, and the binary write
+	// (which normalizes the path again) must land on exactly the path that was checked
+	private static File containedUploadFile(String folder, String fileLocation) throws IOException {
+		java.nio.file.Path root = Paths.get(WebUtility.normalizePath(folder));
+		Files.createDirectories(root);
+		String normalized = WebUtility.normalizePath(fileLocation);
+		String name = normalized == null ? null : FilenameUtils.getName(normalized);
+		if (!WebUtility.isSafePathSegment(name)) {
+			throw new IllegalArgumentException("Invalid upload file name");
+		}
+		java.nio.file.Path target = WebUtility.resolveWithin(root, name);
+		// compare as paths so Windows separators do not matter
+		if (!Paths.get(WebUtility.normalizePath(target.toString())).equals(target)) {
+			throw new IllegalArgumentException("Invalid upload file name");
+		}
+		return target.toFile();
 	}
 
 	/**

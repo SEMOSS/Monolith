@@ -29,6 +29,7 @@ package prerna.semoss.web.services.local.auth;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -48,11 +49,14 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.auth.utils.SecurityUpdateUtils;
 import prerna.semoss.web.services.local.ResourceUtility;
 import prerna.util.Constants;
+import prerna.util.ValueUtils;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/admin/user")
@@ -60,6 +64,13 @@ import prerna.web.services.util.WebUtility;
 public class AdminUserAuthorizationResource extends AbstractAdminResource {
 
 	private static final Logger classLogger = LogManager.getLogger(AdminUserAuthorizationResource.class);
+	/**
+	 * The registerUser form field for the person's all-models default, as JSON,
+	 * empty for no limit defined
+	 */
+	private static final String MODEL_USAGE_LIMIT = "modelUsageLimit";
+	private static final String USER_ID_REQUIRED = "The user id ('userId') cannot be null or empty";
+	private static final String TYPE_REQUIRED = "The login type ('type') cannot be null or empty";
 
 	@GET
 	@Path("/isAdminUser")
@@ -78,31 +89,24 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		return WebUtility.getResponse(isAdmin, 200);
 	}
 
+	/**
+	 * Registers a person. Their all-models default is sent as
+	 * {@code modelUsageLimit} (JSON, empty or left out for no limit defined).
+	 *
+	 * @param request the request
+	 * @param form    the form
+	 * @return whether the person was registered
+	 */
 	@POST
 	@Path("/registerUser")
 	@Produces("application/json")
 	public Response registerUser(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-		Map<String, String> errorRet = new HashMap<>();
-		if (!SecurityAdminUtils.userIsAdmin(user)) {
-			errorRet.put(Constants.ERROR_MESSAGE, "The user doesn't have the permissions to perform this action.");
-			return WebUtility.getResponse(errorRet, 400);
-		}
-
-		boolean success = false;
-		try {
-			String newUserId = form.getFirst("userId");
+		String newUserId = form.getFirst("userId");
+		return ResourceUtility.respondAsAdmin(request, "register user " + newUserId, user -> {
 			if (newUserId == null || newUserId.isEmpty()) {
 				throw new IllegalArgumentException("The user id cannot be null or empty");
 			}
-			String type = WebUtility.inputSanitizer(form.getFirst("type"));
+			String type = requireLoginType(WebUtility.inputSanitizer(form.getFirst("type")));
 			String name = WebUtility.inputSQLSanitizer(form.getFirst("name"));
 			String email = WebUtility.inputSQLSanitizer(form.getFirst("email"));
 			String phone = WebUtility.inputSanitizer(request.getParameter("phone"));
@@ -112,75 +116,23 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 			Boolean publisher = Boolean.parseBoolean(form.getFirst("publisher"));
 			Boolean exporter = Boolean.parseBoolean(form.getFirst("exporter"));
 			String password = WebUtility.inputSQLSanitizer(form.getFirst("password"));
+			ModelUsageLimit modelUsageLimit = SecurityModelUsageLimitUtils.readJson(form.getFirst(MODEL_USAGE_LIMIT));
 
-			// model restrictions
-			String modelUsageRestriction = WebUtility.inputSQLSanitizer(form.getFirst("modelUsageRestriction"));
-			String modelUsageFrequency = WebUtility.inputSQLSanitizer(form.getFirst("modelUsageFrequency"));
-			Integer modelMaxTokens = null;
-			String modelMaxTokensStr = form.getFirst("modelMaxTokens");
-			if (modelMaxTokensStr != null && !(modelMaxTokensStr = modelMaxTokensStr.trim()).isEmpty()) {
-				try {
-					modelMaxTokens = Integer.parseInt(modelMaxTokensStr);
-				} catch (NumberFormatException e) {
-					classLogger.error("Failed to register user.", e);
-					throw new IllegalArgumentException("modelMaxTokens must be a valid Integer value");
-				}
-			}
-			Double modelMaxResponseTime = null;
-			String modelMaxResponseTimeStr = form.getFirst("modelMaxResponseTime");
-			if (modelMaxResponseTimeStr != null
-					&& !(modelMaxResponseTimeStr = modelMaxResponseTimeStr.trim()).isEmpty()) {
-				try {
-					modelMaxResponseTime = Double.parseDouble(modelMaxResponseTimeStr);
-				} catch (NumberFormatException e) {
-					classLogger.error("Failed to register user.", e);
-					throw new IllegalArgumentException("modelMaxResponseTime must be a valid Number value");
-				}
-			}
-
-			// validate email & password
+			// each check throws an IllegalArgumentException, answered with 400
 			if (email != null && !email.isEmpty()) {
-				try {
-					AbstractSecurityUtils.validEmail(email, true);
-				} catch (Exception e) {
-					Map<String, String> errorMap = new HashMap<>();
-					errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-					return WebUtility.getResponse(errorMap, 401);
-				}
+				AbstractSecurityUtils.validEmail(email, true);
 			}
 			if (phone != null && !phone.isEmpty()) {
-				try {
-					phone = AbstractSecurityUtils.formatPhone(phone);
-				} catch (Exception e) {
-					Map<String, String> errorMap = new HashMap<>();
-					errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-					return WebUtility.getResponse(errorMap, 401);
-				}
+				phone = AbstractSecurityUtils.formatPhone(phone);
 			}
 			// password is only defined if native type
 			if (password != null && !password.isEmpty()) {
-				try {
-					AbstractSecurityUtils.validPassword(newUserId, AuthProvider.NATIVE, password);
-				} catch (Exception e) {
-					Map<String, String> errorMap = new HashMap<>();
-					errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-					return WebUtility.getResponse(errorMap, 401);
-				}
+				AbstractSecurityUtils.validPassword(newUserId, AuthProvider.NATIVE, password);
 			}
 
-			success = SecurityUpdateUtils.registerUser(newUserId, name, email, password, type, phone, phoneExtension,
-					countryCode, newUserAdmin, publisher, exporter, modelUsageRestriction, modelUsageFrequency,
-					modelMaxTokens, modelMaxResponseTime);
-		} catch (IllegalArgumentException e) {
-			classLogger.error("Failed to register user.", e);
-			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorRet, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to register user.", e);
-			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
-			return WebUtility.getResponse(errorRet, 500);
-		}
-		return WebUtility.getResponse(success, 200);
+			return SecurityUpdateUtils.registerUser(newUserId, name, email, password, type, phone, phoneExtension,
+					countryCode, newUserAdmin, publisher, exporter, modelUsageLimit);
+		});
 	}
 
 	/**
@@ -207,10 +159,12 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		}
 
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
+		String type = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(form.getFirst("type")));
 		boolean isPublisher = Boolean.parseBoolean(form.getFirst("isPublisher"));
 
 		try {
-			adminUtils.setUserPublisher(userId, isPublisher);
+			adminUtils.setUserPublisher(ValueUtils.requireNonBlank(userId, USER_ID_REQUIRED),
+					ValueUtils.requireNonBlank(type, TYPE_REQUIRED), isPublisher);
 		} catch (Exception e) {
 			classLogger.error("Failed to update user publisher.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -265,8 +219,10 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Edit user properties
-	 * 
+	 * Edit user properties. The user JSON can carry the person's all-models default
+	 * as {@code model_usage_limit}, null for no limit defined; without the key, the
+	 * default is kept as it is.
+	 *
 	 * @param request
 	 * @param form
 	 * @return true if the edition was performed
@@ -355,7 +311,13 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		}
 
 		String userIdToDelete = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String userTypeToDelete = WebUtility.inputSQLSanitizer(form.getFirst("type"));
+		String userTypeToDelete = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(form.getFirst("type")));
+		if (userIdToDelete == null || userIdToDelete.isBlank() || userTypeToDelete == null
+				|| userTypeToDelete.isBlank()) {
+			// a user is an id and a login type; without the type, the last-admin check
+			// below would look for a user that does not exist
+			return ResourceUtility.errorResponse("The user id ('userId') and login type ('type') are required", 400);
+		}
 
 		boolean isDeletedUserAdmin = adminUtils.userIsAdmin(userIdToDelete, userTypeToDelete);
 		if (isDeletedUserAdmin) {
@@ -374,6 +336,26 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 
 		boolean success = adminUtils.deleteUser(userIdToDelete, userTypeToDelete);
 		return WebUtility.getResponse(success, 200);
+	}
+
+	/**
+	 * Returns the label of a login type a request sends, such as NATIVE for
+	 * "native" or MICROSOFT for "ms". Any provider SEMOSS has is accepted, whether
+	 * or not its login is turned on here.
+	 *
+	 * @param type the login type the request sends
+	 * @return the provider's label
+	 * @throws IllegalArgumentException when the type is missing or names no
+	 *                                  provider
+	 */
+	private static String requireLoginType(String type) {
+		String sent = ValueUtils.requireNonBlank(type, TYPE_REQUIRED);
+		AuthProvider provider = AuthProvider.getSocialPropKeysToEnum().get(sent.trim().toLowerCase(Locale.ROOT));
+		if (provider == null) {
+			throw new IllegalArgumentException(
+					"The login type ('type') is not a known login type. Received value = " + sent);
+		}
+		return provider.getLabel();
 	}
 
 	@GET
@@ -458,6 +440,45 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 
 		Long ret = adminUtils.getNumAPIUsers(searchTerm);
 		return WebUtility.getResponse(ret, 200);
+	}
+
+	/**
+	 * What a person can use now, and how they get through each dependency link, as
+	 * {@link SecurityAdminUtils#getUserCatalogAccess} reads it: every engine and
+	 * project they can use, with their level on each and where it comes from (their
+	 * own grant, a custom team's grant, or the item being public), and every link
+	 * their calls reach from those, with whether they can use its dependency
+	 * themselves, reach it through delegated permissions on every path, or reach it
+	 * on a path that nothing covers. Grants and team memberships that have ended do
+	 * not count.
+	 *
+	 * @param request  the request, whose session holds the admin
+	 * @param userId   the person's login id
+	 * @param userType the login's type, such as {@code NATIVE}; without it the id
+	 *                 alone is matched
+	 * @return {@code userId}, {@code userType}, {@code access}, a row for each
+	 *         engine and then each project, {@code links}, a row for each link
+	 *         reached, and {@code reachedIds}, the engines and projects reached
+	 *         only through delegated permissions; 400 without a user id, and 403
+	 *         for a user who is not an admin
+	 */
+	@GET
+	@Path("/getUserCatalogAccess")
+	@Produces("application/json")
+	public Response getUserCatalogAccess(@Context HttpServletRequest request, @QueryParam("userId") String userId,
+			@QueryParam("userType") String userType) {
+		String sentUserId = WebUtility.inputSQLSanitizer(userId);
+		String sentUserType = ValueUtils.trimToNull(WebUtility.inputSanitizer(userType));
+		return ResourceUtility.respondAsAdmin(request, "read the catalog access of user " + sentUserId, user -> {
+			String id = ValueUtils.requireNonBlank(sentUserId, USER_ID_REQUIRED);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("userId", id);
+			ret.put("userType", sentUserType);
+			// The person's access, the links their calls reach and how they get through
+			// each, and what they reach only through delegated permissions
+			ret.putAll(SecurityAdminUtils.getUserCatalogAccess(id, sentUserType));
+			return ret;
+		});
 	}
 
 }

@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 import org.apache.commons.io.FilenameUtils;
@@ -47,6 +48,10 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
@@ -62,34 +67,39 @@ import jakarta.ws.rs.core.EntityTag;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Request;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.Response.ResponseBuilder;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
-import prerna.auth.utils.SecurityQueryUtils;
+import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.engine.impl.SmssEditCopy;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.notifications.NotificationDbUtils;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.upload.CatalogImageUploader;
 import prerna.util.Constants;
+import prerna.util.ContentChangedException;
 import prerna.util.DefaultImageGeneratorUtil;
 import prerna.util.EmailUtility;
+import prerna.util.EngineSyncUtility;
 import prerna.util.EngineUtility;
 import prerna.util.NotificationConstants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
+import prerna.web.services.util.CatalogImageResponse;
 import prerna.web.services.util.WebUtility;
 
 @Path("/e-{engineId}")
 @PermitAll
 public class EngineRouteResource {
 
-	private static final Logger classLogger = LogManager.getLogger(ModelEngineResource.class);
+	private static final Logger classLogger = LogManager.getLogger(EngineRouteResource.class);
 
 	public static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
@@ -121,19 +131,17 @@ public class EngineRouteResource {
 	}
 
 	/**
-	 * Verify that the given user is allowed to interact with this engine. The
-	 * engine id is first resolved through any user-specific alias mapping; the user
-	 * is then allowed if they either have explicit view permission or the engine is
+	 * Verify that the given user is allowed to interact with this engine. The user
+	 * is allowed if they either have explicit view permission or the engine is
 	 * marked discoverable.
 	 *
 	 * @param user     the calling user
-	 * @param engineId the engine id (or user alias) being accessed
+	 * @param engineId the engine id being accessed
 	 * @return {@code true} when access is granted
 	 * @throws IllegalAccessException if the engine does not exist or the user has
 	 *                                no view/discoverable access
 	 */
 	private boolean canAccessOrDiscoverableEngine(User user, String engineId) throws IllegalAccessException {
-		engineId = SecurityQueryUtils.testUserEngineIdForAlias(user, engineId);
 		if (!SecurityEngineUtils.userCanViewEngine(user, engineId)
 				&& !SecurityEngineUtils.engineIsDiscoverable(engineId)) {
 			throw new IllegalAccessException("Engine " + engineId + " does not exist or user does not have access");
@@ -189,23 +197,26 @@ public class EngineRouteResource {
 	 * with a best-effort rollback to the previous contents if reopening the engine
 	 * with the new file fails.
 	 * <p>
-	 * On success this also pushes the updated smss to cloud storage (when in a
+	 * On success this also saves a changed {@code ENGINE_DISPLAY_NAME} to the
+	 * security database, pushes the updated smss to cloud storage (when in a
 	 * cluster), records a notification, and emails the user.
 	 *
 	 * @param request  the incoming HTTP request (provides the user session and the
 	 *                 {@code smss} parameter)
 	 * @param engineId the engine to update
-	 * @return 200 with {@code {"success": true}} on success; 400 with an error
-	 *         envelope on validation/IO failure; 401 if the user is not the engine
-	 *         owner
+	 * @return 200 with {@code {"success": true}} and the new {@code smssHash} on
+	 *         success; 400 with an error envelope on validation/IO failure or a
+	 *         missing {@code smssHash}; 401 if the user is not the engine owner;
+	 *         409 with {@code errorCode} {@code SMSS_CHANGED} when the smss changed
+	 *         since the {@code smssHash} was read
 	 */
 	@POST
 	@Path("/updateSmssFile")
 	@Produces("application/json;charset=utf-8")
 	public Response updateSmssFile(@Context HttpServletRequest request, @PathParam("engineId") String engineId) {
-		// not required for containment. engineExists/userIsOwner below resolve engineId
-		// against the ENGINE table on both the admin and non-admin branch, so a
-		// traversal value is rejected before it reaches the smss file path
+		// not required for containment. userIsOwner below resolves engineId against
+		// the ENGINE table, so a traversal value is rejected before it reaches the
+		// smss file path
 		engineId = WebUtility.safePathSegment(WebUtility.inputSanitizer(engineId));
 		if (!WebUtility.isSafePathSegment(engineId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -221,35 +232,214 @@ public class EngineRouteResource {
 			errorMap.put("error", "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
-		try {
-			boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-			if (isAdmin) {
-				if (!SecurityEngineUtils.engineExists(engineId)) {
-					throw new IllegalAccessException("Engine " + engineId + " does not exist.");
-				}
-			} else {
-				if (!SecurityEngineUtils.userIsOwner(user, engineId)) {
-					throw new IllegalAccessException("Engine " + engineId
-							+ " does not exist or user does not have permissions to update the smss. User must be the owner to perform this function.");
-				}
-			}
-		} catch (IllegalAccessException e) {
+		if (!SecurityEngineUtils.userIsOwner(user, engineId)) {
 			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put("error", e.getMessage());
+			errorMap.put("error",
+					"Engine " + engineId + " does not exist or user does not have permissions to update the smss. "
+							+ "User must be the owner to perform this function.");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
+		try {
+			return WebUtility.getResponse(saveSmssFile(user, null, engineId, request.getParameter("smss"),
+					request.getParameter(SmssEditCopy.SMSS_HASH)), 200);
+		} catch (ContentChangedException e) {
+			return ResourceUtility.changedResponse(e);
+		} catch (IllegalArgumentException e) {
+			return ResourceUtility.errorResponse(e.getMessage(), 400);
+		}
+	}
+
+	/**
+	 * Saves changes to some of this engine's smss values, sent in the
+	 * {@code changes} form parameter as a JSON array in the order they are applied:
+	 * each a {@code key} with its new {@code value}, or with {@code "remove": true}.
+	 * A changed key keeps its place in the smss, a new key goes at the end, and every
+	 * other line stays as it is; the save then goes as {@link #updateSmssFile} goes.
+	 * Only the engine owner may call this; an admin saves through the admin
+	 * endpoint.
+	 *
+	 * @param request  the incoming HTTP request, with the user session and the
+	 *                 {@code changes} and {@code smssHash} parameters
+	 * @param engineId the engine to update
+	 * @return 200 with {@code {"success": true}} and the new {@code smssHash}; 400
+	 *         with the reason when the changes cannot be saved; 401 if the user is
+	 *         not the engine owner; 409 with {@code errorCode}
+	 *         {@code SMSS_CHANGED} when the smss changed since the
+	 *         {@code smssHash} was read
+	 */
+	@POST
+	@Path("/updateSmssValues")
+	@Produces("application/json;charset=utf-8")
+	public Response updateSmssValues(@Context HttpServletRequest request, @PathParam("engineId") String engineId) {
+		engineId = WebUtility.safePathSegment(WebUtility.inputSanitizer(engineId));
+		if (!WebUtility.isSafePathSegment(engineId)) {
+			return ResourceUtility.errorResponse("Invalid engine id", 400);
+		}
+
+		User user;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			return ResourceUtility.errorResponse("User session is invalid", 401);
+		}
+		if (!SecurityEngineUtils.userIsOwner(user, engineId)) {
+			return ResourceUtility.errorResponse(
+					"Engine " + engineId + " does not exist or user does not have permissions to update the smss. "
+							+ "User must be the owner to perform this function.",
+					401);
+		}
+
+		try {
+			return WebUtility.getResponse(saveSmssValues(user, null, engineId,
+					request.getParameter(SmssEditCopy.CHANGES), request.getParameter(SmssEditCopy.SMSS_HASH)), 200);
+		} catch (ContentChangedException e) {
+			return ResourceUtility.changedResponse(e);
+		} catch (IllegalArgumentException e) {
+			return ResourceUtility.errorResponse(e.getMessage(), 400);
+		}
+	}
+
+	/**
+	 * Saves new smss content for an engine and opens the engine again with it. The
+	 * save is made from the copy of the smss the user read: it goes through only
+	 * while the smss is still as that copy was ({@link SmssEditCopy}), and holds
+	 * the engine's lock so no other save comes between the check and the write. The
+	 * engine's id, name and type stay as they are, and the hidden values the new
+	 * content left untouched are kept. With a secret store the values go there;
+	 * otherwise the smss file is written, and put back as it was when the engine
+	 * does not open with the new content. Once the save goes through, the engines
+	 * the new smss names, such as a guardrail's judge model or a vector database's
+	 * embedder, are recorded as its catalog dependencies first, since the engine is
+	 * open with them and the steps after can fail. A changed
+	 * {@code ENGINE_DISPLAY_NAME} is also saved to the security database, which
+	 * catalog listings, page headers and search read the name from, and a model's
+	 * changed {@code MODEL} is saved as its stored model id. The caller has
+	 * checked that the user may update the engine: its owner, or an admin through
+	 * the admin endpoint.
+	 *
+	 * @param user           the user saving the smss, for the notification
+	 * @param adminUtils     the admin utilities when an admin saves through the
+	 *                       admin endpoint, which saves a changed display name in
+	 *                       admin mode; null when the engine's owner saves
+	 * @param engineId       the engine
+	 * @param newSmssContent the new content of the smss file
+	 * @param smssHash       the hash that came with the copy the user edited
+	 * @return the response body, which says the save went through and carries the
+	 *         new {@code smssHash}
+	 * @throws ContentChangedException  when the smss changed since that copy was
+	 *                                  read
+	 * @throws IllegalArgumentException when the content cannot be saved or no hash
+	 *                                  is given, with the reason
+	 */
+	public static Map<String, Object> saveSmssFile(User user, SecurityAdminUtils adminUtils, String engineId,
+			String newSmssContent, String smssHash) {
+		ReentrantLock lock = EngineSyncUtility.getEngineLock(engineId);
+		lock.lock();
+		try {
+			return saveSmssFileWhileLocked(user, adminUtils, engineId, newSmssContent, smssHash);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	/**
+	 * Saves changes to some of an engine's smss values and opens the engine again
+	 * with them. The changes are applied to the copy of the smss the hash was read
+	 * with ({@link SmssEditCopy#withChanges(List)}), so a changed key keeps its
+	 * place, a new key goes at the end and every other line stays as it is, and the
+	 * result is saved as {@link #saveSmssFile} saves new content, with all its
+	 * checks, under the same lock. The caller has checked that the user may update
+	 * the engine: its owner, or an admin through the admin endpoint.
+	 *
+	 * @param user        the user saving the values, for the notification
+	 * @param adminUtils  the admin utilities when an admin saves through the admin
+	 *                    endpoint; null when the engine's owner saves
+	 * @param engineId    the engine
+	 * @param changesJson the changes, a JSON array in the order they are applied
+	 * @param smssHash    the hash that came with the copy the user read
+	 * @return the response body, which says the save went through and carries the
+	 *         new {@code smssHash}
+	 * @throws ContentChangedException  when the smss changed since that copy was
+	 *                                  read
+	 * @throws IllegalArgumentException when the changes cannot be read or saved, or
+	 *                                  no hash is given, with the reason
+	 */
+	public static Map<String, Object> saveSmssValues(User user, SecurityAdminUtils adminUtils, String engineId,
+			String changesJson, String smssHash) {
+		List<SmssEditCopy.Change> changes = readSmssChanges(changesJson);
+		ReentrantLock lock = EngineSyncUtility.getEngineLock(engineId);
+		lock.lock();
+		try {
+			IEngine engine = Utility.getEngine(engineId);
+			if (engine == null) {
+				throw new IllegalArgumentException("Engine " + engineId + " could not be opened to save its smss");
+			}
+			String newSmssContent = SmssEditCopy.requireCurrent(engine, smssHash).withChanges(changes);
+			return saveSmssFileWhileLocked(user, adminUtils, engineId, newSmssContent, smssHash);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	/**
+	 * Reads the changes a save of some smss values sends: a JSON array of objects,
+	 * each with a {@code key} and either its new {@code value} or
+	 * {@code "remove": true}, in the order they are applied.
+	 *
+	 * @param changesJson the JSON array
+	 * @return the changes, in order
+	 * @throws IllegalArgumentException when the JSON is missing or not such an array
+	 */
+	private static List<SmssEditCopy.Change> readSmssChanges(String changesJson) {
+		if (changesJson == null || changesJson.isBlank()) {
+			throw new IllegalArgumentException("Send the changes to save as " + SmssEditCopy.CHANGES);
+		}
+		JsonElement parsed;
+		try {
+			parsed = JsonParser.parseString(changesJson);
+		} catch (JsonParseException e) {
+			throw new IllegalArgumentException("The changes to save are not valid JSON");
+		}
+		if (!parsed.isJsonArray()) {
+			throw new IllegalArgumentException("The changes to save must be a list");
+		}
+		List<SmssEditCopy.Change> changes = new ArrayList<>();
+		for (JsonElement element : parsed.getAsJsonArray()) {
+			if (!element.isJsonObject()) {
+				throw new IllegalArgumentException("Each change to save must be an object with a key");
+			}
+			JsonObject change = element.getAsJsonObject();
+			JsonElement remove = change.get("remove");
+			boolean isRemoval = remove != null && remove.isJsonPrimitive() && remove.getAsBoolean();
+			changes.add(new SmssEditCopy.Change(readJsonString(change, "key"),
+					isRemoval ? null : readJsonString(change, "value"), isRemoval));
+		}
+		return changes;
+	}
+
+	private static String readJsonString(JsonObject object, String name) {
+		JsonElement element = object.get(name);
+		return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()
+				? element.getAsString()
+				: null;
+	}
+
+	private static Map<String, Object> saveSmssFileWhileLocked(User user, SecurityAdminUtils adminUtils,
+			String engineId, String newSmssContent, String smssHash) {
 		IEngine engine = Utility.getEngine(engineId);
 		String currentSmssFileLocation = engine.getSmssFilePath();
 		File currentSmssFile = new File(currentSmssFileLocation);
 		if (!currentSmssFile.exists() || !currentSmssFile.isFile()) {
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Could not find current engie smss file");
-			return WebUtility.getResponse(errorMap, 400);
+			throw new IllegalArgumentException("Could not find current engie smss file");
 		}
+		SmssEditCopy.requireCurrent(engine, smssHash);
 
 		Properties currentSmssProperties = engine.getSmssProp();
-		String newSmssContent = request.getParameter("smss");
+		String oldDisplayName = currentSmssProperties.getProperty(Constants.ENGINE_DISPLAY_NAME);
+		String newDisplayName;
+		String oldModelId = currentSmssProperties.getProperty(Constants.MODEL);
+		String newModelId;
 
 		// validate the new SMSS
 		// that the user is not doing something they cannot do
@@ -259,10 +449,10 @@ public class EngineRouteResource {
 			if (!newProp.get(Constants.ENGINE).equals(currentSmssProperties.get(Constants.ENGINE))
 					|| !newProp.get(Constants.ENGINE_ALIAS).equals(currentSmssProperties.get(Constants.ENGINE_ALIAS))
 					|| !newProp.get(Constants.ENGINE_TYPE).equals(currentSmssProperties.get(Constants.ENGINE_TYPE))) {
-				Map<String, String> errorMap = new HashMap<>();
-				errorMap.put(Constants.ERROR_MESSAGE, "The engine id, engine name, and engine type cannot be changed");
-				return WebUtility.getResponse(errorMap, 400);
+				throw new IllegalArgumentException("The engine id, engine name, and engine type cannot be changed");
 			}
+			newDisplayName = newProp.getProperty(Constants.ENGINE_DISPLAY_NAME);
+			newModelId = newProp.getProperty(Constants.MODEL);
 		}
 
 		// this section is for secrets
@@ -282,10 +472,8 @@ public class EngineRouteResource {
 
 			} catch (Exception e) {
 				classLogger.error("An error occurred saving the engine details in the secret store", e);
-				Map<String, String> errorMap = new HashMap<>();
-				errorMap.put(Constants.ERROR_MESSAGE,
+				throw new IllegalArgumentException(
 						"An error occurred initializing the new engine details. Detailed message = " + e.getMessage());
-				return WebUtility.getResponse(errorMap, 400);
 			}
 
 			try {
@@ -294,16 +482,22 @@ public class EngineRouteResource {
 			} catch (Exception e) {
 				classLogger.error("Failed to reopen engine '{}' after writing updated secrets to the secret store",
 						engineId, e);
-				Map<String, String> errorMap = new HashMap<>();
-				errorMap.put(Constants.ERROR_MESSAGE,
+				throw new IllegalArgumentException(
 						"An error occurred re-connecting to the engine with the new credentials. Detailed message = "
 								+ e.getMessage());
-				return WebUtility.getResponse(errorMap, 400);
 			}
+			CatalogDependencyDerivation.syncSmss(user, engineId, engine.getCatalogType().name(), engine.getSmssProp());
+			syncDisplayNameToSecurityDb(user, adminUtils, engineId, oldDisplayName, newDisplayName);
+			syncModelIdToSecurityDb(engine, oldModelId, newModelId);
+
+			// the smss file is unchanged and the new values live in the secret store, so
+			// the other nodes only need to close the engine to read them on next use
+			ClusterUtil.publishEngineClose(engineId);
 
 			Map<String, Object> success = new HashMap<>();
 			success.put("success", true);
-			return WebUtility.getResponse(success, 200);
+			success.put(SmssEditCopy.SMSS_HASH, SmssEditCopy.read(engine).getSmssHash());
+			return success;
 		}
 
 		// using the current smss properties
@@ -317,20 +511,16 @@ public class EngineRouteResource {
 		try {
 			currentSmssContent = new String(Files.readAllBytes(Paths.get(currentSmssFile.toURI())));
 		} catch (IOException e) {
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE,
+			throw new IllegalArgumentException(
 					"An error occurred reading the current engine smss details. Detailed message = " + e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
 		}
 
 		try {
 			engine.close();
 		} catch (Exception e) {
 			classLogger.error("Failed to close engine '{}' before overwriting its smss file", engineId, e);
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE,
+			throw new IllegalArgumentException(
 					"An error occurred closing the engine. Detailed message = " + e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
 		}
 		try {
 			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
@@ -356,17 +546,16 @@ public class EngineRouteResource {
 				classLogger.error(
 						"Failed to restore previous smss for engine '{}' during rollback - engine is left in an unrecoverable state",
 						engineId, e2);
-				Map<String, String> errorMap = new HashMap<>();
-				errorMap.put(Constants.ERROR_MESSAGE,
-						"A fatal error occurred and could not revert the engine to an operational state. Detailed message = "
-								+ e2.getMessage());
-				return WebUtility.getResponse(errorMap, 400);
+				throw new IllegalArgumentException(
+						"A fatal error occurred and could not revert the engine to an operational state. "
+								+ "Detailed message = " + e2.getMessage());
 			}
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE,
+			throw new IllegalArgumentException(
 					"An error occurred initializing the new engine details. Detailed message = " + e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
 		}
+		CatalogDependencyDerivation.syncSmss(user, engineId, engine.getCatalogType().name(), engine.getSmssProp());
+		syncDisplayNameToSecurityDb(user, adminUtils, engineId, oldDisplayName, newDisplayName);
+		syncModelIdToSecurityDb(engine, oldModelId, newModelId);
 
 		// push to cloud
 		ClusterUtil.pushEngineSmss(engineId, engine.getCatalogType());
@@ -383,7 +572,66 @@ public class EngineRouteResource {
 
 		Map<String, Object> success = new HashMap<>();
 		success.put("success", true);
-		return WebUtility.getResponse(success, 200);
+		success.put(SmssEditCopy.SMSS_HASH, SmssEditCopy.read(engine).getSmssHash());
+		return success;
+	}
+
+	/**
+	 * Saves the display name from a saved smss to the security database, where
+	 * catalog listings, page headers and search read it, when the
+	 * {@code ENGINE_DISPLAY_NAME} value changed and is not blank. The smss is
+	 * already saved when this runs, so a failure is logged and the save still goes
+	 * through.
+	 *
+	 * @param user           the user who saved the smss
+	 * @param adminUtils     the admin utilities for an admin's save, or null for
+	 *                       the owner's
+	 * @param engineId       the engine
+	 * @param oldDisplayName the display name in the smss before the save
+	 * @param newDisplayName the display name in the saved smss
+	 */
+	private static void syncDisplayNameToSecurityDb(User user, SecurityAdminUtils adminUtils, String engineId,
+			String oldDisplayName, String newDisplayName) {
+		if (newDisplayName == null || newDisplayName.isBlank() || newDisplayName.equals(oldDisplayName)) {
+			return;
+		}
+		try {
+			if (adminUtils != null) {
+				adminUtils.setEngineDisplayName(engineId, newDisplayName);
+			} else {
+				SecurityEngineUtils.setEngineDisplayName(user, engineId, newDisplayName);
+			}
+		} catch (Exception e) {
+			classLogger.error(
+					"Saved the smss of engine {} but could not save its display name to the security database",
+					engineId, e);
+		}
+	}
+
+	/**
+	 * Saves the model id from a saved smss as a model engine's stored model id,
+	 * which the model settings, the model catalog match and the prices its usage
+	 * limits count at read, when the {@code MODEL} value changed and is not blank.
+	 * The model catalog entry picked for the old id is cleared with it. The smss is
+	 * already saved when this runs, so a failure is logged and the save still goes
+	 * through.
+	 *
+	 * @param engine     the engine whose smss was saved
+	 * @param oldModelId the model id in the smss before the save
+	 * @param newModelId the model id in the saved smss
+	 */
+	private static void syncModelIdToSecurityDb(IEngine engine, String oldModelId, String newModelId) {
+		String modelId = ValueUtils.trimToNull(newModelId);
+		if (engine.getCatalogType() != IEngine.CATALOG_TYPE.MODEL || modelId == null
+				|| modelId.equals(ValueUtils.trimToNull(oldModelId))) {
+			return;
+		}
+		try {
+			SecurityModelMetadataUtils.setModelId(engine.getEngineId(), modelId);
+		} catch (Exception e) {
+			classLogger.error("Saved the smss of engine {} but could not save its model id to its model metadata",
+					engine.getEngineId(), e);
+		}
 	}
 
 	/*
@@ -408,7 +656,9 @@ public class EngineRouteResource {
 	 * Download the image associated with this engine. The lookup falls through
 	 * three sources in order: CouchDB (if enabled), cloud storage (if running in
 	 * cluster mode), and finally the engine's local version folder. If no image
-	 * exists locally the shared stock image is served without copying it.
+	 * exists locally the shared stock image is served without copying it. The
+	 * optional {@code theme=light|dark} query parameter selects the stock artwork
+	 * theme.
 	 * <p>
 	 * Honors HTTP {@code If-None-Match} via an entity tag built from the file's
 	 * path, last-modified timestamp, and size, so an unchanged image returns 304.
@@ -422,7 +672,8 @@ public class EngineRouteResource {
 	 */
 	@GET
 	@Path("/image/download")
-	@Produces({ MediaType.APPLICATION_OCTET_STREAM, MediaType.APPLICATION_SVG_XML })
+	@Produces({ "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
+			MediaType.APPLICATION_OCTET_STREAM })
 	public Response imageDownload(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("engineId") String engineId) {
 		// not required for containment. getEngineTypeAndSubtype and
@@ -482,13 +733,15 @@ public class EngineRouteResource {
 			return WebUtility.getResponse(returnMap, 400);
 		}
 
+		String imageTheme = request.getParameter("theme");
 		File exportFile = null;
 		// is the image in couch db
 		if (CouchUtil.COUCH_ENABLED) {
 			try {
 				Map<String, String> selectors = new HashMap<>();
 				selectors.put(couchSelector, engineId);
-				return CouchUtil.download(couchSelector, selectors);
+				return CatalogImageResponse.withBrowserCache(coreRequest,
+						CouchUtil.download(couchSelector, selectors, imageTheme));
 			} catch (CouchException e) {
 				classLogger.error(
 						"Failed to download engine image from CouchDB for engine '{}' using selector '{}'; falling through to other sources",
@@ -498,7 +751,7 @@ public class EngineRouteResource {
 		// is the image in cloud storage
 		else if (ClusterUtil.IS_CLUSTER) {
 			try {
-				exportFile = ClusterUtil.getEngineAndProjectImage(engineId, engineType);
+				exportFile = ClusterUtil.getEngineAndProjectImage(engineId, engineType, imageTheme);
 			} catch (Exception e) {
 				classLogger.error("Failed to fetch engine image from cluster storage for engine '{}' (type {})",
 						engineId, engineType, e);
@@ -512,32 +765,16 @@ public class EngineRouteResource {
 			if (exportFile == null) {
 				// Resolve the shared stock file without creating an engine asset.
 				String fileLocation = engineVersionPath + "/" + "image.png";
-				exportFile = DefaultImageGeneratorUtil.getStockImageForPath(fileLocation);
+				exportFile = DefaultImageGeneratorUtil.getStockImageForPath(fileLocation, imageTheme);
 			}
 		}
 
 		if (exportFile != null && exportFile.exists()) {
 			String exportName = engineId + "_Image." + FilenameUtils.getExtension(exportFile.getAbsolutePath());
-			// want to cache this on browser if user has access
-//			CacheControl cc = new CacheControl();
-//			cc.setMaxAge(86400);
-//			cc.setPrivate(true);
-//			cc.setMustRevalidate(true);
 			EntityTag etag = new EntityTag(Integer.toHexString(exportFile.getAbsolutePath().hashCode()) + "-"
 					+ exportFile.lastModified() + "-" + exportFile.length());
-			ResponseBuilder builder = coreRequest.evaluatePreconditions(etag);
-
-			// cached resource did not change
-			if (builder != null) {
-				return builder.build();
-			}
-
-			return Response.status(200).entity(exportFile)
-					.header("Content-Disposition", "attachment; filename=" + exportName)
-//					.cacheControl(cc)
-					.tag(etag)
-//					.lastModified(new Date(exportFile.lastModified()))
-					.build();
+			return CatalogImageResponse.withBrowserCache(coreRequest, Response.ok(exportFile)
+					.header("Content-Disposition", "attachment; filename=" + exportName).tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Error sending image file");

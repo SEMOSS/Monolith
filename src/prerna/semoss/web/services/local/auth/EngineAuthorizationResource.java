@@ -30,10 +30,6 @@ package prerna.semoss.web.services.local.auth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
-
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
 
@@ -48,15 +44,14 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
-import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
-import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.AccessPermissionEnum;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
-import prerna.auth.utils.SecurityQueryUtils;
-import prerna.auth.utils.SecurityUpdateUtils;
+import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.graph.utility.MsGraphUtility;
+import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.om.Insight;
 import prerna.reactor.security.MyEnginesReactor;
 import prerna.sablecc2.om.GenRowStruct;
@@ -64,15 +59,18 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.semoss.web.services.local.ResourceUtility;
-import prerna.util.Constants;
-import prerna.util.SocialPropertiesUtil;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/engine")
 @PermitAll
 public class EngineAuthorizationResource {
 
-	private static final Logger classLogger = LogManager.getLogger(EngineAuthorizationResource.class);
+	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
+	/**
+	 * The form field for a model usage limit, as JSON, empty for no limit defined.
+	 * An edit without it keeps the person's limit.
+	 */
+	private static final String USAGE_LIMIT = "usageLimit";
 
 	@Context
 	protected ServletContext context;
@@ -92,179 +90,161 @@ public class EngineAuthorizationResource {
 			@QueryParam("onlyFavorites") Boolean favoritesOnly, @QueryParam("metaKeys") List<String> metaKeys,
 //			@QueryParam("metaFilters") Map<String, Object> metaFilters,
 			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking) {
-
-		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
-		engineFilter = WebUtility.inputSanitizer(engineFilter);
-		engineTypes = WebUtility.inputSanitizer(engineTypes);
-		metaKeys = WebUtility.inputSanitizer(metaKeys);
-
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		MyEnginesReactor reactor = new MyEnginesReactor();
-		reactor.In();
-		Insight temp = new Insight();
-		temp.setUser(user);
-		reactor.setInsight(temp);
-		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
-		if (searchTerm != null) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(searchTerm, PixelDataType.CONST_STRING));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
-		}
-		if (limit != null) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(limit, PixelDataType.CONST_INT));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
-		}
-		if (offset != null) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(offset, PixelDataType.CONST_INT));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
-		}
-		if (favoritesOnly != null) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(favoritesOnly, PixelDataType.BOOLEAN));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.ONLY_FAVORITES.getKey(), struct);
-		}
-		if (engineFilter != null && !engineFilter.isEmpty()) {
-			GenRowStruct struct = new GenRowStruct();
-			for (String engine : engineFilter) {
-				struct.add(new NounMetadata(engine, PixelDataType.CONST_STRING));
+		String term = WebUtility.inputSQLSanitizer(searchTerm);
+		List<String> engines = WebUtility.inputSanitizer(engineFilter);
+		List<String> types = WebUtility.inputSanitizer(engineTypes);
+		List<String> keys = WebUtility.inputSanitizer(metaKeys);
+		return ResourceUtility.respond(request, "list the engines they can access", user -> {
+			// MyEnginesReactor runs directly, not through a pixel: a throwaway
+			// insight carries the user, and each filter sent becomes one of its inputs
+			MyEnginesReactor reactor = new MyEnginesReactor();
+			reactor.In();
+			Insight temp = new Insight();
+			temp.setUser(user);
+			reactor.setInsight(temp);
+			String filterWord = WebUtility.inputSQLSanitizer(term);
+			if (filterWord != null) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(filterWord, PixelDataType.CONST_STRING));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
 			}
-			reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE.getKey(), struct);
-		}
-		if (engineTypes != null && !engineTypes.isEmpty()) {
-			GenRowStruct struct = new GenRowStruct();
-			for (String eType : engineTypes) {
-				struct.add(new NounMetadata(eType, PixelDataType.CONST_STRING));
+			if (limit != null) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(limit, PixelDataType.CONST_INT));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
 			}
-			reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE_TYPE.getKey(), struct);
-		}
-		if (metaKeys != null && !metaKeys.isEmpty()) {
-			GenRowStruct struct = new GenRowStruct();
-			for (String metaK : metaKeys) {
-				struct.add(new NounMetadata(metaK, PixelDataType.CONST_STRING));
+			if (offset != null) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(offset, PixelDataType.CONST_INT));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
 			}
-			reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
-		}
-//		if(metaFilters != null) {
-//			GenRowStruct struct = new GenRowStruct();
-//			struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
-//			reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
-//		}
-		if (noMeta != null) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(noMeta, PixelDataType.BOOLEAN));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
-		}
-		if (includeUserTracking != null) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(includeUserTracking, PixelDataType.BOOLEAN));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
-		}
+			if (favoritesOnly != null) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(favoritesOnly, PixelDataType.BOOLEAN));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.ONLY_FAVORITES.getKey(), struct);
+			}
+			if (engines != null && !engines.isEmpty()) {
+				GenRowStruct struct = new GenRowStruct();
+				for (String engine : engines) {
+					struct.add(new NounMetadata(engine, PixelDataType.CONST_STRING));
+				}
+				reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE.getKey(), struct);
+			}
+			if (types != null && !types.isEmpty()) {
+				GenRowStruct struct = new GenRowStruct();
+				for (String eType : types) {
+					struct.add(new NounMetadata(eType, PixelDataType.CONST_STRING));
+				}
+				reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE_TYPE.getKey(), struct);
+			}
+			if (keys != null && !keys.isEmpty()) {
+				GenRowStruct struct = new GenRowStruct();
+				for (String metaK : keys) {
+					struct.add(new NounMetadata(metaK, PixelDataType.CONST_STRING));
+				}
+				reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
+			}
+//			if(metaFilters != null) {
+//				GenRowStruct struct = new GenRowStruct();
+//				struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
+//				reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
+//			}
+			if (noMeta != null) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(noMeta, PixelDataType.BOOLEAN));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
+			}
+			if (includeUserTracking != null) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(includeUserTracking, PixelDataType.BOOLEAN));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
+			}
 
-		NounMetadata outputNoun = reactor.execute();
-		return WebUtility.getResponse(outputNoun.getValue(), 200);
+			return reactor.execute().getValue();
+		});
 	}
 
 	@POST
 	@Produces("application/json")
 	@Path("getEngines")
 	public Response getEnginesPOST(@Context HttpServletRequest request) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
+		return ResourceUtility.respond(request, "list the engines they can access", user -> {
+			MyEnginesReactor reactor = new MyEnginesReactor();
+			reactor.In();
+			Insight temp = new Insight();
+			temp.setUser(user);
+			reactor.setInsight(temp);
 
-		MyEnginesReactor reactor = new MyEnginesReactor();
-		reactor.In();
-		Insight temp = new Insight();
-		temp.setUser(user);
-		reactor.setInsight(temp);
+			Map<String, String[]> parameterMap = request.getParameterMap();
 
-		Map<String, String[]> parameterMap = request.getParameterMap();
-
-		if (parameterMap.containsKey("filterWord") && parameterMap.get("filterWord") != null
-				&& parameterMap.get("filterWord").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(parameterMap.get("filterWord")[0], PixelDataType.CONST_STRING));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
-		}
-		if (parameterMap.containsKey("limit") && parameterMap.get("limit") != null
-				&& parameterMap.get("limit").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(parameterMap.get("limit")[0], PixelDataType.CONST_INT));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
-		}
-		if (parameterMap.containsKey("offset") && parameterMap.get("offset") != null
-				&& parameterMap.get("offset").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(parameterMap.get("offset")[0], PixelDataType.CONST_INT));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
-		}
-		if (parameterMap.containsKey("engineId") && parameterMap.get("engineId") != null
-				&& parameterMap.get("engineId").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			String[] engineFilter = parameterMap.get("engineId");
-			for (String engine : engineFilter) {
-				struct.add(new NounMetadata(WebUtility.inputSanitizer(engine), PixelDataType.CONST_STRING));
+			if (parameterMap.containsKey("filterWord") && parameterMap.get("filterWord") != null
+					&& parameterMap.get("filterWord").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(parameterMap.get("filterWord")[0], PixelDataType.CONST_STRING));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
 			}
-			reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE.getKey(), struct);
-		}
-		if (parameterMap.containsKey("engineTypes") && parameterMap.get("engineTypes") != null
-				&& parameterMap.get("engineTypes").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			String[] engineTypes = parameterMap.get("engineTypes");
-			for (String eType : engineTypes) {
-				struct.add(new NounMetadata(WebUtility.inputSanitizer(eType), PixelDataType.CONST_STRING));
+			if (parameterMap.containsKey("limit") && parameterMap.get("limit") != null
+					&& parameterMap.get("limit").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(parameterMap.get("limit")[0], PixelDataType.CONST_INT));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
 			}
-			reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE_TYPE.getKey(), struct);
-		}
-		if (parameterMap.containsKey("metaKeys") && parameterMap.get("metaKeys") != null
-				&& parameterMap.get("metaKeys").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			String[] metaKeys = parameterMap.get("metaKeys");
-			for (String metaK : metaKeys) {
-				struct.add(new NounMetadata(WebUtility.inputSanitizer(metaK), PixelDataType.CONST_STRING));
+			if (parameterMap.containsKey("offset") && parameterMap.get("offset") != null
+					&& parameterMap.get("offset").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(parameterMap.get("offset")[0], PixelDataType.CONST_INT));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
 			}
-			reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
-		}
-		if (parameterMap.containsKey("metaFilters") && parameterMap.get("metaFilters") != null
-				&& parameterMap.get("metaFilters").length > 0) {
-			Map<String, Object> metaFilters = new Gson()
-					.fromJson(WebUtility.jsonSanitizer(parameterMap.get("metaFilters")[0]), Map.class);
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
-		}
-		if (parameterMap.containsKey("noMeta") && parameterMap.get("noMeta") != null
-				&& parameterMap.get("noMeta").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(parameterMap.get("noMeta")[0], PixelDataType.BOOLEAN));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
-		}
-		if (parameterMap.containsKey("userT") && parameterMap.get("userT") != null
-				&& parameterMap.get("userT").length > 0) {
-			GenRowStruct struct = new GenRowStruct();
-			struct.add(new NounMetadata(parameterMap.get("userT")[0], PixelDataType.BOOLEAN));
-			reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
-		}
+			if (parameterMap.containsKey("engineId") && parameterMap.get("engineId") != null
+					&& parameterMap.get("engineId").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				String[] engineFilter = parameterMap.get("engineId");
+				for (String engine : engineFilter) {
+					struct.add(new NounMetadata(WebUtility.inputSanitizer(engine), PixelDataType.CONST_STRING));
+				}
+				reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE.getKey(), struct);
+			}
+			if (parameterMap.containsKey("engineTypes") && parameterMap.get("engineTypes") != null
+					&& parameterMap.get("engineTypes").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				String[] engineTypes = parameterMap.get("engineTypes");
+				for (String eType : engineTypes) {
+					struct.add(new NounMetadata(WebUtility.inputSanitizer(eType), PixelDataType.CONST_STRING));
+				}
+				reactor.getNounStore().addNoun(ReactorKeysEnum.ENGINE_TYPE.getKey(), struct);
+			}
+			if (parameterMap.containsKey("metaKeys") && parameterMap.get("metaKeys") != null
+					&& parameterMap.get("metaKeys").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				String[] metaKeys = parameterMap.get("metaKeys");
+				for (String metaK : metaKeys) {
+					struct.add(new NounMetadata(WebUtility.inputSanitizer(metaK), PixelDataType.CONST_STRING));
+				}
+				reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
+			}
+			if (parameterMap.containsKey("metaFilters") && parameterMap.get("metaFilters") != null
+					&& parameterMap.get("metaFilters").length > 0) {
+				Map<String, Object> metaFilters = new Gson()
+						.fromJson(WebUtility.jsonSanitizer(parameterMap.get("metaFilters")[0]), Map.class);
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
+			}
+			if (parameterMap.containsKey("noMeta") && parameterMap.get("noMeta") != null
+					&& parameterMap.get("noMeta").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(parameterMap.get("noMeta")[0], PixelDataType.BOOLEAN));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
+			}
+			if (parameterMap.containsKey("userT") && parameterMap.get("userT") != null
+					&& parameterMap.get("userT").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(parameterMap.get("userT")[0], PixelDataType.BOOLEAN));
+				reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
+			}
 
-		NounMetadata outputNoun = reactor.execute();
-		return WebUtility.getResponse(outputNoun.getValue(), 200);
+			return reactor.execute().getValue();
+		});
 	}
 
 	/**
@@ -279,40 +259,30 @@ public class EngineAuthorizationResource {
 	@Path("getUserEnginePermission")
 	public Response getUserEnginePermission(@Context HttpServletRequest request,
 			@QueryParam("engineId") String engineId) {
-		engineId = WebUtility.inputSanitizer(engineId);
-
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		String permission = SecurityEngineUtils.getActualUserEnginePermission(user, engineId);
-		if (permission == null) {
-			// are you discoverable?
-			if (SecurityEngineUtils.engineIsDiscoverable(engineId)) {
-				permission = "DISCOVERABLE";
-			} else {
-				classLogger.warn("User is trying to pull permission details for engine {} without having proper access",
-						engineId);
-				Map<String, String> errorMap = new HashMap<String, String>();
-				errorMap.put(Constants.ERROR_MESSAGE, "User does not have access to this engine");
-				return WebUtility.getResponse(errorMap, 401);
+		String engine = WebUtility.inputSanitizer(engineId);
+		String action = "read their permission on engine " + engine;
+		return ResourceUtility.respond(request, action, user -> {
+			AccessPermissionEnum level = SecurityEngineUtils.getCurrentUserEngineLevel(user, engine);
+			String permission = level == null ? null : level.getPermission();
+			if (permission == null) {
+				// are you discoverable?
+				if (SecurityEngineUtils.engineIsDiscoverable(engine)) {
+					permission = "DISCOVERABLE";
+				} else {
+					throw new IllegalAccessException("User does not have access to this engine");
+				}
 			}
-		}
 
-		Map<String, String> ret = new HashMap<String, String>();
-		ret.put("permission", permission);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, String> ret = new HashMap<>();
+			ret.put("permission", permission);
+			return ret;
+		});
 	}
 
 	/**
-	 * Get the engine users and their permissions
-	 * 
+	 * Get the engine users and their permissions. On a model, each row has its
+	 * {@code usage_limit}.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -324,43 +294,29 @@ public class EngineAuthorizationResource {
 			@QueryParam("userId") String userId, @QueryParam("searchTerm") String searchTerm,
 			@QueryParam("permission") String permission, @QueryParam("limit") long limit,
 			@QueryParam("offset") long offset) {
-		engineId = WebUtility.inputSanitizer(engineId);
-		userId = WebUtility.inputSQLSanitizer(userId);
-		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
-		permission = WebUtility.inputSanitizer(permission);
-
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		try {
-			String searchParam = searchTerm != null ? searchTerm : userId;
-			List<Map<String, Object>> members = SecurityEngineUtils.getEngineUsers(user, engineId, searchParam,
-					permission, limit, offset);
-			long totalMembers = SecurityEngineUtils.getEngineUsersCount(user, engineId, searchParam, permission);
+		String engine = WebUtility.inputSanitizer(engineId);
+		String member = WebUtility.inputSQLSanitizer(userId);
+		String term = WebUtility.inputSQLSanitizer(searchTerm);
+		String level = WebUtility.inputSanitizer(permission);
+		// One search serves both: the search term wins over userId, and either one
+		// matches a user's id, name, username or email
+		String searchParam = term != null ? term : member;
+		return ResourceUtility.respond(request, "list the users of engine " + engine, user -> {
+			List<Map<String, Object>> members = SecurityEngineUtils.getEngineUsers(user, engine, searchParam, level,
+					limit, offset);
+			long totalMembers = SecurityEngineUtils.getEngineUsersCount(user, engine, searchParam, level);
+			Map<String, Object> ret = new HashMap<>();
 			ret.put("totalMembers", totalMembers);
 			ret.put("members", members);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to pull users for engine {} without having proper access", engineId);
-			classLogger.error("Failed to retrieve engine users.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		return WebUtility.getResponse(ret, 200);
+			return ret;
+		});
 	}
 
 	/**
-	 * Add a user to an engine
-	 * 
+	 * Add a user to an engine. A model's usage limit is sent as {@code usageLimit}
+	 * (JSON, empty for no limit defined); without it the person gets no limit. Only
+	 * the model's owners give a limit.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -369,81 +325,34 @@ public class EngineAuthorizationResource {
 	@Produces("application/json")
 	@Path("addEngineUserPermission")
 	public Response addEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		Map<String, Object> ret = new HashMap<String, Object>();
-
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to add users for engine {} but is not an admin", engineId);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
-		String usageRestriction = form.containsKey("usageRestriction")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageRestriction"))
-				: null;
-		String usageFrequency = form.containsKey("usageFrequency")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageFrequency"))
-				: null;
-		int maxTokens = 0;
-		String maxTokensStr = WebUtility.inputSanitizer(request.getParameter("maxTokens"));
-		if (maxTokensStr != null && !(maxTokensStr = maxTokensStr.trim()).isEmpty()) {
-			// must be a valid integer
-			try {
-				maxTokens = Integer.parseInt(maxTokensStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to add engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxTokens must be a valid integer value");
-				return WebUtility.getResponse(ret, 400);
+		String usageLimit = form.getFirst(USAGE_LIMIT);
+		return ResourceUtility.respond(request, "add user " + newUserId + " to engine " + engineId, user -> {
+			// SecurityEngineUtils leaves the admin-only add setting to its endpoints,
+			// so it is checked here, by the engine's type; the user's own level on
+			// the engine is checked when the change is saved
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-		}
-		double maxResponseTime = 0.0;
-		String maxResponseTimeStr = WebUtility.inputSanitizer(request.getParameter("maxResponseTime"));
-		if (maxResponseTimeStr != null && !(maxResponseTimeStr = maxResponseTimeStr.trim()).isEmpty()) {
-			// must be a valid double
-			try {
-				maxResponseTime = Double.parseDouble(maxResponseTimeStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to add engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxResponseTime must be a valid double value");
-				return WebUtility.getResponse(ret, 400);
-			}
-		}
-
-		try {
-			SecurityEngineUtils.addEngineUser(user, newUserId, engineId, permission, endDate, usageRestriction,
-					usageFrequency, maxTokens, maxResponseTime);
-		} catch (Exception e) {
-			classLogger.warn("User is trying to add users for engine {} without having proper access", engineId);
-			classLogger.error("Failed to add engine user permission.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		}
-
-		// log the operation
-		classLogger.info("User has added user {} to engine {} with permission {}", newUserId, engineId, permission);
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			String level = AccessPermissionEnum.require(permission);
+			SecurityEngineUtils.addEngineUser(user, newUserId, engineId, level, endDate,
+					SecurityModelUsageLimitUtils.readJson(usageLimit));
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
-	 * Add user permissions in bulk to a engine
-	 * 
+	 * Add user permissions in bulk to a engine. Each row of {@code userpermissions}
+	 * can carry a model's usage limit as {@code usageLimit}, which only the model's
+	 * owners give; a row without it gives no limit.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -452,73 +361,34 @@ public class EngineAuthorizationResource {
 	@Produces("application/json")
 	@Path("addEngineUserPermissions")
 	public Response addEngineUserPermissions(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to add user permissions to engine {} but is not an admin", engineId);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		boolean graphApi = Boolean
-				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_lookup"));
-		// adding user permissions in bulk
-		List<Map<String, Object>> permission = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
-		try {
-			// if we are doing the grpah api
-			// then the users might not already exist in the security db
-			if (graphApi) {
-				// filter out users that already exist
-				List<Map<String, Object>> filteredUsers = permission.stream()
-						.filter(map -> !SecurityQueryUtils.checkUserExist((String) map.get(Constants.MAP_USERID)))
-						.collect(Collectors.toList());
-				if (filteredUsers != null && !filteredUsers.isEmpty()) {
-					AccessToken token = null;
-					// Add new users to OAuth if they don't exist
-					for (Map<String, Object> map : filteredUsers) {
-						token = new AccessToken();
-						token.setId((String) map.get(Constants.MAP_USERID));
-						token.setEmail((String) map.get(Constants.MAP_EMAIL));
-						token.setName((String) map.get(Constants.MAP_NAME));
-						token.setUsername((String) map.get(Constants.MAP_USERNAME));
-						token.setProvider(AuthProvider.MICROSOFT);
-						SecurityUpdateUtils.addOAuthUser(token);
-					}
-				}
+		return ResourceUtility.respond(request, "add users to engine " + engineId, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
+			// adding user permissions in bulk
+			List<Map<String, Object>> permission = AccessPermissionEnum
+					.requireEach(new Gson().fromJson(form.getFirst("userpermissions"), List.class));
+			// users picked from the Microsoft directory may not be in the security db yet
+			if (MicrosoftGraphUserLookup.isEnabled()) {
+				MicrosoftGraphUserLookup.addMissingUsers(user, permission);
 			}
 
 			// now add the permission
 			SecurityEngineUtils.addEngineUserPermissions(user, engineId, permission);
-		} catch (Exception e) {
-			classLogger.error("Failed to add engine user permissions.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		}
-
-		// log the operation
-		classLogger.info("User has added user permissions to engine {}", engineId);
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
-	 * Edit user permission for an engine
-	 * 
+	 * Edit user permission for an engine. A model's usage limit is sent as
+	 * {@code usageLimit} (JSON, empty for no limit defined); a form without it,
+	 * such as a change of level only, leaves the limit as it is. Only the model's
+	 * owners change a limit.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -527,86 +397,42 @@ public class EngineAuthorizationResource {
 	@Produces("application/json")
 	@Path("editEngineUserPermission")
 	public Response editEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		Map<String, Object> ret = new HashMap<String, Object>();
-
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			ret.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(ret, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
 		String existingUserType = WebUtility.inputSQLSanitizer(form.getFirst("type"));
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to edit user {} permissions for engine {} but is not an admin",
-					existingUserId, engineId);
-			ret.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(ret, 401);
-		}
-
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
-		String usageRestriction = form.containsKey("usageRestriction")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageRestriction"))
-				: null;
-		String usageFrequency = form.containsKey("usageFrequency")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageFrequency"))
-				: null;
-		int maxTokens = 0;
-		String maxTokensStr = WebUtility.inputSanitizer(request.getParameter("maxTokens"));
-		if (maxTokensStr != null && !(maxTokensStr = maxTokensStr.trim()).isEmpty()) {
-			// must be a valid integer
-			try {
-				maxTokens = Integer.parseInt(maxTokensStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to update engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxTokens must be a valid integer value");
-				return WebUtility.getResponse(ret, 400);
+		// Whether the field was sent at all picks the save: an empty value removes
+		// the limit, and a form without the field keeps it
+		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
+		String usageLimit = form.getFirst(USAGE_LIMIT);
+		return ResourceUtility.respond(request, "edit user " + existingUserId + " on engine " + engineId, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-		}
-		double maxResponseTime = 0.0;
-		String maxResponseTimeStr = WebUtility.inputSanitizer(request.getParameter("maxResponseTime"));
-		if (maxResponseTimeStr != null && !(maxResponseTimeStr = maxResponseTimeStr.trim()).isEmpty()) {
-			// must be a valid double
-			try {
-				maxResponseTime = Double.parseDouble(maxResponseTimeStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to update engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxResponseTime must be a valid double value");
-				return WebUtility.getResponse(ret, 400);
+			String level = AccessPermissionEnum.require(newPermission);
+			if (usageLimitSent) {
+				SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId, level,
+						endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
+			} else {
+				SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId, level,
+						endDate);
 			}
-		}
-
-		try {
-			SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId,
-					newPermission, endDate, usageRestriction, usageFrequency, maxTokens, maxResponseTime);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to edit user {} permissions for engine {} without having proper access",
-					existingUserId, engineId);
-			classLogger.error("Failed to update engine user permission.", e);
-			ret.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(ret, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to update engine user permission.", e);
-			ret.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(ret, 400);
-		}
-
-		// log the operation
-		classLogger.info("User has edited user {} permission to engine {} with level {}", existingUserId, engineId,
-				newPermission);
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
-	 * Edit user permission for an engine, in bulk
-	 * 
+	 * Edit user permission for an engine, in bulk. Each row of
+	 * {@code userpermissions} can carry a model's usage limit as
+	 * {@code usageLimit}, which only the model's owners change; a row without it
+	 * keeps the person's limit, and a row whose {@code usageLimit} is null removes
+	 * it.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -616,47 +442,18 @@ public class EngineAuthorizationResource {
 	@Path("editEngineUserPermissions")
 	public Response editEngineUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to edit user permissions for engine {} but is not an admin", engineId);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
-		try {
-			SecurityEngineUtils.editEngineUserPermissions(user, engineId, requests);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to edit user permissions for engine {} without having proper access",
-					engineId);
-			classLogger.error("Failed to update engine user permissions.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to update engine user permissions.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		}
-
-		// log the operation
-		classLogger.info("User has edited user permission to engine {}", engineId);
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+		return ResourceUtility.respond(request, "edit user permissions on engine " + engineId, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
+			List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
+			SecurityEngineUtils.editEngineUserPermissions(user, engineId, AccessPermissionEnum.requireEach(requests));
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
@@ -671,50 +468,19 @@ public class EngineAuthorizationResource {
 	@Path("removeEngineUserPermission")
 	public Response removeEngineUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to remove user {} from having access to engine {} but is not an admin",
-					existingUserId, engineId);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		try {
+		String action = "remove user " + existingUserId + " from engine " + engineId;
+		return ResourceUtility.respond(request, action, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
 			SecurityEngineUtils.removeEngineUser(user, existingUserId, engineId);
-		} catch (IllegalAccessException e) {
-			classLogger.warn(
-					"User is trying to remove user {} from having access to engine {} without having proper access",
-					existingUserId, engineId);
-			classLogger.error("Failed to remove engine user permission.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to remove engine user permission.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		}
-
-		// log the operation
-		classLogger.info("User has removed user {} from having access to engine {}", existingUserId, engineId);
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
@@ -729,52 +495,116 @@ public class EngineAuthorizationResource {
 	@Path("removeEngineUserPermissions")
 	public Response removeEngineUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		Gson gson = new Gson();
-		List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
-		ids = WebUtility.inputSQLSanitizer(ids);
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to remove users from having access to engine {} but is not an admin",
-					engineId);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		try {
+		return ResourceUtility.respond(request, "remove users from engine " + engineId, user -> {
+			List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
+			ids = WebUtility.inputSQLSanitizer(ids);
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
 			SecurityEngineUtils.removeEngineUsers(user, ids, engineId);
-		} catch (IllegalAccessException e) {
-			classLogger.warn(
-					"User is trying to remove users from having access to engine {} without having proper access",
-					engineId);
-			classLogger.error("Failed to remove engine user permissions.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to remove engine user permissions.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		}
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
+	}
 
-		// log the operation
-		classLogger.info("User has removed users from having access to engine {}", engineId);
+	/**
+	 * Lists the apps and engines an engine gives a permission to. An app's custom
+	 * reactors, or another engine's own code, use the permission in place of the
+	 * signed in user's own. The engine's editors and owners list them.
+	 *
+	 * @param request  the request, whose session holds the user
+	 * @param engineId the engine
+	 * @return one entry for each app or engine, with its id, catalog type
+	 *         ({@code PROJECT} for an app) and name, its level and end date and, on
+	 *         a model, its App Limit or Engine Limit; 403 for a user who cannot
+	 *         edit the engine
+	 */
+	@GET
+	@Produces("application/json")
+	@Path("getEngineGranteePermissions")
+	public Response getEngineGranteePermissions(@Context HttpServletRequest request,
+			@QueryParam("engineId") String engineId) {
+		String id = WebUtility.inputSanitizer(engineId);
+		return ResourceUtility.respond(request, "list the apps and engines engine " + id + " gives a permission to",
+				user -> SecurityEngineUtils.getEngineGranteePermissions(user, id));
+	}
 
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+	/**
+	 * Gives an app or another engine a permission on an engine, or changes the one
+	 * it has, so the app's custom reactors or the other engine's own code can use
+	 * the engine for people who have no access to it. Only the engine's owners can.
+	 * On a model the App Limit or Engine Limit is sent as {@code usageLimit} (JSON,
+	 * empty for no limit defined); without it the grantee keeps the limit it has.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code engineId}, {@code granteeEngineId},
+	 *                {@code granteeEngineType} (the grantee's catalog type,
+	 *                {@code PROJECT} for an app), {@code permission} (READ_ONLY or
+	 *                EDIT), and optionally {@code endDate} and {@code usageLimit}
+	 * @return 200 when the permission is saved, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an owner of the engine
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("setEngineGranteePermission")
+	public Response setEngineGranteePermission(@Context HttpServletRequest request,
+			MultivaluedMap<String, String> form) {
+		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
+		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
+		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		boolean givesUsageLimit = form.containsKey(USAGE_LIMIT);
+		String usageLimit = form.getFirst(USAGE_LIMIT);
+		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to engine "
+				+ engineId;
+		return ResourceUtility.respond(request, action, user -> {
+			// The owner check and the admin-only add setting are both applied when
+			// SecurityEngineUtils saves the change
+			String level = AccessPermissionEnum.require(permission);
+			if (givesUsageLimit) {
+				SecurityEngineUtils.setEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId,
+						level, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
+			} else {
+				SecurityEngineUtils.setEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId,
+						level, endDate);
+			}
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
+	}
+
+	/**
+	 * Takes away the permission an engine gives an app or another engine. Only the
+	 * engine's owners can. On a model the grantee's App Limit or Engine Limit goes
+	 * with it.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code engineId}, {@code granteeEngineId} and
+	 *                {@code granteeEngineType}
+	 * @return 200 when the permission is taken away, 400 with the reason when it
+	 *         cannot be, and 403 for a user who is not an owner of the engine
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("removeEngineGranteePermission")
+	public Response removeEngineGranteePermission(@Context HttpServletRequest request,
+			MultivaluedMap<String, String> form) {
+		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
+		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to engine "
+				+ engineId;
+		return ResourceUtility.respond(request, action, user -> {
+			SecurityEngineUtils.removeEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
@@ -788,48 +618,19 @@ public class EngineAuthorizationResource {
 	@Produces("application/json")
 	@Path("setEngineGlobal")
 	public Response setEngineGlobal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isPublic = Boolean.parseBoolean(form.getFirst("public"));
-		String logPublic = isPublic ? " public " : " private";
-
-		if (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to set the engine {}{} but is not an admin", engineId, logPublic);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		try {
+		String action = "make engine " + engineId + (isPublic ? " public" : " private");
+		return ResourceUtility.respond(request, action, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.SET_PUBLIC)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
 			SecurityEngineUtils.setEngineGlobal(user, engineId, isPublic);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to set the engine {}{} without having proper access", engineId, logPublic);
-			classLogger.error("Failed to update engine global.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorRet, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to update engine global.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
-			return WebUtility.getResponse(errorRet, 500);
-		}
-
-		// log the operation
-		classLogger.info("User has set the engine {} {}", engineId, logPublic.trim());
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
@@ -843,49 +644,19 @@ public class EngineAuthorizationResource {
 	@Produces("application/json")
 	@Path("setEngineDiscoverable")
 	public Response setEngineDiscoverable(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
-		String logDiscoverable = isDiscoverable ? " discoverable " : " not discoverable";
-
-		if (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to set the engine {}{} but is not an admin", engineId, logDiscoverable);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		try {
+		String action = "make engine " + engineId + (isDiscoverable ? " discoverable" : " not discoverable");
+		return ResourceUtility.respond(request, action, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.SET_DISCOVERABLE)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
 			SecurityEngineUtils.setEngineDiscoverable(user, engineId, isDiscoverable);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to set the engine {}{} without having proper access", engineId,
-					logDiscoverable);
-			classLogger.error("Failed to update engine discoverable.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorRet, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to update engine discoverable.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
-			return WebUtility.getResponse(errorRet, 500);
-		}
-
-		// log the operation
-		classLogger.info("User has set the engine {} {}", engineId, logDiscoverable.trim());
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
@@ -899,40 +670,13 @@ public class EngineAuthorizationResource {
 	@Produces("application/json")
 	@Path("setEngineVisibility")
 	public Response setEngineVisibility(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean visible = Boolean.parseBoolean(form.getFirst("visibility"));
-		String logVisible = visible ? " visible " : " not visible";
-
-		try {
+		String action = (visible ? "show" : "hide") + " engine " + engineId;
+		return ResourceUtility.respond(request, action, user -> {
 			SecurityEngineUtils.setEngineVisibility(user, engineId, visible);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to set the engine {}{} without having proper access", engineId,
-					logVisible);
-			classLogger.error("Failed to update engine visibility.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorRet, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to update engine visibility.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
-			return WebUtility.getResponse(errorRet, 500);
-		}
-
-		// log the operation
-		classLogger.info("User has set the engine {} {}", engineId, logVisible.trim());
-
-		return WebUtility.getResponse(true, 200);
+			return true;
+		});
 	}
 
 	/**
@@ -946,40 +690,13 @@ public class EngineAuthorizationResource {
 	@Produces("application/json")
 	@Path("setEngineFavorite")
 	public Response setEngineFavorite(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isFavorite = Boolean.parseBoolean(form.getFirst("isFavorite"));
-		String logFavorited = isFavorite ? " favorited " : " not favorited";
-
-		try {
+		String action = (isFavorite ? "favorite" : "unfavorite") + " engine " + engineId;
+		return ResourceUtility.respond(request, action, user -> {
 			SecurityEngineUtils.setEngineFavorite(user, engineId, isFavorite);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to set the engine {}{} without having proper access", engineId,
-					logFavorited);
-			classLogger.error("Failed to update engine favorite.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorRet, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to update engine favorite.", e);
-			Map<String, String> errorRet = new HashMap<String, String>();
-			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
-			return WebUtility.getResponse(errorRet, 500);
-		}
-
-		// log the operation
-		classLogger.info("User has set the engine {} {}", engineId, logFavorited.trim());
-
-		return WebUtility.getResponse(true, 200);
+			return true;
+		});
 	}
 
 	/**
@@ -994,54 +711,18 @@ public class EngineAuthorizationResource {
 	@Path("getEngineUsersNoCredentials")
 	public Response getEngineUsersNoCredentials(@Context HttpServletRequest request,
 			@QueryParam("engineId") String engineId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
-		engineId = WebUtility.inputSanitizer(engineId);
-		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
-
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User  invalid user session trying to access authorization resources");
-			classLogger.error("Failed to retrieve engine users no credentials.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		boolean graphApi = Boolean
-				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_lookup"));
-
-		// if not graph api
-		// then we will look at our security db
-		if (!graphApi) {
-			try {
-				List<Map<String, Object>> ret = SecurityEngineUtils.getEngineUsersNoCredentials(user, engineId,
-						searchTerm, limit, offset);
-				return WebUtility.getResponse(ret, 200);
-			} catch (IllegalAccessException e) {
-				classLogger.warn(
-						"User is trying to pull users for {} that do not have credentials without having proper access",
-						engineId);
-				classLogger.error("Failed to retrieve engine users no credentials.", e);
-				Map<String, String> errorMap = new HashMap<>();
-				errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-				return WebUtility.getResponse(errorMap, 401);
+			@QueryParam("limit") long limit, @QueryParam("offset") long offset,
+			@QueryParam(MicrosoftGraphUserLookup.LOOKUP_PARAM) String msGraphLookup) {
+		String engine = WebUtility.inputSanitizer(engineId);
+		String term = WebUtility.inputSQLSanitizer(searchTerm);
+		return ResourceUtility.respond(request, "find people to add to engine " + engine, user -> {
+			// when the directory is not used
+			// then we will look at our security db
+			if (!MicrosoftGraphUserLookup.useDirectory(msGraphLookup)) {
+				return SecurityEngineUtils.getEngineUsersNoCredentials(user, engine, term, limit, offset);
 			}
-		}
-
-		String graphApiGroupId = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_groupId");
-
-		try {
-			List<Map<String, Object>> filteredUsers = MsGraphUtility.getEngineUsers(request, user, engineId, searchTerm,
-					graphApiGroupId, limit, offset, false);
-			return WebUtility.getResponse(filteredUsers, 200);
-		} catch (Exception e) {
-			classLogger.error("Failed to retrieve engine users no credentials.", e);
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 500);
-		}
+			return MsGraphUtility.getEngineUsers(request, user, engine, term, limit, offset, false);
+		});
 	}
 
 	/**
@@ -1056,49 +737,21 @@ public class EngineAuthorizationResource {
 	@Path("approveEngineUserAccessRequest")
 	public Response approveEngineUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String endDate = null; // form.getFirst("endDate");
-
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to approve user access to engine {} but is not an admin", engineId);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		// adding user permissions and updating user access requests in bulk
-		List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
-		try {
+		return ResourceUtility.respond(request, "approve access requests for engine " + engineId, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
+			// adding user permissions and updating user access requests in bulk
+			List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
+			AccessPermissionEnum.requireEach(requests);
 			SecurityEngineUtils.approveEngineUserAccessRequests(user, engineId, requests, endDate);
-		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to grant user access to engine {} without having proper access", engineId);
-			classLogger.error("Failed to approve engine user access request.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		} catch (Exception e) {
-			classLogger.error("Failed to approve engine user access request.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		}
-
-		// log the operation
-		classLogger.info("User has approved user access and added user permissions to engine {}", engineId);
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 	/**
@@ -1113,43 +766,20 @@ public class EngineAuthorizationResource {
 	@Path("denyEngineUserAccessRequest")
 	public Response denyEngineUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
-		User user = null;
-		try {
-			user = ResourceUtility.getUser(request);
-		} catch (IllegalAccessException e) {
-			classLogger.error("Invalid user session trying to access authorization resources", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-
-		if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
-			classLogger.warn("User is trying to deny user access to engine {} but is not an admin", engineId);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
-			return WebUtility.getResponse(errorMap, 401);
-		}
-
-		// updating user access requests in bulk
-		List<String> requestIds = new Gson().fromJson(form.getFirst("requestIds"), List.class);
-		requestIds = WebUtility.inputSQLSanitizer(requestIds);
-		try {
+		return ResourceUtility.respond(request, "deny access requests for engine " + engineId, user -> {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException(ADMINS_ONLY);
+			}
+			// updating user access requests in bulk
+			List<String> requestIds = new Gson().fromJson(form.getFirst("requestIds"), List.class);
+			requestIds = WebUtility.inputSQLSanitizer(requestIds);
 			SecurityEngineUtils.denyEngineUserAccessRequests(user, engineId, requestIds);
-		} catch (Exception e) {
-			classLogger.error("Failed to deny engine user access request.", e);
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
-		}
-
-		// log the operation
-		classLogger.info("User has denied user access requests to engine {}", engineId);
-
-		Map<String, Object> ret = new HashMap<String, Object>();
-		ret.put("success", true);
-		return WebUtility.getResponse(ret, 200);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 }

@@ -30,12 +30,13 @@ package prerna.semoss.web.services.local;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -53,6 +54,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityAdminUtils;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.sablecc2.PixelRunner;
@@ -63,6 +65,7 @@ import prerna.sablecc2.comm.PixelJobStatus;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
+import prerna.util.ContentChangedException;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
 import prerna.web.services.util.WebUtility;
@@ -71,13 +74,12 @@ public class ResourceUtility {
 
 	private static final Logger classLogger = LogManager.getLogger(ResourceUtility.class);
 
-	protected static List<String> allowAccessWithoutUsers = new ArrayList<>();
-	static {
-		allowAccessWithoutUsers.add("config");
-		allowAccessWithoutUsers.add("config/fetchCsrf");
-	}
+	/** The key of the code that names what kind of refusal an error is */
+	public static final String ERROR_CODE = "errorCode";
 
-	public static List<String> allowAccessWithoutLogin = new ArrayList<>();
+	private static final Set<String> allowAccessWithoutUsers = Set.of("config", "config/fetchCsrf");
+
+	private static final Set<String> allowAccessWithoutLogin = new HashSet<>();
 	static {
 		// allow these for successful dropping of
 		// sessions when browser is closed/refreshed
@@ -103,10 +105,12 @@ public class ResourceUtility {
 		for (AuthProvider v : AuthProvider.values()) {
 			allowAccessWithoutLogin.add("auth/userinfo/" + v.toString().toLowerCase());
 			allowAccessWithoutLogin.add("auth/login/" + v.toString().toLowerCase());
+			// MICROSOFT (ms) is routed by its social.properties key
+			if (!v.getSocialPrefix().equals(v.toString().toLowerCase())) {
+				allowAccessWithoutLogin.add("auth/userinfo/" + v.getSocialPrefix());
+				allowAccessWithoutLogin.add("auth/login/" + v.getSocialPrefix());
+			}
 		}
-		// legacy ms login
-		allowAccessWithoutLogin.add("auth/userinfo/ms");
-		allowAccessWithoutLogin.add("auth/login/ms");
 	}
 
 	/**
@@ -128,6 +132,164 @@ public class ResourceUtility {
 		}
 
 		return user;
+	}
+
+	/**
+	 * A call an endpoint makes for the signed in user, for
+	 * {@link ResourceUtility#respond} and {@link ResourceUtility#respondAsAdmin}.
+	 */
+	@FunctionalInterface
+	public interface UserCall {
+
+		/**
+		 * @param user the signed in user
+		 * @return the response body
+		 * @throws IllegalAccessException   when the user may not do it, answered with
+		 *                                  403
+		 * @throws IllegalArgumentException for a bad request, answered with 400
+		 * @throws Exception                for anything else, answered with 500
+		 */
+		Object call(User user) throws Exception;
+	}
+
+	/**
+	 * A call an endpoint makes for a signed in admin, for
+	 * {@link ResourceUtility#respondAsAdmin(HttpServletRequest, String, Function, AdminCall)}.
+	 *
+	 * @param <T> the admin utilities the call uses
+	 */
+	@FunctionalInterface
+	public interface AdminCall<T> {
+
+		/**
+		 * @param user       the signed in admin
+		 * @param adminUtils the admin utilities, which prove the user is an admin
+		 * @return the response body
+		 * @throws Exception as for {@link UserCall#call(User)}
+		 */
+		Object call(User user, T adminUtils) throws Exception;
+	}
+
+	/**
+	 * Runs a call for the signed in user and turns its outcome into the response:
+	 * 200 with its result, 401 for a missing session, 403 for a user who may not do
+	 * it, 400 for a bad request and 500 for anything else. Errors carry
+	 * {@link Constants#ERROR_MESSAGE}, and unexpected ones
+	 * {@link Constants#TECH_ERROR_MESSAGE} too. Every outcome is logged with the
+	 * endpoint, such as {@code POST /Monolith/api/auth/group/addGroupMember}, the
+	 * user and the action, a success included. The query string is left out of the
+	 * logs.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param action  what the call does, for the logs, such as
+	 *                {@code "add user jdoe to group Sales"}
+	 * @param call    the call
+	 * @return the response
+	 */
+	public static Response respond(HttpServletRequest request, String action, UserCall call) {
+		String endpoint = request.getMethod() + " " + request.getRequestURI();
+		User user;
+		try {
+			user = getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("[{}] A request without a signed in user tried to {}", endpoint, action);
+			return errorResponse("User session is invalid", 401);
+		}
+
+		String userName = User.getSingleLogginName(user);
+		try {
+			Object result = call.call(user);
+			classLogger.info("[{}] User {} was able to {}", endpoint, userName, action);
+			return WebUtility.getResponse(result, 200);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("[{}] User {} is not allowed to {}: {}", endpoint, userName, action, e.getMessage());
+			return errorResponse(e.getMessage(), 403);
+		} catch (ContentChangedException e) {
+			classLogger.warn("[{}] User {} could not {} from a copy that is no longer current: {}", endpoint, userName,
+					action, e.getMessage());
+			return changedResponse(e);
+		} catch (IllegalArgumentException e) {
+			classLogger.warn("[{}] User {} could not {}: {}", endpoint, userName, action, e.getMessage());
+			return errorResponse(e.getMessage(), 400);
+		} catch (Exception e) {
+			classLogger.error("[{}] User {} failed to {}.", endpoint, userName, action, e);
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please reach out to an admin.");
+			errorMap.put(Constants.TECH_ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 500);
+		}
+	}
+
+	/**
+	 * {@link #respond} for admins only, for a call that needs admin utilities. The
+	 * utilities' {@code getInstance}, such as
+	 * {@code AdminSecurityGroupUtils::getInstance}, returns null for anyone who is
+	 * not an admin, so it is the admin check: it runs once, anyone else is answered
+	 * with 403, and the call gets the utilities, without the security database
+	 * being asked again whether the user is an admin.
+	 *
+	 * @param <T>           the admin utilities
+	 * @param request       the request, whose session holds the user
+	 * @param action        what the call does, for the logs, such as "add a group"
+	 * @param adminInstance returns the admin utilities, or null when the user is
+	 *                      not an admin
+	 * @param call          the call
+	 * @return the response
+	 */
+	public static <T> Response respondAsAdmin(HttpServletRequest request, String action,
+			Function<User, T> adminInstance, AdminCall<T> call) {
+		return respond(request, action, user -> {
+			T adminUtils = adminInstance.apply(user);
+			if (adminUtils == null) {
+				throw new IllegalAccessException("This functionality is limited to only admins");
+			}
+			return call.call(user, adminUtils);
+		});
+	}
+
+	/**
+	 * {@link #respond} for admins only, for a call that needs no admin utilities:
+	 * anyone else is answered with 403 before the call runs.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param action  what the call does, for the logs, such as "add a group"
+	 * @param call    the call
+	 * @return the response
+	 */
+	public static Response respondAsAdmin(HttpServletRequest request, String action, UserCall call) {
+		return respond(request, action, user -> {
+			if (!SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException("This functionality is limited to only admins");
+			}
+			return call.call(user);
+		});
+	}
+
+	/**
+	 * @param message the error message
+	 * @param status  the HTTP status
+	 * @return a response carrying the message as {@link Constants#ERROR_MESSAGE}
+	 */
+	public static Response errorResponse(String message, int status) {
+		Map<String, String> errorMap = new HashMap<>();
+		errorMap.put(Constants.ERROR_MESSAGE, message);
+		return WebUtility.getResponse(errorMap, status);
+	}
+
+	/**
+	 * A 409 for a save made from a copy that is no longer current, such as an smss
+	 * someone else saved after it was read. It carries the message and the
+	 * {@link #ERROR_CODE} the caller recognizes the refusal by, so the page can
+	 * offer to load the latest version.
+	 *
+	 * @param changed the refusal
+	 * @return the response
+	 */
+	public static Response changedResponse(ContentChangedException changed) {
+		Map<String, String> errorMap = new HashMap<>();
+		errorMap.put(Constants.ERROR_MESSAGE, changed.getMessage());
+		errorMap.put(ERROR_CODE, changed.getErrorCode());
+		return WebUtility.getResponse(errorMap, 409);
 	}
 
 	/**
@@ -308,47 +470,43 @@ public class ResourceUtility {
 	}
 
 	/**
-	 * Need to ignore some URLs
-	 * 
-	 * @param fullUrl
-	 * @return
+	 * Returns the path of a request below its servlet, such as {@code auth/login}
+	 * for {@code /Monolith/api/auth/login/}, without leading or trailing slashes.
+	 * The container has already removed path parameters ({@code ;x=y}) and resolved
+	 * {@code ..} segments, so this is the path the request is served by.
+	 *
+	 * @param request the incoming request
+	 * @return the servlet-relative path, or an empty string for the servlet root
 	 */
-	public static boolean canAccessWithoutUsers(String fullUrl) {
-		for (String ignore : allowAccessWithoutUsers) {
-			if (fullUrl.endsWith(ignore)) {
-				return true;
-			}
+	public static String servletRelativePath(HttpServletRequest request) {
+		String path = request.getPathInfo();
+		if (path == null) {
+			return "";
 		}
-		return false;
+		int start = path.startsWith("/") ? 1 : 0;
+		int end = path.length() > start && path.endsWith("/") ? path.length() - 1 : path.length();
+		return path.substring(start, end);
 	}
 
 	/**
-	 * Need to ignore some URLs
-	 * 
-	 * @param fullUrl
-	 * @return
+	 * Checks whether a request may run before any user is registered.
+	 *
+	 * @param request the incoming request
+	 * @return {@code true} when its servlet-relative path is one of the config
+	 *         endpoints
 	 */
-	public static boolean canAccessWithoutLogin(String fullUrl) {
-		for (String ignore : allowAccessWithoutLogin) {
-			if (fullUrl.endsWith(ignore)) {
-				return true;
-			}
-		}
-		return false;
+	public static boolean canAccessWithoutUsers(HttpServletRequest request) {
+		return allowAccessWithoutUsers.contains(servletRelativePath(request));
 	}
 
 	/**
-	 * Need to ignore some URLs
-	 * 
-	 * @param fullUrl
-	 * @return
+	 * Checks whether a request may run without a signed-in user.
+	 *
+	 * @param request the incoming request
+	 * @return {@code true} when its servlet-relative path is a login, session or
+	 *         config endpoint
 	 */
-	public static boolean endsWithMatch(Collection<String> ignoreForFE, String fullUrl) {
-		for (String ignore : ignoreForFE) {
-			if (fullUrl.endsWith(ignore)) {
-				return true;
-			}
-		}
-		return false;
+	public static boolean canAccessWithoutLogin(HttpServletRequest request) {
+		return allowAccessWithoutLogin.contains(servletRelativePath(request));
 	}
 }

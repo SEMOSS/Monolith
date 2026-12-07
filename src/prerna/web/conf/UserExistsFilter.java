@@ -48,7 +48,9 @@ import prerna.auth.User;
 import prerna.auth.utils.AdminSecurityGroupUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.usertracking.AuditErrorCode;
 import prerna.util.Constants;
+import prerna.web.services.util.WebUtility;
 
 public class UserExistsFilter extends NoUserInSessionFilter {
 
@@ -65,11 +67,7 @@ public class UserExistsFilter extends NoUserInSessionFilter {
 			user = (User) session.getAttribute(Constants.SESSION_USER);
 		}
 
-		// this will be the full path of the request
-		// like http://localhost:8080/Monolith_Dev/api/engine/runPixel
-		String fullUrl = ((HttpServletRequest) arg0).getRequestURL().toString();
-
-		if (!ResourceUtility.canAccessWithoutLogin(fullUrl)) {
+		if (!ResourceUtility.canAccessWithoutLogin((HttpServletRequest) arg0)) {
 			// how you got here without a user, i am unsure given the other filters
 			// but just in case
 			// i will redirect you to login
@@ -79,7 +77,7 @@ public class UserExistsFilter extends NoUserInSessionFilter {
 				String redirectUrl = ((HttpServletRequest) arg0).getHeader("referer");
 				redirectUrl = redirectUrl + "#!/login";
 				String encodedRedirectUrl = Encode.forHtml(redirectUrl);
-				((HttpServletResponse) arg1).setHeader("redirect", encodedRedirectUrl);
+				((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(encodedRedirectUrl));
 				((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + encodedRedirectUrl);
 				return;
 			} else {
@@ -87,7 +85,11 @@ public class UserExistsFilter extends NoUserInSessionFilter {
 				AccessToken token = user.getAccessToken(user.getLogins().get(0));
 
 				if (!areGroupsValid(token)) {
-					session.removeAttribute(Constants.SESSION_USER);
+					prerna.usertracking.UserAuditTrailUtils.recordHttpDenial(AuditErrorCode.PERMISSION_DENIED,
+							"Required group membership is missing", 403);
+					if (session != null) {
+						session.removeAttribute(Constants.SESSION_USER);
+					}
 					((HttpServletResponse) arg1).sendError(HttpServletResponse.SC_FORBIDDEN,
 							"User lacks permissions for this resource");
 					// log the user login
@@ -97,12 +99,16 @@ public class UserExistsFilter extends NoUserInSessionFilter {
 				}
 
 				if (!onlyPerformGroupCheck() && !userExists(token)) {
-					session.removeAttribute(Constants.SESSION_USER);
+					prerna.usertracking.UserAuditTrailUtils.recordHttpDenial(AuditErrorCode.PERMISSION_DENIED,
+							"User is not registered for this application", 302);
+					if (session != null) {
+						session.removeAttribute(Constants.SESSION_USER);
+					}
 					((HttpServletResponse) arg1).setStatus(302);
 					String redirectUrl = ((HttpServletRequest) arg0).getHeader("referer");
 					redirectUrl = redirectUrl + "#!/login";
 					String encodedRedirectUrl = Encode.forHtml(redirectUrl);
-					((HttpServletResponse) arg1).setHeader("redirect", encodedRedirectUrl);
+					((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(encodedRedirectUrl));
 					((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + encodedRedirectUrl);
 
 					// log the user login
@@ -116,13 +122,21 @@ public class UserExistsFilter extends NoUserInSessionFilter {
 			// so need to check your login even if you haven't gone through the normal flow
 			AccessToken token = user.getAccessToken(user.getLogins().get(0));
 			if (!areGroupsValid(token)) {
-				session.removeAttribute(Constants.SESSION_USER);
+				prerna.usertracking.UserAuditTrailUtils.recordHttpDenial(AuditErrorCode.PERMISSION_DENIED,
+						"Required group membership is missing", 403);
+				if (session != null) {
+					session.removeAttribute(Constants.SESSION_USER);
+				}
 				((HttpServletResponse) arg1).sendError(HttpServletResponse.SC_FORBIDDEN,
 						"User lacks permissions for this resource");
 				return;
 			}
 			if (!onlyPerformGroupCheck() && !userExists(token)) {
-				session.removeAttribute(Constants.SESSION_USER);
+				prerna.usertracking.UserAuditTrailUtils.recordHttpDenial(AuditErrorCode.PERMISSION_DENIED,
+						"User is not registered for this application", 403);
+				if (session != null) {
+					session.removeAttribute(Constants.SESSION_USER);
+				}
 				((HttpServletResponse) arg1).sendError(HttpServletResponse.SC_FORBIDDEN,
 						"User lacks permissions for this resource");
 				return;
