@@ -261,8 +261,8 @@ class CACFilterTest {
 		verify(manager).getRawWrapper(securityDb, "SELECT * FROM SMSS_USER WHERE ID='o''brien@mail.mil'");
 		verify(securityDb).insertData("UPDATE SMSS_USER SET ID='1234567890' WHERE ID='o''brien@mail.mil'");
 		for (String table : List.of("ENGINEPERMISSION", "PROJECTPERMISSION", "USERINSIGHTPERMISSION")) {
-			verify(securityDb).insertData("UPDATE " + table + " SET USERID='1234567890', TYPE='CAC'"
-					+ " WHERE USERID='o''brien@mail.mil' AND (TYPE='CAC' OR TYPE IS NULL)");
+			verify(securityDb).insertData("UPDATE " + table + " SET USERID='1234567890'"
+					+ " WHERE USERID='o''brien@mail.mil' AND TYPE='CAC'");
 		}
 		verify(wrapper).close();
 	}

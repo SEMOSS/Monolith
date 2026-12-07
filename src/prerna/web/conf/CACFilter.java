@@ -398,13 +398,12 @@ public class CACFilter implements Filter {
 						classLogger.error("Failed to update the user id in SMSS_USER in the security database", e);
 					}
 
-					// The CAC login's grants move to the new id: the rows with its login type
-					// and the rows with none, which then name the CAC login
+					// The CAC login's grants move to the new id
 					String cacType = AuthProvider.CAC.getLabel();
 					for (String permissionTable : List.of("ENGINEPERMISSION", "PROJECTPERMISSION",
 							"USERINSIGHTPERMISSION")) {
-						updateQuery = "UPDATE " + permissionTable + " SET USERID='" + cleanNewId + "', TYPE='" + cacType
-								+ "' WHERE USERID='" + cleanOldId + "' AND (TYPE='" + cacType + "' OR TYPE IS NULL)";
+						updateQuery = "UPDATE " + permissionTable + " SET USERID='" + cleanNewId + "' WHERE USERID='"
+								+ cleanOldId + "' AND TYPE='" + cacType + "'";
 						try {
 							securityDb.insertData(updateQuery);
 						} catch (SQLException e) {
