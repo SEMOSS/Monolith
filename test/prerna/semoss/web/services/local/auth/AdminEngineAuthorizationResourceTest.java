@@ -397,7 +397,7 @@ class AdminEngineAuthorizationResourceTest {
 			when(f.utils.getAllUserEngines("u1", null, List.of("MODEL"), "chat", 10, 5))
 					.thenReturn(List.of(Map.of("engine_id", "e1")));
 
-			Response response = new AdminEngineAuthorizationResource().getAllUserEngines(f.request, null, "u1",
+			Response response = new AdminEngineAuthorizationResource().getAllUserEngines(f.request, "u1", null,
 					List.of("MODEL"), "chat", 10, 5);
 
 			assertEquals(200, response.getStatus());
@@ -411,8 +411,8 @@ class AdminEngineAuthorizationResourceTest {
 			when(f.utils.getUserEnginesNoCredentials("u1", null, List.of("MODEL"), "chat", 10, 5))
 					.thenReturn(List.of(Map.of("engine_id", "e2")));
 
-			Response response = new AdminEngineAuthorizationResource().getUserEnginesNoCredentials(f.request, null,
-					"u1", List.of("MODEL"), "chat", 10, 5);
+			Response response = new AdminEngineAuthorizationResource().getUserEnginesNoCredentials(f.request, "u1",
+					null, List.of("MODEL"), "chat", 10, 5);
 
 			assertEquals(200, response.getStatus());
 			assertEquals("e2", body(response).getAsJsonArray().get(0).getAsJsonObject().get("engine_id").getAsString());
@@ -571,7 +571,7 @@ class AdminEngineAuthorizationResourceTest {
 
 			assertSuccess(response);
 			verify(f.utils).editEngineUserPermission("u1", null, "e1", "OWNER", f.user, null, limit);
-			verify(f.utils, never()).editEngineUserPermission(any(), isNull(), any(), any(), any(), any());
+			verify(f.utils, never()).editEngineUserPermission(any(), any(), any(), any(), any(), any());
 		}
 	}
 
@@ -583,7 +583,7 @@ class AdminEngineAuthorizationResourceTest {
 
 			assertSuccess(response);
 			verify(f.utils).editEngineUserPermission("u1", null, "e1", "EDIT", f.user, null);
-			verify(f.utils, never()).editEngineUserPermission(any(), any(), any(), any(), any(), any());
+			verify(f.utils, never()).editEngineUserPermission(any(), any(), any(), any(), any(), any(), any());
 			f.limits.verifyNoInteractions();
 		}
 	}

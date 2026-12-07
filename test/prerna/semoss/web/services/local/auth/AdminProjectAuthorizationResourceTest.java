@@ -432,7 +432,7 @@ class AdminProjectAuthorizationResourceTest {
 			when(f.utils.getAllUserProjects("u1", null, List.of("APP"), "sales", 10, 5))
 					.thenReturn(List.of(Map.of("project_id", "p1")));
 
-			Response response = new AdminProjectAuthorizationResource().getAllUserProjects(f.request, null, "u1",
+			Response response = new AdminProjectAuthorizationResource().getAllUserProjects(f.request, "u1", null,
 					List.of("APP"), "sales", 10, 5);
 
 			assertEquals(200, response.getStatus());
@@ -447,8 +447,8 @@ class AdminProjectAuthorizationResourceTest {
 			when(f.utils.getUserProjectsNoCredentials("u1", null, null, null, 0, 0))
 					.thenReturn(List.of(Map.of("project_id", "p2")));
 
-			Response response = new AdminProjectAuthorizationResource().getUserProjectsNoCredentials(f.request, null,
-					"u1", null, null, 0, 0);
+			Response response = new AdminProjectAuthorizationResource().getUserProjectsNoCredentials(f.request, "u1",
+					null, null, null, 0, 0);
 
 			assertEquals("p2",
 					body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id").getAsString());
