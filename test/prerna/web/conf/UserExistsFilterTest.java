@@ -109,7 +109,8 @@ class UserExistsFilterTest {
 		try (MockedStatic<SecurityQueryUtils> queries = mockStatic(SecurityQueryUtils.class);
 				MockedStatic<AdminSecurityGroupUtils> groups = mockStatic(AdminSecurityGroupUtils.class);
 				MockedStatic<UserAuditTrailUtils> audit = mockStatic(UserAuditTrailUtils.class)) {
-			queries.when(() -> SecurityQueryUtils.checkUserExist("jdoe")).thenReturn(registered);
+			queries.when(() -> SecurityQueryUtils.loginExists("jdoe", AuthProvider.SAML.getLabel()))
+					.thenReturn(registered);
 			groups.when(() -> AdminSecurityGroupUtils.getMatchingGroupsByType(Set.of("engineering"), "SAML"))
 					.thenReturn(matchingGroups);
 			filter.doFilter(request, response, chain);
