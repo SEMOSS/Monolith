@@ -241,7 +241,7 @@ class AdminUserAuthorizationResourceTest {
 			when(f.request.getParameter("phoneextension")).thenReturn("12");
 			when(f.request.getParameter("countrycode")).thenReturn("1");
 			f.updates.when(() -> SecurityUpdateUtils.registerUser(any(), any(), any(), any(), any(), any(), any(),
-					any(), anyBoolean(), anyBoolean(), anyBoolean(), any())).thenReturn(true);
+					any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any())).thenReturn(true);
 
 			Response response = new AdminUserAuthorizationResource().registerUser(f.request,
 					form("userId", "jdoe", "type", "NATIVE", "name", "Jane Doe", "email", "jane@example.com",
@@ -252,8 +252,9 @@ class AdminUserAuthorizationResourceTest {
 			assertTrue(body(response).getAsBoolean());
 			f.validation.verify(() -> AbstractSecurityUtils.validEmail("jane@example.com", true));
 			f.validation.verify(() -> AbstractSecurityUtils.validPassword("jdoe", AuthProvider.NATIVE, "Secret1!"));
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser("jdoe", "Jane Doe", "jane@example.com", "Secret1!",
-					"NATIVE", "5551234567", "12", "1", true, false, true, limit));
+			// the signed in admin is recorded as the account's creator
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(f.user, "jdoe", "Jane Doe", "jane@example.com",
+					"Secret1!", "NATIVE", "5551234567", "12", "1", true, false, true, limit));
 		}
 	}
 
@@ -287,10 +288,10 @@ class AdminUserAuthorizationResourceTest {
 			assertEquals(200, microsoftLogin.getStatus());
 			f.validation.verify(() -> AbstractSecurityUtils.validPassword(eq("jdoe"), eq(AuthProvider.NATIVE), any()));
 			f.validation.verifyNoMoreInteractions();
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("NATIVE"),
-					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()), never());
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("MICROSOFT"),
-					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("NATIVE"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()), never());
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("MICROSOFT"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
 		}
 	}
 
@@ -330,7 +331,7 @@ class AdminUserAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin()) {
 			f.updates
 					.when(() -> SecurityUpdateUtils.registerUser(any(), any(), any(), any(), any(), any(), any(), any(),
-							anyBoolean(), anyBoolean(), anyBoolean(), any()))
+							any(), anyBoolean(), anyBoolean(), anyBoolean(), any()))
 					.thenThrow(new IllegalStateException("db"));
 
 			Response response = new AdminUserAuthorizationResource().registerUser(f.request,
@@ -383,10 +384,10 @@ class AdminUserAuthorizationResourceTest {
 
 			assertEquals(200, nativeLogin.getStatus());
 			assertEquals(200, microsoftLogin.getStatus());
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("NATIVE"),
-					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("MICROSOFT"),
-					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("NATIVE"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("MICROSOFT"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
 		}
 	}
 

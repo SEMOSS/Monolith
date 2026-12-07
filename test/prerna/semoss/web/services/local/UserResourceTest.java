@@ -1054,7 +1054,8 @@ class UserResourceTest {
 			api.verifyNoInteractions();
 
 			admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
-			api.when(() -> SecurityAPIUserUtils.createAPIUser("bot")).thenReturn(Map.of("key", "k", "secret", "s"));
+			api.when(() -> SecurityAPIUserUtils.createAPIUser(user, "bot"))
+					.thenReturn(Map.of("key", "k", "secret", "s"));
 			Response created = new UserResource().createAPIUser(withParams(signedIn(user), "name", "bot"));
 			assertEquals(200, created.getStatus());
 			assertEquals(Map.of("key", "k", "secret", "s"), json(created));
