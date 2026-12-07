@@ -30,6 +30,7 @@ package prerna.web.conf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -63,6 +64,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityUserAccessKeyUtils;
 import prerna.io.connector.google.GoogleTokenFiller;
+import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.semoss.web.services.local.UserResource;
 import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
@@ -196,6 +198,14 @@ class UserAccessKeyFilterTest {
 	}
 
 	@Test
+	void passesABasicHeaderThatIsNotBase64WithoutAUser() throws Exception {
+		FilterChain chain = mock(FilterChain.class);
+
+		assertEquals(null, run(request(API_URI, "Basic ???"), social(true, List.of()), chain));
+		assertTrue(passed(chain) instanceof HttpServletRequestWrapper);
+	}
+
+	@Test
 	void passesABearerTokenForAProviderThatDoesNotExist() throws Exception {
 		HttpServletRequest request = request(API_URI, "Bearer abc");
 		when(request.getHeader("Bearer-Provider")).thenReturn("NOPE");
@@ -208,8 +218,7 @@ class UserAccessKeyFilterTest {
 		List<Map<String, Object>> providers = List.of(provider("GOOGLE", true), provider("MICROSOFT", true),
 				provider("NATIVE", false));
 
-		assertEquals(null,
-				run(request(API_URI, "Bearer abc"), social(true, providers), mock(FilterChain.class)));
+		assertEquals(null, run(request(API_URI, "Bearer abc"), social(true, providers), mock(FilterChain.class)));
 	}
 
 	@Test
@@ -231,9 +240,10 @@ class UserAccessKeyFilterTest {
 	@Test
 	void fillsABearerTokenFromTheOnlyOauthProviderAndSignsItIn() throws Exception {
 		SocialPropertiesUtil social = social(true, List.of(provider("GOOGLE", true), provider("NATIVE", false)));
-		when(social.getProperty("google_userinfo_url")).thenReturn("https://idp.example/userinfo");
-		when(social.getProperty("google_jsonPattern")).thenReturn("[name, sub, email]");
-		when(social.getProperty("google_auto_add", "true")).thenReturn("true");
+		when(social.getProviderProperty(AuthProvider.GOOGLE, "userinfo_url"))
+				.thenReturn("https://idp.example/userinfo");
+		when(social.getProviderProperty(AuthProvider.GOOGLE, "jsonPattern")).thenReturn("[name, sub, email]");
+		when(social.getProviderProperty(AuthProvider.GOOGLE, "auto_add", "true")).thenReturn("true");
 
 		try (MockedConstruction<GoogleTokenFiller> fillers = mockConstruction(GoogleTokenFiller.class)) {
 			AccessToken token = run(request(API_URI, "Bearer the-idp-token"), social, mock(FilterChain.class));
@@ -243,6 +253,51 @@ class UserAccessKeyFilterTest {
 			assertEquals(Boolean.TRUE, autoAdd);
 			verify(fillers.constructed().get(0)).fillAccessToken(eq(token), eq("https://idp.example/userinfo"),
 					eq("[name, sub, email]"), any(), isNull(), eq(false));
+		}
+	}
+
+	@Test
+	void passesTheConfiguredBeanPropsToTheTokenFiller() throws Exception {
+		SocialPropertiesUtil social = social(true, List.of(provider("GOOGLE", true)));
+		when(social.getProviderProperty(AuthProvider.GOOGLE, "beanProps")).thenReturn("name,id,email");
+
+		try (MockedConstruction<GoogleTokenFiller> fillers = mockConstruction(GoogleTokenFiller.class)) {
+			AccessToken token = run(request(API_URI, "Bearer the-idp-token"), social, mock(FilterChain.class));
+
+			verify(fillers.constructed().get(0)).fillAccessToken(eq(token), any(), any(),
+					aryEq(new String[] { "name", "id", "email" }), isNull(), eq(false));
+		}
+	}
+
+	@Test
+	void fillsAMicrosoftBearerTokenFromTheMicrosoftProviderSettings() throws Exception {
+		SocialPropertiesUtil social = social(true, List.of(provider("MICROSOFT", true)));
+		when(social.getProviderProperty(AuthProvider.MICROSOFT, "userinfo_url")).thenReturn("https://graph.example/me");
+		when(social.getProviderProperty(AuthProvider.MICROSOFT, "jsonPattern")).thenReturn("[displayName, id, mail]");
+		when(social.getProviderProperty(AuthProvider.MICROSOFT, "beanProps")).thenReturn("name,id,email");
+		when(social.getProviderProperty(AuthProvider.MICROSOFT, "auto_add", "true")).thenReturn("false");
+
+		try (MockedConstruction<MicrosoftTokenFiller> fillers = mockConstruction(MicrosoftTokenFiller.class)) {
+			AccessToken token = run(request(API_URI, "Bearer the-idp-token"), social, mock(FilterChain.class));
+
+			assertEquals(AuthProvider.MICROSOFT, token.getProvider());
+			assertEquals(Boolean.FALSE, autoAdd);
+			verify(fillers.constructed().get(0)).fillAccessToken(eq(token), eq("https://graph.example/me"),
+					eq("[displayName, id, mail]"), aryEq(new String[] { "name", "id", "email" }), isNull(), eq(false));
+		}
+	}
+
+	@Test
+	void takesAnyNameOfTheProviderInTheBearerProviderHeader() throws Exception {
+		SocialPropertiesUtil social = social(true, List.of(provider("GOOGLE", true), provider("MICROSOFT", true)));
+
+		try (MockedConstruction<MicrosoftTokenFiller> fillers = mockConstruction(MicrosoftTokenFiller.class)) {
+			for (String name : new String[] { "MICROSOFT", "microsoft", "ms" }) {
+				HttpServletRequest request = request(API_URI, "Bearer the-idp-token");
+				when(request.getHeader("Bearer-Provider")).thenReturn(name);
+
+				assertEquals(AuthProvider.MICROSOFT, run(request, social, mock(FilterChain.class)).getProvider(), name);
+			}
 		}
 	}
 }

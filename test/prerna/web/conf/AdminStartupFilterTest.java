@@ -97,14 +97,14 @@ class AdminStartupFilterTest {
 	}
 
 	@Test
-	void redirectsToTheEncodedLoginTargetOnceAUserExists() throws Exception {
+	void redirectsToTheLoginTargetOnceAUserExists() throws Exception {
 		AdminStartupFilter.setSuccessfulRedirectUrl("https://app.example/semoss-ui/?a=1&b=<2>");
 		HttpServletResponse response = mock(HttpServletResponse.class);
 
 		run(true, mock(HttpServletRequest.class), response, mock(FilterChain.class));
 
 		String encoded = "https://app.example/semoss-ui/?a=1&amp;b=&lt;2&gt;";
-		verify(response).setHeader("redirect", encoded);
+		verify(response).setHeader("redirect", "https://app.example/semoss-ui/?a=1&b=<2>");
 		verify(response).sendError(302, "Need to redirect to " + encoded);
 	}
 
