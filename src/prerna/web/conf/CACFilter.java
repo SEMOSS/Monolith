@@ -398,24 +398,19 @@ public class CACFilter implements Filter {
 						classLogger.error("Failed to update the user id in SMSS_USER in the security database", e);
 					}
 
-					// need to update all the places the user id is used
-					updateQuery = "UPDATE ENGINEPERMISSION SET USERID='" + cleanNewId + "' WHERE USERID='" + cleanOldId
-							+ "'";
-					try {
-						securityDb.insertData(updateQuery);
-					} catch (SQLException e) {
-						classLogger.error("Failed to update the user id in ENGINEPERMISSION in the security database",
-								e);
-					}
-
-					// need to update all the places the user id is used
-					updateQuery = "UPDATE USERINSIGHTPERMISSION SET USERID='" + cleanNewId + "' WHERE USERID='"
-							+ cleanOldId + "'";
-					try {
-						securityDb.insertData(updateQuery);
-					} catch (SQLException e) {
-						classLogger.error(
-								"Failed to update the user id in USERINSIGHTPERMISSION in the security database", e);
+					// The CAC login's grants move to the new id: the rows with its login type
+					// and the rows with none, which then name the CAC login
+					String cacType = AuthProvider.CAC.getLabel();
+					for (String permissionTable : List.of("ENGINEPERMISSION", "PROJECTPERMISSION",
+							"USERINSIGHTPERMISSION")) {
+						updateQuery = "UPDATE " + permissionTable + " SET USERID='" + cleanNewId + "', TYPE='" + cacType
+								+ "' WHERE USERID='" + cleanOldId + "' AND (TYPE='" + cacType + "' OR TYPE IS NULL)";
+						try {
+							securityDb.insertData(updateQuery);
+						} catch (SQLException e) {
+							classLogger.error("Failed to update the user id in {} in the security database",
+									permissionTable, e);
+						}
 					}
 				}
 			} catch (Exception e1) {

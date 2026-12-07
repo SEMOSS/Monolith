@@ -31,6 +31,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import com.google.gson.Gson;
 
 import jakarta.annotation.security.PermitAll;
@@ -291,6 +293,9 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Add a user to an app
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -300,6 +305,7 @@ public class ProjectAuthorizationResource {
 	@Path("addProjectUserPermission")
 	public Response addProjectUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
@@ -312,7 +318,7 @@ public class ProjectAuthorizationResource {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			String level = AccessPermissionEnum.require(permission);
-			SecurityProjectUtils.addProjectUser(user, newUserId, projectId, level, endDate);
+			SecurityProjectUtils.addProjectUser(user, newUserId, newUserType, projectId, level, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -322,6 +328,9 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Edit user permission for a project
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -332,7 +341,7 @@ public class ProjectAuthorizationResource {
 	public Response editProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = WebUtility.inputSQLSanitizer(form.getFirst("type"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
@@ -380,6 +389,9 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Remove user permission for an app
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -390,6 +402,7 @@ public class ProjectAuthorizationResource {
 	public Response removeProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String action = "remove user " + existingUserId + " from project " + projectId;
 		return ResourceUtility.respond(request, action, user -> {
@@ -397,7 +410,7 @@ public class ProjectAuthorizationResource {
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityProjectUtils.removeProjectUser(user, existingUserId, projectId);
+			SecurityProjectUtils.removeProjectUser(user, existingUserId, existingUserType, projectId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -677,6 +690,10 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Remove user permissions for an project, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -688,12 +705,12 @@ public class ProjectAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		return ResourceUtility.respond(request, "remove users from project " + projectId, user -> {
-			List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
+			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
 			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityProjectUtils.removeProjectUsers(user, ids, projectId);
+			SecurityProjectUtils.removeProjectUsers(user, logins, projectId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;

@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -45,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -258,9 +260,9 @@ class AdminProjectAuthorizationResourceTest {
 						(r, q) -> r.getProjectsGET(q, null, null, null, null, null, null, null, null, null, null,
 								null)),
 				endpoint("getProjects POST", (r, q) -> r.getProjectsPOST(q)),
-				endpoint("getAllUserProjects", (r, q) -> r.getAllUserProjects(q, "u1", null, null, 0, 0)),
+				endpoint("getAllUserProjects", (r, q) -> r.getAllUserProjects(q, null, "u1", null, null, 0, 0)),
 				endpoint("getUserProjectsNoCredentials",
-						(r, q) -> r.getUserProjectsNoCredentials(q, "u1", null, null, 0, 0)),
+						(r, q) -> r.getUserProjectsNoCredentials(q, null, "u1", null, null, 0, 0)),
 				endpoint("grantAllProjects", (r, q) -> r.grantAllProjects(q, form("userId", "u1"))),
 				endpoint("grantNewUsersProjectAccess",
 						(r, q) -> r.grantNewUsersProjectAccess(q, form("projectId", "p1"))),
@@ -427,10 +429,10 @@ class AdminProjectAuthorizationResourceTest {
 	@Test
 	void listsTheProjectsOfAUser() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			when(f.utils.getAllUserProjects("u1", List.of("APP"), "sales", 10, 5))
+			when(f.utils.getAllUserProjects("u1", null, List.of("APP"), "sales", 10, 5))
 					.thenReturn(List.of(Map.of("project_id", "p1")));
 
-			Response response = new AdminProjectAuthorizationResource().getAllUserProjects(f.request, "u1",
+			Response response = new AdminProjectAuthorizationResource().getAllUserProjects(f.request, null, "u1",
 					List.of("APP"), "sales", 10, 5);
 
 			assertEquals(200, response.getStatus());
@@ -442,11 +444,11 @@ class AdminProjectAuthorizationResourceTest {
 	@Test
 	void listsTheProjectsAUserCannotUse() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			when(f.utils.getUserProjectsNoCredentials("u1", null, null, 0, 0))
+			when(f.utils.getUserProjectsNoCredentials("u1", null, null, null, 0, 0))
 					.thenReturn(List.of(Map.of("project_id", "p2")));
 
-			Response response = new AdminProjectAuthorizationResource().getUserProjectsNoCredentials(f.request, "u1",
-					null, null, 0, 0);
+			Response response = new AdminProjectAuthorizationResource().getUserProjectsNoCredentials(f.request, null,
+					"u1", null, null, 0, 0);
 
 			assertEquals("p2",
 					body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id").getAsString());
@@ -460,7 +462,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("userId", "u1", "permission", "EDIT", "isAddNew", "true"));
 
 			assertSuccess(response);
-			verify(f.utils).grantAllProjects("u1", "EDIT", true, f.user);
+			verify(f.utils).grantAllProjects("u1", null, "EDIT", true, f.user);
 		}
 	}
 
@@ -507,7 +509,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1", "permission", "EDIT", "endDate", "2030-01-01"));
 
 			assertSuccess(response);
-			verify(f.utils).addProjectUser("u1", "p1", "EDIT", f.user, null);
+			verify(f.utils).addProjectUser("u1", null, "p1", "EDIT", f.user, null);
 		}
 	}
 
@@ -515,7 +517,7 @@ class AdminProjectAuthorizationResourceTest {
 	void answersAFailedAddWith400AndItsMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			doThrow(new IllegalArgumentException("This user already has access to this project.")).when(f.utils)
-					.addProjectUser(any(), any(), any(), any(), any());
+					.addProjectUser(any(), isNull(), any(), any(), any(), any());
 
 			Response response = new AdminProjectAuthorizationResource().addProjectUserPermission(f.request,
 					form("id", "u1", "projectId", "p1", "permission", "EDIT"));
@@ -528,7 +530,7 @@ class AdminProjectAuthorizationResourceTest {
 	@Test
 	void answersAnUnexpectedFailureWith500AndTheTechnicalMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			doThrow(new IllegalStateException("db down")).when(f.utils).removeProjectUser(any(), any());
+			doThrow(new IllegalStateException("db down")).when(f.utils).removeProjectUser(any(), isNull(), any());
 
 			Response response = new AdminProjectAuthorizationResource().removeProjectUserPermission(f.request,
 					form("id", "u1", "projectId", "p1"));
@@ -559,7 +561,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1", "permission", "OWNER"));
 
 			assertSuccess(response);
-			verify(f.utils).editProjectUserPermission("u1", "p1", "OWNER", f.user, null);
+			verify(f.utils).editProjectUserPermission("u1", null, "p1", "OWNER", f.user, null);
 		}
 	}
 
@@ -593,7 +595,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1"));
 
 			assertSuccess(response);
-			verify(f.utils).removeProjectUser("u1", "p1");
+			verify(f.utils).removeProjectUser("u1", null, "p1");
 		}
 	}
 
@@ -786,7 +788,8 @@ class AdminProjectAuthorizationResourceTest {
 					form("projectId", "p1", "ids", "[\"u1\",\"u2\"]"));
 
 			assertSuccess(response);
-			verify(f.utils).removeProjectUsers(List.of("u1", "u2"), "p1");
+			verify(f.utils).removeProjectUsers(List.of(Pair.with("u1", (String) null), Pair.with("u2", (String) null)),
+					"p1");
 		}
 	}
 

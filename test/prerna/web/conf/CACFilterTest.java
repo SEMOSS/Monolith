@@ -108,14 +108,17 @@ class CACFilterTest {
 		return cert;
 	}
 
-	/** A subject alternative name extension with an email and an otherName of the given type. */
+	/**
+	 * A subject alternative name extension with an email and an otherName of the
+	 * given type.
+	 */
 	private static byte[] alternativeNames(String otherNameType, String otherNameValue) throws Exception {
 		ASN1EncodableVector otherName = new ASN1EncodableVector();
 		otherName.add(new ASN1ObjectIdentifier(otherNameType));
 		otherName.add(new DERTaggedObject(true, 0, new DERUTF8String(otherNameValue)));
-		GeneralNames names = new GeneralNames(new GeneralName[] {
-				new GeneralName(GeneralName.rfc822Name, "john.doe@mail.mil"),
-				new GeneralName(GeneralName.otherName, new DERSequence(otherName)) });
+		GeneralNames names = new GeneralNames(
+				new GeneralName[] { new GeneralName(GeneralName.rfc822Name, "john.doe@mail.mil"),
+						new GeneralName(GeneralName.otherName, new DERSequence(otherName)) });
 		return new DEROctetString(names).getEncoded();
 	}
 
@@ -128,8 +131,7 @@ class CACFilterTest {
 		return request;
 	}
 
-	private static AccessToken signIn(CACFilter filter, HttpServletRequest request, boolean autoAdd)
-			throws Exception {
+	private static AccessToken signIn(CACFilter filter, HttpServletRequest request, boolean autoAdd) throws Exception {
 		FilterChain chain = mock(FilterChain.class);
 		HttpServletResponse response = mock(HttpServletResponse.class);
 		ArgumentCaptor<AccessToken> token = ArgumentCaptor.forClass(AccessToken.class);
@@ -258,10 +260,10 @@ class CACFilterTest {
 
 		verify(manager).getRawWrapper(securityDb, "SELECT * FROM SMSS_USER WHERE ID='o''brien@mail.mil'");
 		verify(securityDb).insertData("UPDATE SMSS_USER SET ID='1234567890' WHERE ID='o''brien@mail.mil'");
-		verify(securityDb)
-				.insertData("UPDATE ENGINEPERMISSION SET USERID='1234567890' WHERE USERID='o''brien@mail.mil'");
-		verify(securityDb).insertData(
-				"UPDATE USERINSIGHTPERMISSION SET USERID='1234567890' WHERE USERID='o''brien@mail.mil'");
+		for (String table : List.of("ENGINEPERMISSION", "PROJECTPERMISSION", "USERINSIGHTPERMISSION")) {
+			verify(securityDb).insertData("UPDATE " + table + " SET USERID='1234567890', TYPE='CAC'"
+					+ " WHERE USERID='o''brien@mail.mil' AND (TYPE='CAC' OR TYPE IS NULL)");
+		}
 		verify(wrapper).close();
 	}
 
