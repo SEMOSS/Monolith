@@ -252,8 +252,8 @@ class AdminUserAuthorizationResourceTest {
 			assertTrue(body(response).getAsBoolean());
 			f.validation.verify(() -> AbstractSecurityUtils.validEmail("jane@example.com", true));
 			f.validation.verify(() -> AbstractSecurityUtils.validPassword("jdoe", AuthProvider.NATIVE, "Secret1!"));
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser("jdoe", "Jane Doe", "jane@example.com",
-					"Secret1!", "NATIVE", "5551234567", "12", "1", true, false, true, limit));
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser("jdoe", "Jane Doe", "jane@example.com", "Secret1!",
+					"NATIVE", "5551234567", "12", "1", true, false, true, limit));
 		}
 	}
 
@@ -261,11 +261,36 @@ class AdminUserAuthorizationResourceTest {
 	void answersFalseWhenTheUserIsAlreadyRegistered() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			Response response = new AdminUserAuthorizationResource().registerUser(f.request,
-					form("userId", "jdoe", "type", "NATIVE"));
+					form("userId", "jdoe", "type", "NATIVE", "password", "Secret1!"));
 
 			assertEquals(200, response.getStatus());
 			assertFalse(body(response).getAsBoolean());
-			f.validation.verifyNoInteractions();
+			f.validation.verify(() -> AbstractSecurityUtils.validPassword("jdoe", AuthProvider.NATIVE, "Secret1!"));
+			f.validation.verifyNoMoreInteractions();
+		}
+	}
+
+	@Test
+	void checksTheInitialPasswordOfANativeUserOnly() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			f.validation.when(() -> AbstractSecurityUtils.validPassword(eq("jdoe"), eq(AuthProvider.NATIVE), any()))
+					.thenThrow(new IllegalArgumentException("Password cannot be empty. "));
+			AdminUserAuthorizationResource resource = new AdminUserAuthorizationResource();
+
+			Response nativeLogin = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE"));
+			// other login types sign in with their provider: no password check
+			Response microsoftLogin = resource.registerUser(f.request,
+					form("userId", "jdoe", "type", "ms", "password", "anything"));
+
+			assertEquals(400, nativeLogin.getStatus());
+			assertEquals("Password cannot be empty. ", errorMessage(nativeLogin));
+			assertEquals(200, microsoftLogin.getStatus());
+			f.validation.verify(() -> AbstractSecurityUtils.validPassword(eq("jdoe"), eq(AuthProvider.NATIVE), any()));
+			f.validation.verifyNoMoreInteractions();
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("NATIVE"),
+					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()), never());
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("MICROSOFT"),
+					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
 		}
 	}
 
@@ -303,8 +328,10 @@ class AdminUserAuthorizationResourceTest {
 	@Test
 	void answersAnUnexpectedRegistrationFailureWith500AndAGenericMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			f.updates.when(() -> SecurityUpdateUtils.registerUser(any(), any(), any(), any(), any(), any(), any(),
-					any(), anyBoolean(), anyBoolean(), anyBoolean(), any())).thenThrow(new IllegalStateException("db"));
+			f.updates
+					.when(() -> SecurityUpdateUtils.registerUser(any(), any(), any(), any(), any(), any(), any(), any(),
+							anyBoolean(), anyBoolean(), anyBoolean(), any()))
+					.thenThrow(new IllegalStateException("db"));
 
 			Response response = new AdminUserAuthorizationResource().registerUser(f.request,
 					form("userId", "jdoe", "type", "NATIVE"));
@@ -350,7 +377,8 @@ class AdminUserAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin()) {
 			AdminUserAuthorizationResource resource = new AdminUserAuthorizationResource();
 			Response nativeLogin = resource.registerUser(f.request, form("userId", "jdoe", "type", "native"));
-			// no login is turned on in these tests, so a provider passes whether or not it is enabled
+			// no login is turned on in these tests, so a
+			// provider passes whether or not it is enabled
 			Response microsoftLogin = resource.registerUser(f.request, form("userId", "jdoe", "type", "ms"));
 
 			assertEquals(200, nativeLogin.getStatus());
@@ -390,8 +418,8 @@ class AdminUserAuthorizationResourceTest {
 
 			Response email = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE", "email", "bad"));
 			Response phone = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE"));
-			Response password = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE", "password",
-					"short"));
+			Response password = resource.registerUser(f.request,
+					form("userId", "jdoe", "type", "NATIVE", "password", "short"));
 
 			assertEquals(400, email.getStatus());
 			assertEquals("bad is not a valid email address. ", errorMessage(email));
@@ -581,8 +609,8 @@ class AdminUserAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin()) {
 			when(f.utils.deleteUser("u1", "NATIVE")).thenReturn(true);
 
-			Response response = new AdminUserAuthorizationResource().deleteUser(f.request, form("userId", "u1", "type",
-					"native"));
+			Response response = new AdminUserAuthorizationResource().deleteUser(f.request,
+					form("userId", "u1", "type", "native"));
 
 			assertEquals(200, response.getStatus());
 			verify(f.utils).userIsAdmin("u1", "NATIVE");
@@ -658,8 +686,8 @@ class AdminUserAuthorizationResourceTest {
 					Map.of("id", "m1", "kind", "ENGINE", "permission", 2, "source", "TEAM", "teamId", "team",
 							"teamType", "CUSTOM"),
 					Map.of("id", "app1", "kind", "PROJECT", "permission", 3, "source", "PUBLIC"));
-			List<Map<String, Object>> links = List.of(Map.of("id", "app1|g1|MODEL", "access", "DELEGATED",
-					"delegatedTo", List.of("app1")));
+			List<Map<String, Object>> links = List
+					.of(Map.of("id", "app1|g1|MODEL", "access", "DELEGATED", "delegatedTo", List.of("app1")));
 			f.admin.when(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", "NATIVE"))
 					.thenReturn(Map.of("access", rows, "links", links, "reachedIds", List.of("g1")));
 
