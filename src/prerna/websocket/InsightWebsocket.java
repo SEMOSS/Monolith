@@ -50,7 +50,6 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.logging.AppLogManager;
 import prerna.engine.impl.model.RoomUtils;
@@ -263,9 +262,6 @@ public class InsightWebsocket {
 	 */
 	private boolean isProjectOwner(User user, String projectId) {
 		if (user == null || user.getPrimaryLoginToken() == null) {
-			return false;
-		}
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
 			return false;
 		}
 		String userId = user.getPrimaryLoginToken().getId();
