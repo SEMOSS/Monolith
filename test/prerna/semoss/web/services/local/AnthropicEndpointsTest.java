@@ -53,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,7 @@ import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
@@ -95,6 +97,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 class AnthropicEndpointsTest {
 
@@ -184,7 +187,6 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void persistsAndRestoresInteractionsWithoutExposingPrivateStateOnTheWire() throws Exception {
 		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
 		when(engine.keepInputOutput()).thenReturn(true);
@@ -204,8 +206,8 @@ class AnthropicEndpointsTest {
 						+ "\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"},{\"role\":\"assistant\",\"content\":\"Answer\"},"
 						+ "{\"role\":\"user\",\"content\":\"Next\"}]}"), servletResponse);
 		assertEquals(200, next.getStatus());
-		List<Map<String, Object>> prompt = (List<Map<String, Object>>) sentToModel.get()
-				.get(AbstractModelEngine.FULL_PROMPT);
+		List<Map<String, Object>> prompt = ValueUtils
+				.toStringKeyMaps(sentToModel.get().get(AbstractModelEngine.FULL_PROMPT));
 		assertTrue(prompt.get(1).containsKey("google_interactions"));
 	}
 
@@ -337,7 +339,6 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void answersANonStreamingMessageAndSendsTheWholeConversationToTheModel() throws Exception {
 		AskStringModelEngineResponse reply = new AskStringModelEngineResponse("Bonjour", 20, 4);
 		reply.setMessageId("msg_1");
@@ -359,12 +360,12 @@ class AnthropicEndpointsTest {
 		assertEquals(20, body.getAsJsonObject("usage").get("input_tokens").getAsInt());
 
 		Map<String, Object> dataMap = sentToModel.get();
-		List<Map<String, Object>> prompt = (List<Map<String, Object>>) dataMap.get(AbstractModelEngine.FULL_PROMPT);
+		List<Map<String, Object>> prompt = ValueUtils.toStringKeyMaps(dataMap.get(AbstractModelEngine.FULL_PROMPT));
 		assertEquals(
 				List.of(Map.of("role", "system", "content", "Be French"), Map.of("role", "user", "content", "Hello")),
 				prompt);
 		assertEquals(true, dataMap.get("append_full_prompt"));
-		List<Map<String, Object>> tools = (List<Map<String, Object>>) dataMap.get("tools");
+		List<Map<String, Object>> tools = ValueUtils.toStringKeyMaps(dataMap.get("tools"));
 		assertEquals("t", tools.get(0).get("name"));
 		assertEquals(Map.of("type", "object"), tools.get(0).get("inputSchema"));
 		assertEquals(1024L, dataMap.get("max_tokens"));
@@ -377,21 +378,20 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void clampsAThinkingBudgetAboveTheCeilingOrBelowZero() throws Exception {
 		answerSynchronouslyWith(new AskStringModelEngineResponse("ok", null, null));
 
 		new AnthropicEndpoints().createMessage(
 				request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":64000}")), servletResponse);
-		assertEquals(16384, ((Map<String, Object>) sentToModel.get().get("thinking")).get("budget_tokens"));
+		assertEquals(16384, ValueUtils.toStringKeyMap(sentToModel.get().get("thinking")).get("budget_tokens"));
 
 		new AnthropicEndpoints().createMessage(
 				request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":-1}")), servletResponse);
-		assertEquals(16384, ((Map<String, Object>) sentToModel.get().get("thinking")).get("budget_tokens"));
+		assertEquals(16384, ValueUtils.toStringKeyMap(sentToModel.get().get("thinking")).get("budget_tokens"));
 
 		new AnthropicEndpoints().createMessage(
 				request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048}")), servletResponse);
-		Map<String, Object> kept = (Map<String, Object>) sentToModel.get().get("thinking");
+		Map<String, Object> kept = ValueUtils.toStringKeyMap(sentToModel.get().get("thinking"));
 		assertEquals(2048L, kept.get("budget_tokens"));
 		assertEquals("enabled", kept.get("type"));
 	}
@@ -471,9 +471,12 @@ class AnthropicEndpointsTest {
 		AccessToken token = mock(AccessToken.class);
 		when(token.getId()).thenReturn("user-1");
 		when(user.getPrimaryLoginToken()).thenReturn(token);
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 		Room existing = mock(Room.class);
 		when(existing.getInsight()).thenReturn(insight);
-		inferenceLogs.when(() -> ModelInferenceLogsUtils.getRoomById("room-1", "user-1")).thenReturn(existing);
+		inferenceLogs.when(() -> ModelInferenceLogsUtils.getRoomById("room-1", Pair.with("user-1", "NATIVE")))
+				.thenReturn(existing);
 
 		Response response = new AnthropicEndpoints().createMessage(request(
 				"{\"model\":\"engine-1\",\"room_id\":\"room-1\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}"),
@@ -485,7 +488,6 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void replaysStoredThoughtSignaturesOntoTheirToolCalls() throws Exception {
 		ThoughtSignatureSidecar.append(roomFolder.toString(), "toolu_1", "sig-1");
 		answerSynchronouslyWith(new AskStringModelEngineResponse("ok", null, null));
@@ -495,9 +497,9 @@ class AnthropicEndpointsTest {
 				+ "\"name\":\"t\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\","
 				+ "\"tool_use_id\":\"toolu_1\",\"content\":\"done\"}]}]}"), servletResponse);
 
-		List<Map<String, Object>> prompt = (List<Map<String, Object>>) sentToModel.get()
-				.get(AbstractModelEngine.FULL_PROMPT);
-		Map<String, Object> toolCall = ((List<Map<String, Object>>) prompt.get(0).get("tool_calls")).get(0);
+		List<Map<String, Object>> prompt = ValueUtils
+				.toStringKeyMaps(sentToModel.get().get(AbstractModelEngine.FULL_PROMPT));
+		Map<String, Object> toolCall = ValueUtils.toStringKeyMaps(prompt.get(0).get("tool_calls")).get(0);
 		assertEquals("sig-1", toolCall.get("thought_signature"));
 		assertEquals(Map.of("role", "tool", "tool_call_id", "toolu_1", "content", "done"), prompt.get(1));
 	}
