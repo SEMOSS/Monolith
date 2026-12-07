@@ -46,7 +46,6 @@ import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.owasp.encoder.Encode;
 import org.w3c.dom.Document;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
@@ -246,9 +245,9 @@ public class SamlVerifierServlet extends HttpServlet {
 			}
 
 			// Complete the SSO transaction by returning the user to their original target.
-			String encodedRedirectUrl = Encode.forHtml(originalRedirect);
-			AdminStartupFilter.setSuccessfulRedirectUrl(encodedRedirectUrl);
-			// the stored value was checked when it was saved; html-encoding it here would break query strings
+			AdminStartupFilter.setSuccessfulRedirectUrl(originalRedirect);
+			// the stored value was checked when it was saved;
+			// html-encoding it here would break query strings
 			String redirectHeader = WebUtility.responseHeaderValue(originalRedirect);
 			response.setHeader("redirect", redirectHeader);
 			response.sendRedirect(redirectHeader);
