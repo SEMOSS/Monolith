@@ -69,6 +69,17 @@ public class SocketSessionHandler {
 	}
 
 	/**
+	 * Start a shared streamer if one isn't already running for the given key.
+	 *
+	 * @param key      unique identifier for this streamer (e.g.
+	 *                 "claude_code:abc-123")
+	 * @param streamer the FileStreamer instance to run
+	 */
+	public void startStreamer(String key, FileStreamer streamer) {
+		startStreamer(key, streamer, null);
+	}
+
+	/**
 	 * Start a streamer if one isn't already running for the given key.
 	 *
 	 * @param key      unique identifier for this streamer (e.g.
