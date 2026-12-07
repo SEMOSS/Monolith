@@ -123,6 +123,9 @@ class UserResourceTest {
 		social = mock(SocialPropertiesUtil.class);
 		when(social.getLoginsAllowed()).thenReturn(loginsAllowed);
 		when(social.getProperty(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
+		when(social.getProviderProperty(anyString(), anyString(), anyString())).thenAnswer(i -> i.getArgument(2));
+		when(social.getProviderProperty(any(AuthProvider.class), anyString(), anyString()))
+				.thenAnswer(i -> i.getArgument(2));
 		when(social.getProperty("redirect")).thenReturn("https://app.example.com/semoss-ui/");
 		originalSocial = (SocialPropertiesUtil) socialField().get(null);
 		socialField().set(null, social);
@@ -359,9 +362,9 @@ class UserResourceTest {
 		Provider() {
 			fillers = mockConstruction(GenericTokenFiller.class, (filler, context) -> {
 				when(filler.usesPKCE()).thenAnswer(i -> pkce);
-				when(filler.buildAuthorizeRedirect(eq("acme_"), state.capture(), challenge.capture()))
+				when(filler.buildAuthorizeRedirect(eq("acme"), state.capture(), challenge.capture()))
 						.thenReturn("https://idp.example.com/authorize");
-				when(filler.exchangeCodeForToken(eq("acme_"), anyString(), any())).thenAnswer(i -> exchanged);
+				when(filler.exchangeCodeForToken(eq("acme"), anyString(), any())).thenAnswer(i -> exchanged);
 			});
 		}
 
@@ -403,6 +406,22 @@ class UserResourceTest {
 	}
 
 	@Test
+	void loginGenericStartsALoginWhenOnlyTheRedirectMentionsCode() throws Exception {
+		loginsAllowed.put("acme", true);
+		HttpSession session = session(true);
+		HttpServletRequest request = withParams(request(session), "redirect", "https://app.example.com/barcode");
+		when(request.getQueryString()).thenReturn("redirect=https%3A%2F%2Fapp.example.com%2Fbarcode");
+		HttpServletResponse response = mock(HttpServletResponse.class);
+		try (Provider provider = new Provider()) {
+			assertNull(new UserResource().loginGeneric("acme", request, response));
+
+			verify(response).sendRedirect("https://idp.example.com/authorize");
+			verify(provider.last(), never()).exchangeCodeForToken(anyString(), anyString(), any());
+			assertEquals("https://app.example.com/barcode", session.getAttribute("custom_redirect"));
+		}
+	}
+
+	@Test
 	void loginGenericExchangesTheCodeSignsTheUserInAndRedirectsToTheApp() throws Exception {
 		loginsAllowed.put("acme", true);
 		HttpSession session = session(false);
@@ -415,9 +434,9 @@ class UserResourceTest {
 			assertNull(new UserResource().loginGeneric("acme", callback, response));
 
 			GenericTokenFiller filler = provider.last();
-			verify(filler).exchangeCodeForToken("acme_", "abc", null);
-			verify(filler).fillAccessToken(provider.exchanged, "acme_");
-			verify(filler).fillUserGroups(provider.exchanged, "acme_");
+			verify(filler).exchangeCodeForToken("acme", "abc", null);
+			verify(filler).fillAccessToken(provider.exchanged, "acme");
+			verify(filler).fillUserGroups(provider.exchanged, "acme");
 			statics.update.verify(() -> SecurityUpdateUtils.addOAuthUser(provider.exchanged));
 			statics.update.verify(() -> SecurityUpdateUtils.validateUserLogin(provider.exchanged));
 			User user = sessionUser(callback);
@@ -445,7 +464,7 @@ class UserResourceTest {
 			new UserResource().loginGeneric("acme", callback(session, "abc", provider.state.getValue()),
 					mock(HttpServletResponse.class));
 
-			verify(provider.last()).exchangeCodeForToken("acme_", "abc", verifier);
+			verify(provider.last()).exchangeCodeForToken("acme", "abc", verifier);
 		}
 	}
 
@@ -470,8 +489,7 @@ class UserResourceTest {
 		try (Provider provider = new Provider()) {
 			new UserResource().loginGeneric("acme", request(session), mock(HttpServletResponse.class));
 			HttpServletResponse response = mock(HttpServletResponse.class);
-			new UserResource().loginGeneric("acme", callback(session, "%C3%A9", provider.state.getValue()),
-					response);
+			new UserResource().loginGeneric("acme", callback(session, "%C3%A9", provider.state.getValue()), response);
 
 			verify(provider.last(), never()).exchangeCodeForToken(anyString(), anyString(), any());
 			verify(response).sendRedirect("https://idp.example.com/authorize");
@@ -536,9 +554,9 @@ class UserResourceTest {
 			assertStateRefused(response);
 			verify(provider.last(), never()).exchangeCodeForToken(anyString(), anyString(), any());
 			assertNull(session.getAttribute(Constants.SESSION_USER));
-			statics.audit.verify(() -> UserAuditTrailUtils.recordLoginFailed(isNull(),
-					eq(AuthProvider.GENERIC.getLabel()), eq(AuditErrorCode.VALIDATION_FAILED), anyString(), any(),
-					eq(400)));
+			statics.audit
+					.verify(() -> UserAuditTrailUtils.recordLoginFailed(isNull(), eq(AuthProvider.GENERIC.getLabel()),
+							eq(AuditErrorCode.VALIDATION_FAILED), anyString(), any(), eq(400)));
 		}
 	}
 
@@ -583,7 +601,8 @@ class UserResourceTest {
 		try (Provider provider = new Provider()) {
 			new UserResource().loginGeneric("acme", request(session), mock(HttpServletResponse.class));
 			String first = provider.state.getValue();
-			// the exchange fails, so the login is sent back to the provider with a new state
+			// the exchange fails, so the login is sent
+			// back to the provider with a new state
 			new UserResource().loginGeneric("acme", callback(session, "abc", first), mock(HttpServletResponse.class));
 			provider.exchanged = token(AuthProvider.GENERIC, "attacker", "Mallory");
 
@@ -641,7 +660,8 @@ class UserResourceTest {
 		loginsAllowed.put("native", true);
 		for (String password : new String[] { null, "" }) {
 			Response response = new UserResource().loginNative(
-					withParams(request(null), "username", "jdoe", "password", password), mock(HttpServletResponse.class));
+					withParams(request(null), "username", "jdoe", "password", password),
+					mock(HttpServletResponse.class));
 			assertEquals(401, response.getStatus());
 			assertEquals("The user name or password are empty", json(response).get(Constants.ERROR_MESSAGE));
 		}
@@ -696,8 +716,8 @@ class UserResourceTest {
 			Response result = new UserResource().loginNative(request, response);
 
 			assertEquals(200, result.getStatus());
-			assertEquals(Map.of("success", "true", "username", "jdoe", "name", "Jane Doe", "email",
-					"jane@example.com"), json(result));
+			assertEquals(Map.of("success", "true", "username", "jdoe", "name", "Jane Doe", "email", "jane@example.com"),
+					json(result));
 		}
 		AccessToken token = sessionUser(request).getAccessToken(AuthProvider.NATIVE);
 		assertEquals("jdoe-id", token.getId());
@@ -705,7 +725,8 @@ class UserResourceTest {
 		verify(request).changeSessionId();
 		statics.update.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
 		statics.update.verify(() -> SecurityUpdateUtils.validateUserLogin(any()));
-		statics.tracking.verify(() -> UserTrackingUtils.registerLogin(anyString(), any(), any(), eq(AuthProvider.NATIVE)));
+		statics.tracking
+				.verify(() -> UserTrackingUtils.registerLogin(anyString(), any(), any(), eq(AuthProvider.NATIVE)));
 		verify(response, never()).sendRedirect(any());
 		verify(response, never()).sendError(anyInt(), anyString());
 	}
@@ -746,8 +767,8 @@ class UserResourceTest {
 		session.setAttribute(Constants.ENDPOINT_REDIRECT_KEY, "http://localhost:8080/Monolith/api/engine/all");
 		HttpServletResponse response = mock(HttpServletResponse.class);
 		try (MockedStatic<SecurityNativeUserUtils> nativeUsers = validNativeUser()) {
-			new UserResource().loginNative(
-					withParams(request(session), "username", "jdoe", "password", "secret"), response);
+			new UserResource().loginNative(withParams(request(session), "username", "jdoe", "password", "secret"),
+					response);
 		}
 		verify(response).addHeader("redirect", "http://localhost:8080/Monolith/api/engine/all");
 	}
@@ -772,10 +793,12 @@ class UserResourceTest {
 			nativeUsers.when(() -> SecurityNativeUserUtils.logIn(anyString(), anyString()))
 					.thenThrow(new IllegalStateException("db down"));
 			Response response = new UserResource().loginNative(
-					withParams(request(null), "username", "jdoe", "password", "secret"), mock(HttpServletResponse.class));
+					withParams(request(null), "username", "jdoe", "password", "secret"),
+					mock(HttpServletResponse.class));
 
 			assertEquals(500, response.getStatus());
-			assertEquals("An unexpected error happened. Please try again.", json(response).get(Constants.ERROR_MESSAGE));
+			assertEquals("An unexpected error happened. Please try again.",
+					json(response).get(Constants.ERROR_MESSAGE));
 		}
 		statics.audit.verify(() -> UserAuditTrailUtils.recordLoginFailed(eq("jdoe"), anyString(),
 				eq(AuditErrorCode.INTERNAL_ERROR), eq("db down"), any(), eq(500)));
@@ -837,8 +860,8 @@ class UserResourceTest {
 		ILdapAuthenticator authenticator = mock(ILdapAuthenticator.class);
 		when(social.getLdapAuthenticator()).thenReturn(authenticator);
 
-		Response response = new UserResource().loginLDAP(
-				withParams(request(null), "username", "jdoe", "password", "x"), mock(HttpServletResponse.class));
+		Response response = new UserResource().loginLDAP(withParams(request(null), "username", "jdoe", "password", "x"),
+				mock(HttpServletResponse.class));
 
 		assertEquals("Unable to parse any user attributes", json(response).get(Constants.ERROR_MESSAGE));
 		verify(authenticator).close();
@@ -864,8 +887,8 @@ class UserResourceTest {
 		loginsAllowed.put("ldap", true);
 		ILdapAuthenticator authenticator = mock(ILdapAuthenticator.class);
 		when(social.getLdapAuthenticator()).thenReturn(authenticator);
-		HttpServletRequest request = withParams(request(null), "username", "jdoe", "curPassword", "old",
-				"newPassword", "new");
+		HttpServletRequest request = withParams(request(null), "username", "jdoe", "curPassword", "old", "newPassword",
+				"new");
 
 		Response response = new UserResource().changeADPassword(request, mock(HttpServletResponse.class));
 
@@ -967,8 +990,8 @@ class UserResourceTest {
 	void createUserRegistersTheNativeUserWithTheUsernameAsId() throws Exception {
 		loginsAllowed.put("native", true);
 		loginsAllowed.put("registration", true);
-		HttpServletRequest request = withParams(request(null), "username", "jdoe", "name", "Jane", "password",
-				"secret", "email", "jane@example.com", "phone", "555");
+		HttpServletRequest request = withParams(request(null), "username", "jdoe", "name", "Jane", "password", "secret",
+				"email", "jane@example.com", "phone", "555");
 		try (MockedStatic<SecurityNativeUserUtils> nativeUsers = mockStatic(SecurityNativeUserUtils.class)) {
 			ArgumentCaptor<AccessToken> token = ArgumentCaptor.forClass(AccessToken.class);
 			nativeUsers.when(() -> SecurityNativeUserUtils.addNativeUser(token.capture(), eq("secret")))
@@ -1063,18 +1086,23 @@ class UserResourceTest {
 	@Test
 	void loginPropertiesGroupsThePropertiesByProvider() throws Exception {
 		User user = user(AuthProvider.NATIVE, "admin", "Admin");
-		when(social.stringPropertyNames()).thenReturn(Set.of("google_client_id", "google_auto_add", "ms_tenant",
-				"redirect"));
-		when(social.getProperty("google_client_id")).thenReturn("gid");
-		when(social.getProperty("google_auto_add")).thenReturn("true");
-		when(social.getProperty("ms_tenant")).thenReturn("t1");
+		when(social.stringPropertyNames()).thenReturn(Set.of("google_client_id", "google_auto_add", "microsoft_tenant",
+				"ms_tenant", "ms_client_id", "acme_client_id", "redirect"));
+		when(social.getProviderProperty(AuthProvider.GOOGLE, "client_id", "")).thenReturn("gid");
+		when(social.getProviderProperty(AuthProvider.GOOGLE, "auto_add", "")).thenReturn("true");
+		when(social.getProviderProperty(AuthProvider.MICROSOFT, "tenant", "")).thenReturn("t1");
+		when(social.getProviderProperty(AuthProvider.MICROSOFT, "client_id", "")).thenReturn("mid");
+		when(social.getProperty("acme_client_id")).thenReturn("aid");
 		try (MockedStatic<SecurityAdminUtils> admin = mockStatic(SecurityAdminUtils.class)) {
 			admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 			Response response = new UserResource().loginProperties(signedIn(user));
 
 			assertEquals(200, response.getStatus());
-			assertEquals(Map.of("google", Map.of("client_id", "gid", "auto_add", "true"), "ms",
-					Map.of("tenant", "t1")), json(response));
+			// microsoft_ and ms_ settings are one provider, listed under microsoft
+			assertEquals(
+					Map.of("google", Map.of("client_id", "gid", "auto_add", "true"), "microsoft",
+							Map.of("tenant", "t1", "client_id", "mid"), "acme", Map.of("client_id", "aid")),
+					json(response));
 		}
 	}
 

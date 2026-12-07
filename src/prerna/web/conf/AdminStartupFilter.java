@@ -44,6 +44,7 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.SystemEngineRegistry;
+import prerna.web.services.util.WebUtility;
 
 public class AdminStartupFilter implements Filter {
 
@@ -69,9 +70,9 @@ public class AdminStartupFilter implements Filter {
 		// we do not want to allow the person to make any admin requests
 		if (hasUser) {
 			if (initialRedirect != null) {
-				String encodedRedirectUrl = Encode.forHtml(initialRedirect);
-				((HttpServletResponse) arg1).setHeader("redirect", encodedRedirectUrl);
-				((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + encodedRedirectUrl);
+				// The header carries the URL as it is; the message goes into an HTML error page
+				((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(initialRedirect));
+				((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + Encode.forHtml(initialRedirect));
 			} else {
 				((HttpServletResponse) arg1).sendError(404, "Page Not Found");
 			}
@@ -91,6 +92,14 @@ public class AdminStartupFilter implements Filter {
 		// initialize
 	}
 
+	/**
+	 * Keeps the URL a successful login sent its user to, where this filter sends
+	 * requests once a user exists. Pass the URL unencoded: {@link #doFilter}
+	 * encodes it where it writes it, with line breaks stripped from the
+	 * {@code redirect} header and HTML encoding in the error message.
+	 *
+	 * @param initialRedirect the post-login URL, not encoded
+	 */
 	public static void setSuccessfulRedirectUrl(String initialRedirect) {
 		AdminStartupFilter.initialRedirect = initialRedirect;
 	}

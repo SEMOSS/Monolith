@@ -105,7 +105,8 @@ public class NoUserInSessionFilter implements Filter {
 					session.setAttribute(OPENSHELL_LEASE_ATTR, marker);
 					// kept for logout: dropping a provider can leave the user with no login
 					// to derive the owner from by the time the session is destroyed
-					session.setAttribute(OpenShellUserSandboxes.SESSION_OWNER_ATTR, OpenShellUserSandboxes.ownerOf(user));
+					session.setAttribute(OpenShellUserSandboxes.SESSION_OWNER_ATTR,
+							OpenShellUserSandboxes.ownerOf(user));
 				}
 			}
 		}
@@ -114,8 +115,8 @@ public class NoUserInSessionFilter implements Filter {
 	}
 
 	/**
-	 * Returns the 401 body for a call to one of the APIs programs use, in that API's
-	 * error shape, or null for any other request.
+	 * Returns the 401 body for a call to one of the APIs programs use, in that
+	 * API's error shape, or null for any other request.
 	 *
 	 * @param request the request
 	 * @return the error body, or null when the request should be redirected
@@ -168,9 +169,9 @@ public class NoUserInSessionFilter implements Filter {
 		} else {
 			// are we in public home - if no, we dont include ! in the redirect
 			redirectUrl = redirectUrl + WebUtility.determineLoginExtension((HttpServletRequest) arg0);
-			String encodedRedirectUrl = Encode.forHtml(redirectUrl);
-			((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(encodedRedirectUrl));
-			((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + encodedRedirectUrl);
+			// The header carries the URL as it is; the message goes into an HTML error page
+			((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(redirectUrl));
+			((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + Encode.forHtml(redirectUrl));
 
 			// invalidate the session if necessary
 			WebUtility.dropSessionWithoutUser((HttpServletRequest) arg0, null);

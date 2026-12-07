@@ -517,6 +517,17 @@ class WebUtilityTest {
 	}
 
 	@Test
+	void allowsWhitelistedDomainsListedWithSpacesAfterTheCommas() {
+		try (MockedStatic<Utility> u = utility(Map.of("getDIHelperProperty", "semoss.org, example.com ,  other.org"))) {
+			WebUtility.checkIfValidDomain("https://semoss.org/login");
+			WebUtility.checkIfValidDomain("https://app.example.com/x");
+			WebUtility.checkIfValidDomain("https://other.org/");
+
+			assertThrows(IllegalArgumentException.class, () -> WebUtility.checkIfValidDomain("https://evil.net/"));
+		}
+	}
+
+	@Test
 	void picksTheLoginFragmentFromTheReferer() {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		assertEquals("#/login", WebUtility.determineLoginExtension(request));

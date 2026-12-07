@@ -123,9 +123,9 @@ public class DBLoader implements ServletContextListener {
 	}
 
 	/**
-	 * Starts the application: loads the system databases and the settings, then
-	 * the engines and projects on disk. It runs as a platform operation, since it
-	 * is the platform's own work for no user.
+	 * Starts the application: loads the system databases and the settings, then the
+	 * engines and projects on disk. It runs as a platform operation, since it is
+	 * the platform's own work for no user.
 	 *
 	 * @param arg0 the event of the servlet context starting
 	 */
@@ -412,8 +412,8 @@ public class DBLoader implements ServletContextListener {
 
 	/**
 	 * Stops the application: drops the insights, stops the watchers and closes the
-	 * engines. It runs as a platform operation, since it is the platform's own
-	 * work for no user.
+	 * engines. It runs as a platform operation, since it is the platform's own work
+	 * for no user.
 	 */
 	private void shutDown() {
 		ThreadContext.put(SemossLogUtils.REQUEST_ID, GUID.v7().toUUID().toString());
@@ -460,15 +460,21 @@ public class DBLoader implements ServletContextListener {
 			}
 		}
 
-		IDatabaseEngine[] autoLoadedDbs = new IDatabaseEngine[] { SystemEngineRegistry.getSecurityDb(),
-				SystemEngineRegistry.getLocalMasterDb(), SystemEngineRegistry.getLocalMasterDb() };
-		for (IDatabaseEngine engine : autoLoadedDbs) {
+		// Close every loaded system database except two: the
+		// scheduler database closes once the scheduler stops, below,
+		// and the audit logs database stays open, since the audit and
+		// server log appenders keep writing to it while logging runs
+		for (String systemEngineId : SystemEngineRegistry.getSystemEngineIds()) {
+			if (Constants.SCHEDULER_DB.equals(systemEngineId) || Constants.AUDIT_LOGS_DB.equals(systemEngineId)) {
+				continue;
+			}
+			IDatabaseEngine engine = SystemEngineRegistry.getSystemEngine(systemEngineId);
 			if (engine != null) {
-				classLogger.log(SHUTDOWN, "Closing database {}", engine.getEngineId());
+				classLogger.log(SHUTDOWN, "Closing database {}", systemEngineId);
 				try {
 					engine.close();
 				} catch (IOException e) {
-					classLogger.error("Unable to close engine {}", engine.getEngineId(), e);
+					classLogger.error("Unable to close engine {}", systemEngineId, e);
 				}
 			}
 		}

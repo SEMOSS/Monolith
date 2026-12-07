@@ -105,10 +105,10 @@ public class ResourceUtility {
 		for (AuthProvider v : AuthProvider.values()) {
 			allowAccessWithoutLogin.add("auth/userinfo/" + v.toString().toLowerCase());
 			allowAccessWithoutLogin.add("auth/login/" + v.toString().toLowerCase());
-			// MICROSOFT (ms) is routed by its social.properties key
-			if (!v.getSocialPrefix().equals(v.toString().toLowerCase())) {
-				allowAccessWithoutLogin.add("auth/userinfo/" + v.getSocialPrefix());
-				allowAccessWithoutLogin.add("auth/login/" + v.getSocialPrefix());
+			// each social.properties key routes too, such as ms for MICROSOFT
+			for (String key : v.getSocialPrefixes()) {
+				allowAccessWithoutLogin.add("auth/userinfo/" + key);
+				allowAccessWithoutLogin.add("auth/login/" + key);
 			}
 		}
 	}

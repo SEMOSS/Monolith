@@ -53,9 +53,10 @@ import prerna.web.services.util.WebUtility;
  * Groups for admins: creating, editing and deleting them, their members and
  * managers, and the projects and engines they can use. Each endpoint runs
  * through {@link ResourceUtility#respondAsAdmin} with
- * {@link AdminSecurityGroupUtils#getInstance}, which is the one admin check:
- * anyone who is not an admin is answered with 401 before the endpoint does
- * anything, and the endpoint gets the admin group utilities.
+ * {@link AdminSecurityGroupUtils#getInstance}, which is the one admin check: a
+ * caller with no session is answered with 401 and a user who is not an admin
+ * with 403 before the endpoint does anything, and the endpoint gets the admin
+ * group utilities.
  */
 @Path("/auth/admin/group")
 @PermitAll

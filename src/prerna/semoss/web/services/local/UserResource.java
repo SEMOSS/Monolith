@@ -392,7 +392,7 @@ public class UserResource {
 		provider = WebUtility.inputSanitizer(provider);
 		AuthProvider providerEnum = AuthProvider.getSocialPropKeysToEnum().getOrDefault(provider.toLowerCase(),
 				AuthProvider.GENERIC);
-		String prefix = AuthProvider.getSocialPrefixForPath(provider) + "_";
+		String providerKey = AuthProvider.getSocialPrefixForPath(provider);
 
 		Map<String, Object> ret = new HashMap<>();
 		HttpSession session = request.getSession(false);
@@ -415,7 +415,7 @@ public class UserResource {
 			// GET/POST, id_token decode, etc. are all encapsulated in the filler)
 			AccessToken newToken = new AccessToken();
 			newToken.setAccess_token(loggedInToken.getAccess_token());
-			providerEnum.newTokenFiller().fillAccessToken(newToken, prefix);
+			providerEnum.newTokenFiller().fillAccessToken(newToken, providerKey);
 			ret.putAll(newToken.toProviderMap(false, null, false));
 			return WebUtility.getResponse(ret, 200);
 		} catch (Exception e) {
@@ -435,7 +435,8 @@ public class UserResource {
 	 */
 	private HttpSession initializeOAuthLoginSession(HttpServletRequest request) {
 		HttpSession session = request.getSession(false);
-		// checked raw: html-encoding first would corrupt valid urls, and the check refuses control characters
+		// checked raw: html-encoding first would corrupt valid urls, and the check
+		// refuses control characters
 		String customRedirect = RedirectUtility.allowedReturnUrl(request, request.getParameter("redirect"));
 		if (customRedirect != null && !customRedirect.isEmpty()) {
 			if (session == null) {
@@ -557,13 +558,14 @@ public class UserResource {
 	}
 
 	/**
-	 * Checks whether the callback query contains an OAuth authorization code.
+	 * Checks whether the callback request carries an OAuth authorization code in a
+	 * {@code code} parameter.
 	 *
-	 * @param queryString encoded callback query string
-	 * @return {@code true} when a code parameter is present
+	 * @param request the callback request
+	 * @return {@code true} when a {@code code} parameter is present
 	 */
-	private boolean hasOAuthCode(String queryString) {
-		return queryString != null && queryString.contains("code");
+	private boolean hasOAuthCode(HttpServletRequest request) {
+		return request.getParameter("code") != null;
 	}
 
 	/**
@@ -648,7 +650,7 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(queryString)) {
+		if (hasOAuthCode(request)) {
 			if (!hasAccessToken(userObj, AuthProvider.JIRA)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 				String code = URLDecoder.decode(outputs[0], StandardCharsets.UTF_8);
@@ -790,8 +792,8 @@ public class UserResource {
 	private String fetchJiraCloudId(String bearerToken) {
 		try {
 			String url = "https://api.atlassian.com/oauth/token/accessible-resources";
-			String output = HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(),
-					url, HttpHelperUtility.bearerJsonHeaders(bearerToken));
+			String output = HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(), url,
+					HttpHelperUtility.bearerJsonHeaders(bearerToken));
 			JSONArray resources = new JSONArray(output);
 			if (resources.length() > 0) {
 				return resources.getJSONObject(0).getString("id");
@@ -841,7 +843,7 @@ public class UserResource {
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + MicrosoftTokenFiller
 		// (tenant-templated endpoints + login_external enforcement live in the filler)
-		return loginGeneric("ms", request, response);
+		return loginGeneric("microsoft", request, response);
 	}
 
 	/**
@@ -879,7 +881,7 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(queryString)) {
+		if (hasOAuthCode(request)) {
 			if (!hasAccessToken(userObj, AuthProvider.SALESFORCE)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
@@ -1021,7 +1023,7 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(queryString)) {
+		if (hasOAuthCode(request)) {
 			if (!hasAccessToken(userObj, AuthProvider.SERVICENOW)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
@@ -1200,14 +1202,13 @@ public class UserResource {
 			return WebUtility.getResponse(ret, 400);
 		}
 
-		// resolve the provider (handles aliases such as microsoft/ms),
-		// its canonical social.properties prefix, and the token filler strategy.
-		// Unknown
-		// providers fall back to GENERIC + the raw path prefix so a fully config-driven
-		// OAuth2 provider still works without any code change here.
+		// resolve the provider (handles aliases such as microsoft/ms), its
+		// social.properties key (microsoft for both) and the token filler strategy.
+		// Unknown providers fall back to GENERIC + the raw path key so a fully
+		// config-driven OAuth2 provider still works without any code change here.
 		AuthProvider providerEnum = AuthProvider.getSocialPropKeysToEnum().getOrDefault(provider.toLowerCase(),
 				AuthProvider.GENERIC);
-		String prefix = AuthProvider.getSocialPrefixForPath(provider) + "_";
+		String providerKey = AuthProvider.getSocialPrefixForPath(provider);
 		IAccessTokenFiller filler = providerEnum.newTokenFiller();
 		// we dont need to ever set redirect_uri so we will set a correct default
 		filler.setDefaultRedirectUri(WebUtility.getCurrentCallbackUrl(request));
@@ -1215,9 +1216,9 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(queryString)) {
+		if (hasOAuthCode(request)) {
 			if (!hasAccessToken(userObj, providerEnum)) {
-				if (!consumeOAuthState(request, prefix)) {
+				if (!consumeOAuthState(request, providerKey)) {
 					classLogger.warn("Refused a {} login callback that does not carry the state this session issued",
 							provider);
 					UserAuditTrailUtils.recordLoginFailed(null, providerEnum.getLabel(),
@@ -1234,28 +1235,30 @@ public class UserResource {
 				// https://www.rfc-editor.org/rfc/rfc6749#appendix-A.11
 				String code = URLDecoder.decode(outputs[0], StandardCharsets.UTF_8);
 				if (code.matches("[ -~]+")) {
-					boolean autoAdd = Boolean.parseBoolean(socialData.getProperty(prefix + "auto_add", "true"));
+					boolean autoAdd = Boolean
+							.parseBoolean(socialData.getProviderProperty(providerKey, "auto_add", "true"));
 
 					classLogger.debug(">> {}", Utility.cleanLogString(request.getQueryString()));
 
 					// PKCE: replay the code_verifier stashed at authorize time (null otherwise)
-					String codeVerifier = filler.usesPKCE() ? (String) session.getAttribute(prefix + PKCE_VERIFIER_ATTR)
+					String codeVerifier = filler.usesPKCE()
+							? (String) session.getAttribute(providerKey + "_" + PKCE_VERIFIER_ATTR)
 							: null;
 
-					AccessToken accessToken = filler.exchangeCodeForToken(prefix, code, codeVerifier);
+					AccessToken accessToken = filler.exchangeCodeForToken(providerKey, code, codeVerifier);
 					if (accessToken == null) {
 						// not authenticated
 						response.setStatus(302);
-						response.sendRedirect(buildProviderAuthorizeRedirect(filler, prefix, request));
+						response.sendRedirect(buildProviderAuthorizeRedirect(filler, providerKey, request));
 						return null;
 					}
 
 					accessToken.setProvider(providerEnum);
 					// fills the user profile (reads userinfo_url/jsonPattern/beanProps +
 					// provider defaults internally); no-op for providers that fetch lazily
-					filler.fillAccessToken(accessToken, prefix);
+					filler.fillAccessToken(accessToken, providerKey);
 					// fill user groups
-					filler.fillUserGroups(accessToken, prefix);
+					filler.fillUserGroups(accessToken, providerKey);
 
 					addAccessToken(accessToken, request, autoAdd);
 
@@ -1268,7 +1271,7 @@ public class UserResource {
 		if (!hasAccessToken(userObj, providerEnum)) {
 			// not authenticated
 			response.setStatus(302);
-			response.sendRedirect(buildProviderAuthorizeRedirect(filler, prefix, request));
+			response.sendRedirect(buildProviderAuthorizeRedirect(filler, providerKey, request));
 			return null;
 		}
 
@@ -1280,17 +1283,17 @@ public class UserResource {
 	 * Takes the state this session issued for the provider and checks that the
 	 * callback returned it. Each state is good for one callback.
 	 *
-	 * @param request the provider's callback request
-	 * @param prefix  social.properties prefix for the provider
+	 * @param request     the provider's callback request
+	 * @param providerKey the provider's key in social.properties
 	 * @return true when the callback carries the state this session issued
 	 */
-	private boolean consumeOAuthState(HttpServletRequest request, String prefix) {
+	private boolean consumeOAuthState(HttpServletRequest request, String providerKey) {
 		HttpSession session = request.getSession(false);
 		if (session == null) {
 			return false;
 		}
-		Object issued = session.getAttribute(prefix + OAUTH_STATE_ATTR);
-		session.removeAttribute(prefix + OAUTH_STATE_ATTR);
+		Object issued = session.getAttribute(providerKey + "_" + OAUTH_STATE_ATTR);
+		session.removeAttribute(providerKey + "_" + OAUTH_STATE_ATTR);
 		String returned = request.getParameter("state");
 		return issued != null && issued.equals(returned);
 	}
@@ -1302,25 +1305,25 @@ public class UserResource {
 	 * as waiting on the sign in, so the endpoints that drop a session without a
 	 * user keep it for the callback.
 	 *
-	 * @param filler  the provider's token filler strategy
-	 * @param prefix  social.properties prefix for the provider
-	 * @param request the request starting the login, whose session carries the
-	 *                state and verifier to the callback
+	 * @param filler      the provider's token filler strategy
+	 * @param providerKey the provider's key in social.properties
+	 * @param request     the request starting the login, whose session carries the
+	 *                    state and verifier to the callback
 	 * @return the authorize redirect URL
 	 */
-	private String buildProviderAuthorizeRedirect(IAccessTokenFiller filler, String prefix,
+	private String buildProviderAuthorizeRedirect(IAccessTokenFiller filler, String providerKey,
 			HttpServletRequest request) {
 		HttpSession session = request.getSession();
 		String state = UUID.randomUUID().toString();
-		session.setAttribute(prefix + OAUTH_STATE_ATTR, state);
+		session.setAttribute(providerKey + "_" + OAUTH_STATE_ATTR, state);
 		WebUtility.markOAuthLoginStarted(session);
 		String codeChallenge = null;
 		if (filler.usesPKCE()) {
 			String codeVerifier = PKCEUtil.generateCodeVerifier();
-			session.setAttribute(prefix + PKCE_VERIFIER_ATTR, codeVerifier);
+			session.setAttribute(providerKey + "_" + PKCE_VERIFIER_ATTR, codeVerifier);
 			codeChallenge = PKCEUtil.codeChallenge(codeVerifier);
 		}
-		return filler.buildAuthorizeRedirect(prefix, state, codeChallenge);
+		return filler.buildAuthorizeRedirect(providerKey, state, codeChallenge);
 	}
 
 	/////////////////////////////////////////////////////////////////
@@ -1793,6 +1796,7 @@ public class UserResource {
 		// you have access - lets send all the info
 
 		Map<String, Map<String, String>> loginApps = new TreeMap<>();
+		Map<String, AuthProvider> providersByKey = AuthProvider.getSocialPropKeysToEnum();
 
 		Set<String> propSet = socialData.stringPropertyNames();
 		for (String prop : propSet) {
@@ -1804,6 +1808,16 @@ public class UserResource {
 			String[] split = prop.toString().split("_", 2);
 			String type = split[0];
 			String type_key = split[1];
+
+			// a known provider's settings are grouped under its own key, such as
+			// microsoft for both microsoft_ and ms_ keys, with the value the platform
+			// reads
+			AuthProvider provider = providersByKey.get(type);
+			if (provider != null) {
+				loginApps.computeIfAbsent(provider.getSocialPrefix(), k -> new TreeMap<>()).put(type_key,
+						socialData.getProviderProperty(provider, type_key, ""));
+				continue;
+			}
 
 			if (!loginApps.containsKey(type)) {
 				loginApps.put(type, new TreeMap<String, String>());
@@ -1963,7 +1977,8 @@ public class UserResource {
 		// otherwise, we send them back to the FE
 		HttpSession session = request.getSession();
 
-		// the redirect can come from the request or the session, only return to an allowed destination
+		// the redirect can come from the request or the
+		// session, only return to an allowed destination
 		customRedirect = RedirectUtility.allowedReturnUrl(request, customRedirect);
 		boolean useCustom = customRedirect != null && !customRedirect.isEmpty();
 		boolean endpoint = session.getAttribute(Constants.ENDPOINT_REDIRECT_KEY) != null;

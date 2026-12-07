@@ -828,7 +828,8 @@ public final class WebUtility {
 			return;
 		}
 
-		List<String> domainList = Arrays.stream(whiteListDomains.split(",")).collect(Collectors.toList());
+		List<String> domainList = Arrays.stream(whiteListDomains.split(",")).map(String::trim)
+				.collect(Collectors.toList());
 		try {
 			URL url = URI.create(urlString).toURL();
 			final String host = url.getHost();
@@ -948,10 +949,10 @@ public final class WebUtility {
 	}
 
 	/**
-	 * Makes a user the signed in user of a session, and of the request thread
-	 * that signs them in. A filter that signs a request in after the request
-	 * started, with an access key or a token, uses it so the rest of that request
-	 * runs as the user.
+	 * Makes a user the signed in user of a session, and of the request thread that
+	 * signs them in. A filter that signs a request in after the request started,
+	 * with an access key or a token, uses it so the rest of that request runs as
+	 * the user.
 	 *
 	 * @param session the session being signed in
 	 * @param user    the user
