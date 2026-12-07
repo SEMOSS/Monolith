@@ -53,7 +53,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.project.api.IProject;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.AuditTargetType;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.web.services.util.WebUtility;
@@ -61,6 +64,8 @@ import prerna.web.services.util.WebUtility;
 public class PublicHomeCheckFilter implements Filter {
 
 	private static final Logger classLogger = LogManager.getLogger(PublicHomeCheckFilter.class);
+
+	private static final String PUBLISH_PORTAL_OPERATION = "publish portal";
 
 	// larger than the 8KB this used to read in, which measured faster for the file
 	// sizes a portal serves
@@ -112,6 +117,31 @@ public class PublicHomeCheckFilter implements Filter {
 			return; // Access denied
 		}
 
+		try (PlatformOperation operation = PlatformOperation.begin(PUBLISH_PORTAL_OPERATION)) {
+			publishAndServe(projectId, fullUrl, realPath, publicHomeFolder, context, request, response, arg2);
+		}
+	}
+
+	/**
+	 * Publishes the project's portal when it needs it and serves the file asked
+	 * for. The visitor has passed the security checks, and a project with a login
+	 * page of its own is served to signed out visitors, so this runs as a platform
+	 * operation.
+	 *
+	 * @param projectId        the project whose portal is asked for
+	 * @param fullUrl          the full url of the request
+	 * @param realPath         the folder the web application is deployed in
+	 * @param publicHomeFolder the name of the public home folder
+	 * @param context          the servlet context
+	 * @param request          the request
+	 * @param response         the response
+	 * @param arg2             the filter chain
+	 * @throws IOException      when the file cannot be written to the response
+	 * @throws ServletException when serving the file fails
+	 */
+	private void publishAndServe(String projectId, String fullUrl, String realPath, String publicHomeFolder,
+			ServletContext context, HttpServletRequest request, HttpServletResponse response, FilterChain arg2)
+			throws IOException, ServletException {
 		// Load project
 		IProject project = Utility.getProject(projectId);
 		if (project == null) {
@@ -181,29 +211,39 @@ public class PublicHomeCheckFilter implements Filter {
 	}
 
 	/**
-	 * Perform security checks for project access
-	 * 
-	 * @param projectId
-	 * @param session
-	 * @param response
-	 * @return
-	 * @throws IOException
+	 * Decides whether the visitor gets the project's portal. A signed in user gets
+	 * it when they can view the project now: it is public, or they have a grant in
+	 * effect on it, given to them directly or to a team they are in. A signed out
+	 * visitor, with no session or no user in it, gets it only when the project has
+	 * a login page of its own, for them to sign in there. Anyone else is refused,
+	 * and the refusal is recorded in the audit trail.
+	 *
+	 * @param projectId the project whose portal is asked for
+	 * @param session   the visitor's session, or null when they have none
+	 * @param request   the request
+	 * @param response  the response, which gets the refusal
+	 * @return true when the visitor may have the portal
+	 * @throws IOException when the refusal cannot be written
 	 */
 	private boolean performSecurityChecks(String projectId, HttpSession session, HttpServletRequest request,
 			HttpServletResponse response) throws IOException {
-		if (!SecurityProjectUtils.projectIsGlobal(projectId)) {
-			if (session != null) {
-				User user = (User) session.getAttribute(Constants.SESSION_USER);
-				if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
-					sendError(request, response, HttpServletResponse.SC_FORBIDDEN,
-							"You do not have access to this project.");
-					return false;
-				}
-			} else {
-				sendError(request, response, HttpServletResponse.SC_FORBIDDEN,
-						"You must be logged in to access this project.");
-				return false;
+		User user = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
+		if (user == null || user.getLogins().isEmpty()) {
+			if (SecurityProjectUtils.projectHasCustomLogin(projectId)) {
+				return true;
 			}
+			prerna.usertracking.UserAuditTrailUtils.recordFailure(null, AuditEventType.PROJECT_VIEW,
+					AuditTargetType.PROJECT, projectId,
+					new IllegalAccessException("Project access requires authentication"), 403);
+			sendError(request, response, HttpServletResponse.SC_FORBIDDEN,
+					"You must be logged in to access this project.");
+			return false;
+		}
+		if (SecurityProjectUtils.getCurrentUserProjectLevel(user, projectId) == null) {
+			prerna.usertracking.UserAuditTrailUtils.recordFailure(user, AuditEventType.PROJECT_VIEW,
+					AuditTargetType.PROJECT, projectId, new IllegalAccessException("Project access denied"), 403);
+			sendError(request, response, HttpServletResponse.SC_FORBIDDEN, "You do not have access to this project.");
+			return false;
 		}
 		return true;
 	}

@@ -68,17 +68,22 @@ import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.model.ModelPixelInvoker;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
+import prerna.engine.impl.model.message.GoogleInteractionsState;
 import prerna.engine.impl.model.openai.OpenAIChatCompletionsHelper;
+import prerna.engine.impl.model.openai.OpenAIChatCompletionsStream;
 import prerna.engine.impl.model.openai.OpenAIEmbeddingsHelper;
 import prerna.engine.impl.model.openai.OpenAIImagesHelper;
 import prerna.engine.impl.model.openai.OpenAIModelsHelper;
 import prerna.engine.impl.model.openai.OpenAIResponsesHelper;
+import prerna.engine.impl.model.openai.OpenAIResponsesStream;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
+import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.sablecc2.comm.PixelJobManager;
@@ -91,7 +96,7 @@ import prerna.web.services.util.WebUtility;
 @PermitAll
 public class OpenAIEndpoints {
 
-	private static final Logger classLogger = LogManager.getLogger(NameServer.class);
+	private static final Logger classLogger = LogManager.getLogger(OpenAIEndpoints.class);
 
 	private static final String ERROR_TYPE = "errorType";
 	private static final String INSIGHT_NOT_FOUND = "INSIGHT_NOT_FOUND";
@@ -212,6 +217,9 @@ public class OpenAIEndpoints {
 		if (roomId == null) {
 			roomId = (String) request.getAttribute("roomId");
 		}
+		if (roomId == null) {
+			roomId = resolveRoomIdFromCodexHeaders(request);
+		}
 		// room name gets updated during parsing of full prompt
 		room = RoomUtils.createRoomIfNotExists(roomId, insight, engine, null);
 		// this is if you are passing full prompt but want us to maintain the history
@@ -223,14 +231,24 @@ public class OpenAIEndpoints {
 		final Insight FINAL_INSIGHT = insight;
 		final Room FINAL_ROOM = room;
 
-		dataMap.put(AbstractModelEngine.FULL_PROMPT, fullPrompt);
+		try {
+			dataMap.put(AbstractModelEngine.FULL_PROMPT, restoreInteractions(engine, room, dataMap, fullPrompt));
+		} catch (IOException | IllegalArgumentException e) {
+			return ModelPixelExecutor.errorResponse(e instanceof IOException ? 500 : 400,
+					"Unable to restore Google Interactions history: " + e.getMessage());
+		}
 		dataMap.put(AbstractModelEngine.APPEND_FULL_PROMPT, appendFullPrompt);
 
 		if (!isStreamingRequest) {
 			AskModelEngineResponse llmResponse;
 			try {
-				llmResponse = ModelPixelInvoker.askModelSync(engine, FINAL_INSIGHT, FINAL_ROOM, dataMap);
+				llmResponse = ModelPixelExecutor.askModelSync(engine, FINAL_INSIGHT, FINAL_ROOM, dataMap);
+				preserveInteractions(FINAL_ROOM, dataMap, llmResponse);
 			} catch (Exception e) {
+				ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
+				if (refusal != null) {
+					return usageLimitResponse(refusal);
+				}
 				classLogger.error("Chat completions synchronous model call failed for engine '{}'", engineId, e);
 				return ModelPixelExecutor.errorResponse(400, e.getMessage());
 			}
@@ -239,6 +257,10 @@ public class OpenAIEndpoints {
 					llmResponse);
 			return WebUtility.getResponse(processedResposne, 200);
 		} else {
+			ModelUsageLimitException refusal = ModelPixelExecutor.checkUsageLimitsBeforeStream(user, engine);
+			if (refusal != null) {
+				return usageLimitResponse(refusal);
+			}
 			classLogger.info("Starting streaming response for model: {}", engineId);
 			return Response.ok().header("Content-Type", "text/event-stream").header("Cache-Control", "no-cache")
 					.header("Connection", "keep-alive").entity(new StreamingOutput() {
@@ -253,8 +275,14 @@ public class OpenAIEndpoints {
 								// Execute model request but get job ID so can poll for partial responses
 								jobId = ModelPixelInvoker.startAsyncModelRequest(engine, FINAL_INSIGHT, FINAL_ROOM,
 										dataMap, SESSION_ID);
-								OpenAIChatCompletionsHelper.streamJobToWriter(engineId, messageId, creationTimestamp,
-										jobId, writer);
+								new OpenAIChatCompletionsStream(engineId, messageId, creationTimestamp, jobId) {
+									@Override
+									protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
+											throws IOException {
+										return preserveInteractionsChunk(FINAL_ROOM, dataMap, chunk) ? false
+												: super.writeChunk(chunk, sink);
+									}
+								}.streamToWriter(writer);
 							} catch (IOException ioe) {
 								final String capturedJobId = jobId;
 								if (!WebUtility.handleStreamingException(ioe, classLogger, engineId, capturedJobId,
@@ -374,22 +402,107 @@ public class OpenAIEndpoints {
 
 		ModelPixelInvoker.initializeThreadStore(insight, SESSION_ID, JOB_ID);
 
-		dataMap.put(AbstractModelEngine.FULL_PROMPT, messages);
+		try {
+			dataMap.put(AbstractModelEngine.FULL_PROMPT, restoreInteractions(engine, room, dataMap, messages));
+		} catch (IOException | IllegalArgumentException e) {
+			return ModelPixelExecutor.errorResponse(e instanceof IOException ? 500 : 400,
+					"Unable to restore Google Interactions history: " + e.getMessage());
+		}
 
 		if (!isStreamingRequest) {
 			try {
-				AskModelEngineResponse llmResponse = ModelPixelInvoker.askModelSync(engine, insight, room, dataMap);
+				AskModelEngineResponse llmResponse = ModelPixelExecutor.askModelSync(engine, insight, room, dataMap);
+				preserveInteractions(room, dataMap, llmResponse);
 
 				Map<String, Object> processedResponse = OpenAIResponsesHelper.processAskModelEngineResponse(engineId,
 						llmResponse);
 				return WebUtility.getResponse(processedResponse, 200);
 			} catch (Exception e) {
+				ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
+				if (refusal != null) {
+					return usageLimitResponse(refusal);
+				}
 				classLogger.error("Responses synchronous model call failed for engine '{}'", engineId, e);
 				return ModelPixelExecutor.errorResponse(400, e.getMessage());
 			}
 		} else {
+			ModelUsageLimitException refusal = ModelPixelExecutor.checkUsageLimitsBeforeStream(user, engine);
+			if (refusal != null) {
+				return usageLimitResponse(refusal);
+			}
 			return handleStreamingResponse(engine, insight, room, dataMap, SESSION_ID, JOB_ID, engineId);
 		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> restoreInteractions(IModelEngine engine, Room room,
+			Map<String, Object> parameters, Object prompt) throws IOException {
+		if (!(prompt instanceof List<?> list)) {
+			throw new IllegalArgumentException("Conversation history must be a list of messages");
+		}
+		List<Map<String, Object>> messages = new ArrayList<>();
+		for (Object item : list) {
+			if (!(item instanceof Map<?, ?>)) {
+				throw new IllegalArgumentException("Each conversation message must be an object");
+			}
+			Map<String, Object> message = new HashMap<>((Map<String, Object>) item);
+			message.remove(GoogleInteractionsState.KEY);
+			messages.add(message);
+		}
+		// Google Interactions replay is a Vertex-only feature. Only set the flag and
+		// run the sidecar for Vertex engines; any other engine (OpenAI, Anthropic, ...)
+		// must not get the parameter, or it leaks to that provider's API through the
+		// OpenAI-compatibility endpoint and the request is rejected.
+		boolean isVertex = engine.getModelType() == ModelTypeEnum.VERTEX;
+		boolean replay = isVertex && engine.keepInputOutput() && engine.keepsConversationHistory()
+				&& !"false".equalsIgnoreCase(String.valueOf(parameters.get("use_history")));
+		if (isVertex) {
+			parameters.put("google_interactions_replay_available", replay);
+		}
+		if (replay) {
+			ThoughtSignatureSidecar.restoreInteractions(room.getRoomFolderPath(), messages);
+		}
+		return messages;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static void preserveInteractions(Room room, Map<String, Object> parameters, AskModelEngineResponse response)
+			throws IOException {
+		Object state = response.getMetadata() == null ? null : response.getMetadata().get(GoogleInteractionsState.KEY);
+		if (state == null) {
+			return;
+		}
+		Map<String, Object> wire = OpenAIChatCompletionsHelper.processAskModelEngineResponse("", response);
+		Map<String, Object> choice = ((List<Map<String, Object>>) wire.get("choices")).getFirst();
+		preserveInteractions(room, parameters, (Map<String, Object>) choice.get("message"), state);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static void preserveInteractions(Room room, Map<String, Object> parameters, Map<String, Object> assistant,
+			Object state) throws IOException {
+		// Non-Vertex engines never carry this flag (restoreInteractions only sets it
+		// for
+		// Vertex), so there is nothing to preserve: skip cleanly rather than error.
+		if (!parameters.containsKey("google_interactions_replay_available")) {
+			return;
+		}
+		if (!Boolean.TRUE.equals(parameters.get("google_interactions_replay_available"))) {
+			throw new IOException("Room retention settings prevent preserving Google Interactions history");
+		}
+		ThoughtSignatureSidecar.appendInteraction(room.getRoomFolderPath(),
+				(List<Map<String, Object>>) parameters.get(AbstractModelEngine.FULL_PROMPT), assistant, state);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static boolean preserveInteractionsChunk(Room room, Map<String, Object> parameters,
+			Map<String, Object> chunk) throws IOException {
+		if (!GoogleInteractionsState.KEY.equals(chunk.get("stream_type"))) {
+			return false;
+		}
+		Map<String, Object> data = (Map<String, Object>) chunk.get("data");
+		preserveInteractions(room, parameters, (Map<String, Object>) data.get("assistant"),
+				data.get(GoogleInteractionsState.KEY));
+		return true;
 	}
 
 	private String resolveRoomIdFromCodexHeaders(HttpServletRequest request) {
@@ -430,18 +543,26 @@ public class OpenAIEndpoints {
 								new OutputStreamWriter(output, StandardCharsets.UTF_8))) {
 							jobId = ModelPixelInvoker.startAsyncModelRequest(engine, FINAL_INSIGHT, FINAL_ROOM,
 									FINAL_DATA_MAP, FINAL_SESSION_ID);
-							OpenAIResponsesHelper.streamJobToWriter(FINAL_ENGINE_ID, responseId, creationTimestamp,
-									jobId, writer);
+							new OpenAIResponsesStream(FINAL_ENGINE_ID, responseId, creationTimestamp, jobId) {
+								@Override
+								protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
+										throws IOException {
+									return preserveInteractionsChunk(FINAL_ROOM, FINAL_DATA_MAP, chunk) ? false
+											: super.writeChunk(chunk, sink);
+								}
+							}.streamToWriter(writer);
 						} catch (IOException ioe) {
 							final String capturedJobId = jobId;
 							if (!WebUtility.handleStreamingException(ioe, classLogger, FINAL_ENGINE_ID, capturedJobId,
 									() -> PixelJobManager.getManager().interruptThread(capturedJobId))) {
 								classLogger.error("I/O error processing responses streaming for engine '{}'",
 										FINAL_ENGINE_ID, ioe);
+								throw new WebApplicationException(ioe, 500);
 							}
 						} catch (Exception e) {
 							classLogger.error("Error processing responses streaming for engine '{}'", FINAL_ENGINE_ID,
 									e);
+							throw new WebApplicationException(e, 500);
 						}
 					}
 				}).build();
@@ -561,15 +682,23 @@ public class OpenAIEndpoints {
 
 		if (!isStreamingRequest) {
 			try {
-				AskModelEngineResponse<?> llmResponse = ModelPixelInvoker.askModelSync(engine, insight, room, dataMap);
+				AskModelEngineResponse<?> llmResponse = ModelPixelExecutor.askModelSync(engine, insight, room, dataMap);
 				long createdAt = Instant.now().getEpochSecond();
 				Map<String, Object> responseMap = OpenAIImagesHelper.buildNonStreamingResponse(createdAt, llmResponse);
 				return WebUtility.getResponse(responseMap, 200);
 			} catch (Exception e) {
+				ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
+				if (refusal != null) {
+					return usageLimitResponse(refusal);
+				}
 				classLogger.error("Images synchronous model call failed for engine '{}'", engineId, e);
 				return ModelPixelExecutor.errorResponse(400, e.getMessage());
 			}
 		} else {
+			ModelUsageLimitException refusal = ModelPixelExecutor.checkUsageLimitsBeforeStream(user, engine);
+			if (refusal != null) {
+				return usageLimitResponse(refusal);
+			}
 			return handleImagesStreamingResponse(engine, insight, room, dataMap, SESSION_ID, JOB_ID, engineId,
 					OUTPUT_FORMAT, QUALITY, SIZE);
 		}
@@ -726,8 +855,12 @@ public class OpenAIEndpoints {
 		if (!isStreamingRequest) {
 			AskModelEngineResponse llmResponse;
 			try {
-				llmResponse = ModelPixelInvoker.askModelSync(engine, insight, room, dataMap);
+				llmResponse = ModelPixelExecutor.askModelSync(engine, insight, room, dataMap);
 			} catch (Exception e) {
+				ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
+				if (refusal != null) {
+					return usageLimitResponse(refusal);
+				}
 				classLogger.error("Model completion synchronous call failed for engine '{}'", engineId, e);
 				return ModelPixelExecutor.errorResponse(400, e.getMessage());
 			}
@@ -781,6 +914,10 @@ public class OpenAIEndpoints {
 
 			return WebUtility.getResponse(llmResponseMap, 200);
 		} else {
+			ModelUsageLimitException refusal = ModelPixelExecutor.checkUsageLimitsBeforeStream(user, engine);
+			if (refusal != null) {
+				return usageLimitResponse(refusal);
+			}
 			// fake streaming implementation!!
 			final String messageId = "chatcmpl-" + GUID.v7().toUUID().toString();
 			final long creationTimestamp = Instant.now().getEpochSecond();
@@ -904,8 +1041,12 @@ public class OpenAIEndpoints {
 					"Bad Request: The 'data' parameter is missing the required 'model' field.");
 		}
 
-		List<String> stringsToEncode = (List<String>) dataMap.remove("input");
-		if (stringsToEncode == null || stringsToEncode.isEmpty()) {
+		List<String> stringsToEncode = embeddingInputs(dataMap.remove("input"));
+		if (stringsToEncode == null) {
+			return ModelPixelExecutor.errorResponse(400,
+					"Bad Request: The 'input' field must be a string or a list of strings.");
+		}
+		if (stringsToEncode.isEmpty()) {
 			return ModelPixelExecutor.errorResponse(400,
 					"Bad Request: The 'data' parameter is missing the required 'input' field.");
 		}
@@ -953,6 +1094,10 @@ public class OpenAIEndpoints {
 		try {
 			embeddingsResponse = engine.embeddings(stringsToEncode, insight, dataMap);
 		} catch (Exception e) {
+			ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
+			if (refusal != null) {
+				return usageLimitResponse(refusal);
+			}
 			classLogger.error("Embeddings call failed for engine '{}'", engineId, e);
 			return ModelPixelExecutor.errorResponse(400, e.getMessage());
 		}
@@ -1011,4 +1156,50 @@ public class OpenAIEndpoints {
 		return WebUtility.getResponse(model, 200);
 	}
 
+	/**
+	 * The response for a call a usage limit refused, with an OpenAI error body
+	 * whose {@code type} and {@code code} are from
+	 * {@link ModelPixelExecutor#usageLimitCode}.
+	 *
+	 * @param refusal the refusal
+	 * @return the response
+	 */
+	private static Response usageLimitResponse(ModelUsageLimitException refusal) {
+		String code = ModelPixelExecutor.usageLimitCode(refusal);
+		Map<String, Object> error = new HashMap<>();
+		error.put("message", refusal.getMessage());
+		error.put("type", code);
+		error.put("code", code);
+		Map<String, Object> body = new HashMap<>();
+		body.put("error", error);
+		body.put(Constants.ERROR_MESSAGE, refusal.getMessage());
+		return ModelPixelExecutor.usageLimitResponse(refusal, body);
+	}
+
+	/**
+	 * Reads an embeddings {@code input}, which is one string or a list of strings.
+	 *
+	 * @param input the request's input value
+	 * @return the strings to embed, empty when there are none, or null for an input
+	 *         of any other type
+	 */
+	private static List<String> embeddingInputs(Object input) {
+		if (input == null) {
+			return List.of();
+		}
+		if (input instanceof String text) {
+			return new ArrayList<>(List.of(text));
+		}
+		if (!(input instanceof List<?> items)) {
+			return null;
+		}
+		List<String> strings = new ArrayList<>();
+		for (Object item : items) {
+			if (!(item instanceof String text)) {
+				return null;
+			}
+			strings.add(text);
+		}
+		return strings;
+	}
 }

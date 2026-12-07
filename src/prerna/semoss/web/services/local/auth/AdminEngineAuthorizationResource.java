@@ -30,7 +30,6 @@ package prerna.semoss.web.services.local.auth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -48,22 +47,24 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityQueryUtils;
-import prerna.auth.utils.SecurityUpdateUtils;
+import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.auth.utils.reactors.admin.AdminMyEnginesReactor;
+import prerna.engine.impl.SmssEditCopy;
 import prerna.graph.utility.MsGraphUtility;
+import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.om.Insight;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.semoss.web.services.local.EngineRouteResource;
 import prerna.semoss.web.services.local.ResourceUtility;
 import prerna.util.Constants;
-import prerna.util.SocialPropertiesUtil;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/admin/engine")
@@ -71,6 +72,11 @@ import prerna.web.services.util.WebUtility;
 public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 
 	private static final Logger classLogger = LogManager.getLogger(AdminEngineAuthorizationResource.class);
+	/**
+	 * The form field for a model usage limit, as JSON, empty for no limit defined.
+	 * An edit without it keeps the person's limit.
+	 */
+	private static final String USAGE_LIMIT = "usageLimit";
 
 	@Context
 	protected ServletContext context;
@@ -89,7 +95,10 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			@QueryParam("filterWord") String searchTerm, @QueryParam("limit") Integer limit,
 			@QueryParam("offset") Integer offset, @QueryParam("metaKeys") List<String> metaKeys,
 //			@QueryParam("metaFilters") Map<String, Object> metaFilters,
-			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking) {
+			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking,
+			@QueryParam("permissionUser") String permissionUser,
+			@QueryParam("effectivePermissions") List<Integer> effectivePermissions,
+			@QueryParam("createdBy") String createdBy, @QueryParam("createdByMe") Boolean createdByMe) {
 		engineFilter = WebUtility.inputSanitizer(engineFilter);
 		engineTypes = WebUtility.inputSanitizer(engineTypes);
 		metaKeys = WebUtility.inputSanitizer(metaKeys);
@@ -163,6 +172,31 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			GenRowStruct struct = new GenRowStruct();
 			struct.add(new NounMetadata(includeUserTracking, PixelDataType.BOOLEAN));
 			reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
+		}
+
+		if (permissionUser != null && !permissionUser.trim().isEmpty()) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(permissionUser.trim(), PixelDataType.CONST_STRING));
+			reactor.getNounStore().addNoun("permissionUser", struct);
+		}
+		if (effectivePermissions != null && !effectivePermissions.isEmpty()) {
+			GenRowStruct struct = new GenRowStruct();
+			for (Integer permission : effectivePermissions) {
+				struct.add(new NounMetadata(permission, PixelDataType.CONST_INT));
+			}
+			reactor.getNounStore().addNoun("effectivePermissions", struct);
+		}
+		if (createdBy != null && !createdBy.trim().isEmpty()) {
+			GenRowStruct struct = new GenRowStruct();
+			for (Object creator : new Gson().fromJson(createdBy, List.class)) {
+				struct.add(new NounMetadata(creator, PixelDataType.MAP));
+			}
+			reactor.getNounStore().addNoun("createdBy", struct);
+		}
+		if (createdByMe != null) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(createdByMe, PixelDataType.BOOLEAN));
+			reactor.getNounStore().addNoun("createdByMe", struct);
 		}
 
 		NounMetadata outputNoun = reactor.execute();
@@ -258,6 +292,36 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
 		}
 
+		if (parameterMap.containsKey("permissionUser") && parameterMap.get("permissionUser") != null
+				&& parameterMap.get("permissionUser").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(parameterMap.get("permissionUser")[0].trim(), PixelDataType.CONST_STRING));
+			reactor.getNounStore().addNoun("permissionUser", struct);
+		}
+		if (parameterMap.containsKey("effectivePermissions") && parameterMap.get("effectivePermissions") != null
+				&& parameterMap.get("effectivePermissions").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			for (String permission : parameterMap.get("effectivePermissions")) {
+				struct.add(new NounMetadata(Integer.valueOf(permission.trim()), PixelDataType.CONST_INT));
+			}
+			reactor.getNounStore().addNoun("effectivePermissions", struct);
+		}
+		if (parameterMap.containsKey("createdBy") && parameterMap.get("createdBy") != null
+				&& parameterMap.get("createdBy").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			for (Object creator : new Gson().fromJson(parameterMap.get("createdBy")[0], List.class)) {
+				struct.add(new NounMetadata(creator, PixelDataType.MAP));
+			}
+			reactor.getNounStore().addNoun("createdBy", struct);
+		}
+		if (parameterMap.containsKey("createdByMe") && parameterMap.get("createdByMe") != null
+				&& parameterMap.get("createdByMe").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(Boolean.parseBoolean(parameterMap.get("createdByMe")[0].trim()),
+					PixelDataType.BOOLEAN));
+			reactor.getNounStore().addNoun("createdByMe", struct);
+		}
+
 		NounMetadata outputNoun = reactor.execute();
 		return WebUtility.getResponse(outputNoun.getValue(), 200);
 	}
@@ -346,7 +410,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.grantAllEngines(userId, permission, isAddNew, engineTypes, user);
+			adminUtils.grantAllEngines(userId, AccessPermissionEnum.require(permission), isAddNew, engineTypes, user);
 		} catch (Exception e) {
 			classLogger.error("Failed to grant all engines.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -385,7 +449,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.grantNewUsersEngineAccess(engineId, permission, user, endDate);
+			adminUtils.grantNewUsersEngineAccess(engineId, AccessPermissionEnum.require(permission), user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to grant new users engine access.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -402,8 +466,9 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Get the engine users and their permissions
-	 * 
+	 * Get the engine users and their permissions. On a model, each row has its
+	 * {@code usage_limit}.
+	 *
 	 * @param request
 	 * @param engineId
 	 * @param userId
@@ -447,8 +512,168 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Add a user to a engine
-	 * 
+	 * Lists the apps and engines an engine gives a permission to, in admin mode.
+	 * An app's custom reactors, or another engine's own code, use the permission
+	 * in place of the signed in user's own.
+	 *
+	 * @param request  the request, whose session holds the admin
+	 * @param engineId the engine
+	 * @return one entry for each app or engine, with its id, catalog type
+	 *         ({@code PROJECT} for an app) and name, its level and end date and, on
+	 *         a model, its App Limit or Engine Limit; 403 for a user who is not an
+	 *         admin
+	 */
+	@GET
+	@Produces("application/json")
+	@Path("getEngineGranteePermissions")
+	public Response getEngineGranteePermissions(@Context HttpServletRequest request,
+			@QueryParam("engineId") String engineId) {
+		String id = WebUtility.inputSanitizer(engineId);
+		return ResourceUtility.respondAsAdmin(request,
+				"list the apps and engines engine " + id + " gives a permission to", SecurityAdminUtils::getInstance,
+				(user, adminUtils) -> adminUtils.getEngineGranteePermissions(id));
+	}
+
+	/**
+	 * Gives an app or another engine a permission on any engine, or changes the
+	 * one it has, in admin mode. On a model the App Limit or Engine Limit is sent
+	 * as {@code usageLimit} (JSON, empty for no limit defined); without it the
+	 * grantee keeps the limit it has.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code engineId}, {@code granteeEngineId},
+	 *                {@code granteeEngineType} (the grantee's catalog type,
+	 *                {@code PROJECT} for an app), {@code permission} (READ_ONLY or
+	 *                EDIT), and optionally {@code endDate} and {@code usageLimit}
+	 * @return 200 when the permission is saved, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an admin
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("setEngineGranteePermission")
+	public Response setEngineGranteePermission(@Context HttpServletRequest request,
+			MultivaluedMap<String, String> form) {
+		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
+		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
+		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		boolean givesUsageLimit = form.containsKey(USAGE_LIMIT);
+		String usageLimit = form.getFirst(USAGE_LIMIT);
+		return ResourceUtility.respondAsAdmin(request,
+				"give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to engine "
+						+ engineId,
+				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
+					String level = AccessPermissionEnum.require(permission);
+					if (givesUsageLimit) {
+						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level,
+								user, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
+					} else {
+						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level,
+								user, endDate);
+					}
+					Map<String, Object> ret = new HashMap<>();
+					ret.put("success", true);
+					return ret;
+				});
+	}
+
+	/**
+	 * Takes away the permission an engine gives an app or another engine, in admin
+	 * mode. On a model the grantee's App Limit or Engine Limit goes with it.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code engineId}, {@code granteeEngineId} and
+	 *                {@code granteeEngineType}
+	 * @return 200 when the permission is taken away, 400 with the reason when it
+	 *         cannot be, and 403 for a user who is not an admin
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("removeEngineGranteePermission")
+	public Response removeEngineGranteePermission(@Context HttpServletRequest request,
+			MultivaluedMap<String, String> form) {
+		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
+		return ResourceUtility.respondAsAdmin(request,
+				"take away the access of " + granteeEngineType + " " + granteeEngineId + " to engine " + engineId,
+				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
+					adminUtils.removeEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, user);
+					Map<String, Object> ret = new HashMap<>();
+					ret.put("success", true);
+					return ret;
+				});
+	}
+
+	/**
+	 * Saves new smss content for any engine, in admin mode, and opens the engine
+	 * again with it. A changed {@code ENGINE_DISPLAY_NAME} is saved to the security
+	 * database in admin mode too. The owner's endpoint is
+	 * {@code /e-<engineId>/updateSmssFile}.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code engineId}, {@code smss}, the new content of the file,
+	 *                and {@code smssHash}, the hash that came with the copy edited
+	 * @return 200 with the new {@code smssHash} when the content is saved, 400 with
+	 *         the reason when it cannot be, 403 for a user who is not an admin, and
+	 *         409 with {@code errorCode} {@code SMSS_CHANGED} when the smss changed
+	 *         since that copy was read
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("updateSmssFile")
+	public Response updateSmssFile(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		String requestedId = WebUtility.inputSanitizer(form.getFirst("engineId"));
+		String engineId = WebUtility.safePathSegment(requestedId);
+		String smss = form.getFirst("smss");
+		String smssHash = form.getFirst(SmssEditCopy.SMSS_HASH);
+		return ResourceUtility.respondAsAdmin(request, "update the smss of engine " + requestedId,
+				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
+					if (engineId == null || !SecurityEngineUtils.engineExists(engineId)) {
+						throw new IllegalArgumentException("Engine " + requestedId + " does not exist");
+					}
+					return EngineRouteResource.saveSmssFile(user, adminUtils, engineId, smss, smssHash);
+				});
+	}
+
+	/**
+	 * Saves changes to some of the smss values of any engine, in admin mode, and
+	 * opens the engine again with them. A changed key keeps its place in the smss,
+	 * a new key goes at the end, and every other line stays as it is. The owner's
+	 * endpoint is {@code /e-<engineId>/updateSmssValues}.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code engineId}; {@code changes}, a JSON array in the order
+	 *                the changes are applied, each a {@code key} with its new
+	 *                {@code value} or with {@code "remove": true}; and
+	 *                {@code smssHash}, the hash that came with the copy read
+	 * @return 200 with the new {@code smssHash} when the changes are saved, 400 with
+	 *         the reason when they cannot be, 403 for a user who is not an admin,
+	 *         and 409 with {@code errorCode} {@code SMSS_CHANGED} when the smss
+	 *         changed since that copy was read
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("updateSmssValues")
+	public Response updateSmssValues(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		String requestedId = WebUtility.inputSanitizer(form.getFirst("engineId"));
+		String engineId = WebUtility.safePathSegment(requestedId);
+		String changes = form.getFirst(SmssEditCopy.CHANGES);
+		String smssHash = form.getFirst(SmssEditCopy.SMSS_HASH);
+		return ResourceUtility.respondAsAdmin(request, "update the smss values of engine " + requestedId,
+				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
+					if (engineId == null || !SecurityEngineUtils.engineExists(engineId)) {
+						throw new IllegalArgumentException("Engine " + requestedId + " does not exist");
+					}
+					return EngineRouteResource.saveSmssValues(user, adminUtils, engineId, changes, smssHash);
+				});
+	}
+
+	/**
+	 * Add a user to a engine. A model's usage limit is sent as {@code usageLimit}
+	 * (JSON, empty for no limit defined); without it the person gets no limit.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -476,40 +701,9 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
-		String usageRestriction = form.containsKey("usageRestriction")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageRestriction"))
-				: null;
-		String usageFrequency = form.containsKey("usageFrequency")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageFrequency"))
-				: null;
-		int maxTokens = 0;
-		String maxTokensStr = WebUtility.inputSanitizer(request.getParameter("maxTokens"));
-		if (maxTokensStr != null && !(maxTokensStr = maxTokensStr.trim()).isEmpty()) {
-			// must be a valid integer
-			try {
-				maxTokens = Integer.parseInt(maxTokensStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to add engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxTokens must be a valid integer value");
-				return WebUtility.getResponse(ret, 400);
-			}
-		}
-		double maxResponseTime = 0.0;
-		String maxResponseTimeStr = WebUtility.inputSanitizer(request.getParameter("maxResponseTime"));
-		if (maxResponseTimeStr != null && !(maxResponseTimeStr = maxResponseTimeStr.trim()).isEmpty()) {
-			// must be a valid double
-			try {
-				maxResponseTime = Double.parseDouble(maxResponseTimeStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to add engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxResponseTime must be a valid double value");
-				return WebUtility.getResponse(ret, 400);
-			}
-		}
-
 		try {
-			adminUtils.addEngineUser(newUserId, engineId, permission, user, endDate, usageRestriction, usageFrequency,
-					maxTokens, maxResponseTime);
+			adminUtils.addEngineUser(newUserId, engineId, AccessPermissionEnum.require(permission), user, endDate,
+					SecurityModelUsageLimitUtils.readJson(form.getFirst(USAGE_LIMIT)));
 		} catch (Exception e) {
 			classLogger.error("Failed to add engine user permission.", e);
 			ret.put(Constants.ERROR_MESSAGE, e.getMessage());
@@ -523,8 +717,10 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Add user permissions in bulk to a engine
-	 * 
+	 * Add user permissions in bulk to a engine. Each row of {@code userpermissions}
+	 * can carry a model's usage limit as {@code usageLimit}; a row without it gives
+	 * no limit.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -547,33 +743,13 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		boolean graphApi = Boolean
-				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_lookup"));
-
 		// adding user permissions in bulk
 		List<Map<String, Object>> permission = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
 		try {
-			// if we are doing the grpah api
-			// then the users might not already exist in the security db
-			if (graphApi) {
-				// filter out users that already exist
-				List<Map<String, Object>> filteredUsers = permission.stream()
-						.filter(map -> !SecurityQueryUtils.checkUserExist((String) map.get(Constants.MAP_USERID)))
-						.collect(Collectors.toList());
-				if (filteredUsers != null && !filteredUsers.isEmpty()) {
-					AccessToken token = null;
-					// Add new users to OAuth if they don't exist
-					for (Map<String, Object> map : filteredUsers) {
-						token = new AccessToken();
-						token.setId((String) map.get(Constants.MAP_USERID));
-						token.setEmail((String) map.get(Constants.MAP_EMAIL));
-						token.setName((String) map.get(Constants.MAP_NAME));
-						token.setProvider(
-								AuthProvider.getProviderFromString((String) map.get(AuthProvider.MICROSOFT.name())));
-						token.setUsername((String) map.get(Constants.MAP_USERNAME));
-						SecurityUpdateUtils.addOAuthUser(token);
-					}
-				}
+			AccessPermissionEnum.requireEach(permission);
+			// users picked from the Microsoft directory may not be in the security db yet
+			if (MicrosoftGraphUserLookup.isEnabled()) {
+				MicrosoftGraphUserLookup.addMissingUsers(user, permission);
 			}
 			adminUtils.addEngineUserPermissions(engineId, permission, user);
 		} catch (Exception e) {
@@ -620,7 +796,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.addAllEngineUsers(engineId, permission, user, endDate);
+			adminUtils.addAllEngineUsers(engineId, AccessPermissionEnum.require(permission), user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to add all users.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -637,8 +813,10 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Edit user permission for a engine
-	 * 
+	 * Edit user permission for a engine. A model's usage limit is sent as
+	 * {@code usageLimit} (JSON, empty for no limit defined); a form without it,
+	 * such as a change of level only, leaves the limit as it is.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -667,40 +845,14 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
-		String usageRestriction = form.containsKey("usageRestriction")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageRestriction"))
-				: null;
-		String usageFrequency = form.containsKey("usageFrequency")
-				? WebUtility.inputSQLSanitizer(form.getFirst("usageFrequency"))
-				: null;
-		int maxTokens = 0;
-		String maxTokensStr = WebUtility.inputSanitizer(request.getParameter("maxTokens"));
-		if (maxTokensStr != null && !(maxTokensStr = maxTokensStr.trim()).isEmpty()) {
-			// must be a valid integer
-			try {
-				maxTokens = Integer.parseInt(maxTokensStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to update engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxTokens must be a valid integer value");
-				return WebUtility.getResponse(ret, 400);
-			}
-		}
-		double maxResponseTime = 0.0;
-		String maxResponseTimeStr = WebUtility.inputSanitizer(request.getParameter("maxResponseTime"));
-		if (maxResponseTimeStr != null && !(maxResponseTimeStr = maxResponseTimeStr.trim()).isEmpty()) {
-			// must be a valid double
-			try {
-				maxResponseTime = Double.parseDouble(maxResponseTimeStr);
-			} catch (NumberFormatException e) {
-				classLogger.error("Failed to update engine user permission.", e);
-				ret.put(Constants.ERROR_MESSAGE, "maxResponseTime must be a valid double value");
-				return WebUtility.getResponse(ret, 400);
-			}
-		}
-
 		try {
-			adminUtils.editEngineUserPermission(existingUserId, engineId, newPermission, user, endDate,
-					usageRestriction, usageFrequency, maxTokens, maxResponseTime);
+			newPermission = AccessPermissionEnum.require(newPermission);
+			if (form.containsKey(USAGE_LIMIT)) {
+				adminUtils.editEngineUserPermission(existingUserId, engineId, newPermission, user, endDate,
+						SecurityModelUsageLimitUtils.readJson(form.getFirst(USAGE_LIMIT)));
+			} else {
+				adminUtils.editEngineUserPermission(existingUserId, engineId, newPermission, user, endDate);
+			}
 		} catch (Exception e) {
 			classLogger.error("Failed to update engine user permission.", e);
 			ret.put(Constants.ERROR_MESSAGE, e.getMessage());
@@ -715,8 +867,11 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Edit user permission for a engine
-	 * 
+	 * Edit user permission for a engine, in bulk. Each row of
+	 * {@code userpermissions} can carry a model's usage limit as
+	 * {@code usageLimit}; a row without it keeps the person's limit, and a row
+	 * whose {@code usageLimit} is null removes it.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -743,7 +898,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 
 		List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
 		try {
-			adminUtils.editEngineUserPermissions(engineId, requests, user);
+			adminUtils.editEngineUserPermissions(engineId, AccessPermissionEnum.requireEach(requests), user);
 		} catch (Exception e) {
 			classLogger.error("Failed to update engine user permissions.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -788,7 +943,8 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.updateEngineUserPermissions(engineId, newPermission, user, endDate);
+			String level = AccessPermissionEnum.require(newPermission);
+			adminUtils.updateEngineUserPermissions(engineId, level, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to update engine user permissions.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -994,7 +1150,8 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	@Path("getEngineUsersNoCredentials")
 	public Response getEngineUsersNoCredentials(@Context HttpServletRequest request,
 			@QueryParam("engineId") String engineId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
+			@QueryParam("limit") long limit, @QueryParam("offset") long offset,
+			@QueryParam(MicrosoftGraphUserLookup.LOOKUP_PARAM) String msGraphLookup) {
 		engineId = WebUtility.inputSanitizer(engineId);
 		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
 
@@ -1011,22 +1168,21 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		boolean graphApi = Boolean
-				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_lookup"));
-
-		// if not graph api
+		// when the directory is not used
 		// then we will look at our security db
-		if (!graphApi) {
+		if (!MicrosoftGraphUserLookup.useDirectory(msGraphLookup)) {
 			List<Map<String, Object>> ret = adminUtils.getEngineUsersNoCredentials(engineId, searchTerm, limit, offset);
 			return WebUtility.getResponse(ret, 200);
 		}
 
-		String graphApiGroupId = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_groupId");
-
 		try {
 			List<Map<String, Object>> filteredUsers = MsGraphUtility.getEngineUsers(request, user, engineId, searchTerm,
-					graphApiGroupId, limit, offset, true);
+					limit, offset, true);
 			return WebUtility.getResponse(filteredUsers, 200);
+		} catch (IllegalAccessException e) {
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
 		} catch (Exception e) {
 			classLogger.error("Failed to retrieve engine users no credentials.", e);
 			Map<String, String> errorMap = new HashMap<>();
@@ -1070,6 +1226,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 			String userId = token.getId();
 			String userType = token.getProvider().toString();
+			AccessPermissionEnum.requireEach(requests);
 			adminUtils.approveEngineUserAccessRequests(userId, userType, engineId, requests, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to approve engine user access request.", e);
