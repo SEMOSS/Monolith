@@ -45,14 +45,14 @@ class AppLogStreamerTest {
 	}
 
 	@Test
-	void anEventBelongsOnlyToTheUserNamedInItsHeader() {
-		assertTrue(AppLogStreamer.isLoggedBy(HEADER, "amy@x.com"));
-		assertTrue(AppLogStreamer.isLoggedBy(HEADER, "AMY@X.COM"));
-		assertFalse(AppLogStreamer.isLoggedBy(HEADER, "bob@x.com"));
-		assertFalse(AppLogStreamer.isLoggedBy(HEADER, null));
-		assertFalse(AppLogStreamer.isLoggedBy("[ERROR] no user tag here", "amy@x.com"));
-		// a user name appearing in the message must not count as the logging user
-		assertFalse(AppLogStreamer.isLoggedBy(
-				"[ERROR] 2026-12-07 a.B:2 [user=bob@x.com] failed for [user=amy@x.com]", "amy@x.com"));
+	void anEventBelongsOnlyToTheInsightNamedInItsHeader() {
+		String header = "[ERROR] 2026-12-07 10:00:01 a.B:2 [user=amy@x.com] [insight=ins-1] boom";
+		assertTrue(AppLogStreamer.isFromInsight(header, "ins-1"));
+		assertFalse(AppLogStreamer.isFromInsight(header, "ins-2"));
+		assertFalse(AppLogStreamer.isFromInsight(header, null));
+		assertFalse(AppLogStreamer.isFromInsight("[ERROR] 2026-12-07 a.B:2 [user=amy@x.com] untagged", "ins-1"));
+		// an insight id quoted in the message must not count
+		assertFalse(AppLogStreamer.isFromInsight(
+				"[ERROR] 2026-12-07 a.B:2 [user=u] [insight=ins-2] saw [insight=ins-1]", "ins-1"));
 	}
 }
