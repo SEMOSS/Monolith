@@ -284,7 +284,8 @@ public class InsightWebsocket {
 			String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
 			User user = (User) session.getUserProperties().get(Constants.SESSION_USER);
 			return new AppLogStreamer(projectId, projectName, insightId, session.getId(),
-					user.getPrimaryLoginToken().getId());
+					user.getPrimaryLoginToken().getId(),
+					(String) session.getUserProperties().get(WSConfigurator.HTTP_SESSION_ID));
 		}
 		default:
 			return null;
