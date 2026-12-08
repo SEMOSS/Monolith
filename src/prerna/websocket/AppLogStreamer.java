@@ -33,6 +33,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -43,8 +45,9 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.logging.AppLogManager;
 
 /**
- * Tails a project's app log file and sends new lines only to the authorized
- * websocket session that requested the watch.
+ * Tails a project's app log file and sends new events only to the authorized
+ * websocket session that requested the watch, and only the events logged by that
+ * session's user.
  * <p>
  * Caller-side responsibility: {@code InsightWebsocket} must verify the
  * requesting user is a project owner before constructing this class - this
@@ -69,12 +72,20 @@ public class AppLogStreamer implements FileStreamer {
 	 */
 	private static final int MAX_LINE_CHARS = 8192;
 
+	/** Soft cap on one event (header plus stack trace) delivered as a single message. */
+	private static final int MAX_RECORD_CHARS = 32_768;
+
+	private static final Pattern RECORD_HEADER = Pattern.compile("^\\[[A-Za-z]+\\s*\\]");
+	private static final Pattern USER_FIELD = Pattern.compile("^[^\\n]*?\\[user=([^\\]]*)\\]");
+
 	private final String projectId;
 	private final String projectName;
 	private final String insightId;
 	private final String sessionId;
 	private final String userId;
 	private volatile boolean running = false;
+	private final StringBuilder pending = new StringBuilder();
+	private boolean lastHeaderMatched = false;
 
 	public AppLogStreamer(String projectId, String projectName, String insightId, String sessionId, String userId) {
 		this.projectId = projectId;
@@ -234,19 +245,67 @@ public class AppLogStreamer implements FileStreamer {
 		String complete = new String(buf, 0, lastNewline, StandardCharsets.UTF_8);
 		for (String line : complete.split("\n")) {
 			if (!line.isEmpty()) {
-				broadcastLine(line);
+				acceptLine(line);
 			}
 		}
+		flushPending();
 
 		return fromOffset + lastNewline + 1;
 	}
 
-	private void broadcastLine(String line) {
-		String toSend = line;
-		if (line.length() > MAX_LINE_CHARS) {
-			int omitted = line.length() - MAX_LINE_CHARS;
-			toSend = line.substring(0, MAX_LINE_CHARS) + " ...[truncated, " + omitted + " more chars]";
+	/**
+	 * Groups lines into events (a header plus its stack-trace/continuation lines)
+	 * and keeps only the watching user's events. The file holds every user's
+	 * activity for the app, so this is what keeps one user from seeing another's.
+	 */
+	private void acceptLine(String line) {
+		if (isRecordHeader(line)) {
+			flushPending();
+			lastHeaderMatched = isLoggedBy(line, userId);
+			if (lastHeaderMatched) {
+				pending.append(truncateLine(line));
+			}
+		} else if (lastHeaderMatched) {
+			if (pending.length() > 0) {
+				if (pending.length() < MAX_RECORD_CHARS) {
+					pending.append('\n').append(truncateLine(line));
+				}
+			} else {
+				// continuation of an event already sent in an earlier batch; the UI appends it
+				broadcastRecord(truncateLine(line));
+			}
 		}
+	}
+
+	private void flushPending() {
+		if (pending.length() > 0) {
+			broadcastRecord(pending.toString());
+			pending.setLength(0);
+		}
+	}
+
+	static boolean isRecordHeader(String line) {
+		return RECORD_HEADER.matcher(line).find();
+	}
+
+	/** Only an event that names this user in its header is theirs; untagged events are never shown. */
+	static boolean isLoggedBy(String headerLine, String userId) {
+		if (userId == null) {
+			return false;
+		}
+		Matcher m = USER_FIELD.matcher(headerLine);
+		return m.find() && userId.equalsIgnoreCase(m.group(1));
+	}
+
+	private static String truncateLine(String line) {
+		if (line.length() <= MAX_LINE_CHARS) {
+			return line;
+		}
+		int omitted = line.length() - MAX_LINE_CHARS;
+		return line.substring(0, MAX_LINE_CHARS) + " ...[truncated, " + omitted + " more chars]";
+	}
+
+	private void broadcastRecord(String toSend) {
 
 		JSONObject msg = new JSONObject();
 		msg.put("type", "app_logs");
