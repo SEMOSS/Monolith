@@ -46,8 +46,8 @@ import prerna.logging.AppLogManager;
 
 /**
  * Tails a project's app log file and sends new events only to the authorized
- * websocket session that requested the watch, and only the events logged by that
- * session's user.
+ * websocket session that requested the watch, and only the events of the insight
+ * that session is bound to.
  * <p>
  * Caller-side responsibility: {@code InsightWebsocket} must verify the
  * requesting user is a project owner before constructing this class - this
@@ -76,7 +76,7 @@ public class AppLogStreamer implements FileStreamer {
 	private static final int MAX_RECORD_CHARS = 32_768;
 
 	private static final Pattern RECORD_HEADER = Pattern.compile("^\\[[A-Za-z]+\\s*\\]");
-	private static final Pattern USER_FIELD = Pattern.compile("^[^\\n]*?\\[user=([^\\]]*)\\]");
+	private static final Pattern INSIGHT_FIELD = Pattern.compile("^[^\\n]*?\\[insight=([^\\]]*)\\]");
 
 	private final String projectId;
 	private final String projectName;
@@ -255,13 +255,13 @@ public class AppLogStreamer implements FileStreamer {
 
 	/**
 	 * Groups lines into events (a header plus its stack-trace/continuation lines)
-	 * and keeps only the watching user's events. The file holds every user's
-	 * activity for the app, so this is what keeps one user from seeing another's.
+	 * and keeps only the watching insight's events. The file holds every insight's
+	 * activity for the app, so this is what scopes the Console to what is being tested.
 	 */
 	private void acceptLine(String line) {
 		if (isRecordHeader(line)) {
 			flushPending();
-			lastHeaderMatched = isLoggedBy(line, userId);
+			lastHeaderMatched = isFromInsight(line, insightId);
 			if (lastHeaderMatched) {
 				pending.append(truncateLine(line));
 			}
@@ -288,13 +288,13 @@ public class AppLogStreamer implements FileStreamer {
 		return RECORD_HEADER.matcher(line).find();
 	}
 
-	/** Only an event that names this user in its header is theirs; untagged events are never shown. */
-	static boolean isLoggedBy(String headerLine, String userId) {
-		if (userId == null) {
+	/** Only an event tagged with this insight in its header is shown; untagged events are never shown. */
+	static boolean isFromInsight(String headerLine, String insightId) {
+		if (insightId == null) {
 			return false;
 		}
-		Matcher m = USER_FIELD.matcher(headerLine);
-		return m.find() && userId.equalsIgnoreCase(m.group(1));
+		Matcher m = INSIGHT_FIELD.matcher(headerLine);
+		return m.find() && insightId.equals(m.group(1));
 	}
 
 	private static String truncateLine(String line) {
