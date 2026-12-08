@@ -73,8 +73,8 @@ public class MsGraphUtility {
 	private static final String DIRECTORY_PREFIX = SESSION_PREFIX + "u_";
 
 	/**
-	 * Key on each directory search result: whether the user already has an account
-	 * in the security database.
+	 * Key on each directory search result: whether the user already has a Microsoft
+	 * account, so adding them adds none.
 	 */
 	public static final String HAS_ACCOUNT_KEY = "hasAccount";
 

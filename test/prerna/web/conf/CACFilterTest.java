@@ -240,7 +240,7 @@ class CACFilterTest {
 	}
 
 	@Test
-	void movesALegacyEmailIdOntoTheCacIdWithEscapedValues() throws Exception {
+	void movesTheCacLoginFromItsEmailIdOntoItsCacIdWithEscapedValues() throws Exception {
 		CACFilter filter = filter(Map.of());
 		X509Certificate cert = cert(CAC_SUBJECT, List.of(List.of(1, "O'Brien@mail.mil")));
 		HttpServletRequest request = request(null, cert);
@@ -258,8 +258,11 @@ class CACFilterTest {
 			filter.doFilter(request, mock(HttpServletResponse.class), mock(FilterChain.class));
 		}
 
-		verify(manager).getRawWrapper(securityDb, "SELECT * FROM SMSS_USER WHERE ID='o''brien@mail.mil'");
-		verify(securityDb).insertData("UPDATE SMSS_USER SET ID='1234567890' WHERE ID='o''brien@mail.mil'");
+		// only the CAC login under the old id is found and moved
+		verify(manager).getRawWrapper(securityDb,
+				"SELECT * FROM SMSS_USER WHERE ID='o''brien@mail.mil' AND TYPE='CAC'");
+		verify(securityDb)
+				.insertData("UPDATE SMSS_USER SET ID='1234567890' WHERE ID='o''brien@mail.mil' AND TYPE='CAC'");
 		for (String table : List.of("ENGINEPERMISSION", "PROJECTPERMISSION", "USERINSIGHTPERMISSION")) {
 			verify(securityDb).insertData("UPDATE " + table + " SET USERID='1234567890'"
 					+ " WHERE USERID='o''brien@mail.mil' AND TYPE='CAC'");
