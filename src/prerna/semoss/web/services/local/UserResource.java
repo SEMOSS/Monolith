@@ -1723,7 +1723,8 @@ public class UserResource {
 	}
 
 	/**
-	 * Creates an API user credential. email)
+	 * Creates an API user credential, with the signed in user, when there is one,
+	 * recorded as its creator.
 	 * 
 	 * @param request
 	 * @return true if the user is created otherwise error.
@@ -1753,8 +1754,10 @@ public class UserResource {
 			}
 		}
 
+		HttpSession session = request.getSession(false);
+		User creator = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
 		String name = WebUtility.inputSQLSanitizer(request.getParameter("name"));
-		Map<String, String> oneTimeDetails = SecurityAPIUserUtils.createAPIUser(name);
+		Map<String, String> oneTimeDetails = SecurityAPIUserUtils.createAPIUser(creator, name);
 		return WebUtility.getResponse(oneTimeDetails, 200);
 	}
 

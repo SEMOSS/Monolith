@@ -39,6 +39,7 @@ import java.util.function.Predicate;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
@@ -238,16 +239,19 @@ public class MsGraphUtility {
 	}
 
 	/**
-	 * Matches directory users who are not in the given list, comparing ids and
-	 * emails. {@code idKey} names the key that holds each listed user's id.
+	 * Matches directory users who are not in the given list, comparing logins and
+	 * emails. A login is its id and its login type; a listed user with no login
+	 * type matches its id under any type. {@code idKey} names the key that holds
+	 * each listed user's id, and {@link Constants#USER_MAP_TYPE} holds the login
+	 * type in the list and in the directory results.
 	 */
 	private static Predicate<Map<String, Object>> excluding(List<Map<String, Object>> users, String idKey) {
-		Set<String> ids = new HashSet<>();
+		Set<Pair<String, String>> logins = new HashSet<>();
 		Set<String> emails = new HashSet<>();
 		for (Map<String, Object> user : users) {
 			String id = ValueUtils.trimToNull(user.get(idKey));
 			if (id != null) {
-				ids.add(id);
+				logins.add(Pair.with(id, ValueUtils.trimToNull(user.get(Constants.USER_MAP_TYPE))));
 			}
 			String email = normalizeEmail(user.get(Constants.SMSS_USER_EMAIL));
 			if (email != null) {
@@ -256,8 +260,11 @@ public class MsGraphUtility {
 		}
 		return graphUser -> {
 			String id = ValueUtils.trimToNull(graphUser.get(Constants.USER_MAP_ID));
+			String type = ValueUtils.trimToNull(graphUser.get(Constants.USER_MAP_TYPE));
 			String email = normalizeEmail(graphUser.get(Constants.USER_MAP_EMAIL));
-			return (id == null || !ids.contains(id)) && (email == null || !emails.contains(email));
+			boolean listed = id != null
+					&& (logins.contains(Pair.with(id, type)) || logins.contains(Pair.with(id, (String) null)));
+			return !listed && (email == null || !emails.contains(email));
 		};
 	}
 

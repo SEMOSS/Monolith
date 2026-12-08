@@ -30,6 +30,7 @@ package prerna.semoss.web.services.local;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.lang.reflect.Type;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,9 +41,14 @@ import java.util.function.Function;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
@@ -67,6 +73,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.ContentChangedException;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.insight.InsightUtility;
 import prerna.web.services.util.WebUtility;
 
@@ -290,6 +297,69 @@ public class ResourceUtility {
 		errorMap.put(Constants.ERROR_MESSAGE, changed.getMessage());
 		errorMap.put(ERROR_CODE, changed.getErrorCode());
 		return WebUtility.getResponse(errorMap, 409);
+	}
+
+	/**
+	 * Reads the login type a request gives for a person, such as {@code NATIVE}.
+	 *
+	 * @param value the request's value; a provider alias such as {@code ms} reads
+	 *              as its provider
+	 * @return the login type's stored label, or null when the request gives none
+	 */
+	public static String readLoginType(String value) {
+		String type = ValueUtils.trimToNull(WebUtility.inputSQLSanitizer(value));
+		return type == null ? null : AuthProvider.getProviderLabel(type);
+	}
+
+	/**
+	 * Reads the people a request names in a JSON list. Each entry is a user id, or
+	 * an object with an {@code id} and a {@code type}. A person given with no type
+	 * takes the type of the id's sole login when the change is saved.
+	 *
+	 * @param json the JSON list
+	 * @return each person's user id and login type, the type null when none is
+	 *         given
+	 * @throws IllegalArgumentException when the value is not a list of people
+	 */
+	public static List<Pair<String, String>> readLogins(String json) {
+		List<Pair<String, String>> logins = new ArrayList<>();
+		if (ValueUtils.isBlank(json)) {
+			return logins;
+		}
+		JsonElement parsed;
+		try {
+			parsed = JsonParser.parseString(json);
+		} catch (JsonParseException e) {
+			throw new IllegalArgumentException("The people must be a list of user ids");
+		}
+		if (!parsed.isJsonArray()) {
+			throw new IllegalArgumentException("The people must be a list of user ids");
+		}
+		for (JsonElement entry : parsed.getAsJsonArray()) {
+			String id = null;
+			String type = null;
+			if (entry.isJsonObject()) {
+				JsonObject person = entry.getAsJsonObject();
+				id = jsonStringOrNull(person.get("id"));
+				type = jsonStringOrNull(person.get("type"));
+			} else if (entry.isJsonPrimitive()) {
+				id = entry.getAsString();
+			}
+			if (ValueUtils.isBlank(id)) {
+				throw new IllegalArgumentException("Each person must have a user id");
+			}
+			logins.add(Pair.with(WebUtility.inputSQLSanitizer(id.trim()), readLoginType(type)));
+		}
+		return logins;
+	}
+
+	/**
+	 * Reads a JSON value as text.
+	 *
+	 * @return the text, or null for a missing value, a JSON null or an object
+	 */
+	private static String jsonStringOrNull(JsonElement value) {
+		return value == null || !value.isJsonPrimitive() ? null : value.getAsString();
 	}
 
 	/**

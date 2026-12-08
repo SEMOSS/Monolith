@@ -81,6 +81,7 @@ import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.sablecc2.comm.PixelJobStatus;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.web.services.util.ModelPixelExecutor;
 import prerna.web.services.util.WebUtility;
 
@@ -220,8 +221,7 @@ public class AnthropicEndpoints {
 		String systemPromptString = AnthropicMessagesHelper.getSystemMessage(systemPromptBlock);
 
 		if (roomId != null && insightId == null) {
-			String userId = user.getPrimaryLoginToken().getId();
-			Room existingRoom = ModelInferenceLogsUtils.getRoomById(roomId, userId);
+			Room existingRoom = ModelInferenceLogsUtils.getRoomById(roomId, User.getPrimaryUserIdAndTypePair(user));
 			if (existingRoom != null) {
 				Insight existingInsight = existingRoom.getInsight();
 				if (existingInsight != null) {
@@ -428,7 +428,6 @@ public class AnthropicEndpoints {
 				.header("Connection", "keep-alive").header("X-Content-Type-Options", "nosniff")
 				.entity(new StreamingOutput() {
 					@Override
-					@SuppressWarnings("unchecked")
 					public void write(OutputStream output) throws IOException, WebApplicationException {
 						String messageId = "msg_" + GUID.v7().toUUID().toString().replace("-", "");
 						String asyncJobId = null;
@@ -477,7 +476,8 @@ public class AnthropicEndpoints {
 								if (partialResponseContent != null && partialResponseContent.size() > 0) {
 									for (Map<String, Object> streamObj : partialResponseContent) {
 										String streamType = (String) streamObj.get("stream_type");
-										Map<String, Object> streamData = (Map<String, Object>) streamObj.get("data");
+										Map<String, Object> streamData = ValueUtils
+												.toStringKeyMap(streamObj.get("data"));
 										if (GoogleInteractionsState.KEY.equals(streamType)) {
 											try {
 												if (!Boolean.TRUE.equals(
@@ -487,9 +487,9 @@ public class AnthropicEndpoints {
 												}
 												ThoughtSignatureSidecar.appendInteraction(
 														FINAL_ROOM.getRoomFolderPath(),
-														(List<Map<String, Object>>) FINAL_DATAMAP
-																.get(AbstractModelEngine.FULL_PROMPT),
-														(Map<String, Object>) streamData.get("assistant"),
+														ValueUtils.toStringKeyMaps(
+																FINAL_DATAMAP.get(AbstractModelEngine.FULL_PROMPT)),
+														ValueUtils.toStringKeyMap(streamData.get("assistant")),
 														streamData.get(GoogleInteractionsState.KEY));
 											} catch (IOException | IllegalArgumentException e) {
 												AnthropicMessagesHelper.writeErrorEvent("api_error",
@@ -638,8 +638,8 @@ public class AnthropicEndpoints {
 													}
 												}
 
-												Map<String, Object> functionMap = (Map<String, Object>) streamData
-														.get("function");
+												Map<String, Object> functionMap = ValueUtils
+														.toStringKeyMap(streamData.get("function"));
 												if (functionMap != null) {
 													if (functionMap.containsKey("name")) {
 														pendingToolNames.put(toolIndex,
@@ -747,15 +747,14 @@ public class AnthropicEndpoints {
 									Object finalObject = finalNoun.getValue();
 
 									String messageType = null;
-									Map<String, Object> resultOutput = null;
-									if (finalObject instanceof Map) {
-										resultOutput = (Map<String, Object>) finalObject;
+									Map<String, Object> resultOutput = ValueUtils.toStringKeyMap(finalObject);
+									if (resultOutput != null) {
 										messageType = (String) resultOutput.get("messageType");
 									}
 
 									if ("TOOL".equals(messageType)) {
-										List<Map<String, Object>> toolResponses = (List<Map<String, Object>>) resultOutput
-												.get("response");
+										List<Map<String, Object>> toolResponses = ValueUtils
+												.toStringKeyMaps(resultOutput.get("response"));
 										String roomFolder = FINAL_ROOM != null ? FINAL_ROOM.getRoomFolderPath() : null;
 										if (toolResponses != null) {
 											for (int i = 0; i < toolResponses.size(); i++) {

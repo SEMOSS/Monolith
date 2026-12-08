@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -253,7 +255,8 @@ class ProjectAuthorizationResourceTest {
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", "p1", "EDIT", "2027-01-01"));
+			statics.project
+					.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "EDIT", "2027-01-01"));
 		}
 	}
 
@@ -261,7 +264,7 @@ class ProjectAuthorizationResourceTest {
 	void refusesAnEditorGrantingOwnerWith403() throws Exception {
 		User user = signedIn("eddie");
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.addProjectUser(user, "bob", "p1", "OWNER", null))
+			statics.project.when(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "OWNER", null))
 					.thenThrow(new IllegalAccessException(
 							"Cannot give owner level access to this project since you are not currently an owner."));
 
@@ -317,7 +320,7 @@ class ProjectAuthorizationResourceTest {
 					form("id", "bob", "projectId", "p1"));
 
 			assertEquals(200, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.removeProjectUser(user, "bob", "p1"));
+			statics.project.verify(() -> SecurityProjectUtils.removeProjectUser(user, "bob", null, "p1"));
 		}
 	}
 
@@ -399,7 +402,8 @@ class ProjectAuthorizationResourceTest {
 					form("projectId", "p1", "ids", "[\"bob\",\"carol\"]"));
 
 			assertEquals(200, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.removeProjectUsers(user, List.of("bob", "carol"), "p1"));
+			statics.project.verify(() -> SecurityProjectUtils.removeProjectUsers(user,
+					List.of(Pair.with("bob", (String) null), Pair.with("carol", (String) null)), "p1"));
 		}
 	}
 
@@ -427,8 +431,8 @@ class ProjectAuthorizationResourceTest {
 				assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = " + level,
 						errorOf(response));
 			}
-			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(any(), any(), any(), any(), any()),
-					never());
+			statics.project.verify(
+					() -> SecurityProjectUtils.addProjectUser(any(), any(), isNull(), any(), any(), any()), never());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUserPermissions(any(), any(), any(), any()),
 					never());
 			statics.project.verify(() -> SecurityProjectUtils.editProjectUserPermissions(any(), any(), any(), any()),
@@ -446,7 +450,7 @@ class ProjectAuthorizationResourceTest {
 			resource.addProjectUserPermission(requestFor(user),
 					form("id", "bob", "projectId", "p1", "permission", " edit "));
 
-			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", "p1", "EDIT", null));
+			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "EDIT", null));
 		}
 	}
 
@@ -640,7 +644,8 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		IllegalStateException failure = new IllegalStateException("db down");
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.removeProjectUser(user, "bob", "p1")).thenThrow(failure);
+			statics.project.when(() -> SecurityProjectUtils.removeProjectUser(user, "bob", null, "p1"))
+					.thenThrow(failure);
 
 			Response response = resource.removeProjectUserPermission(requestFor(user),
 					form("id", "bob", "projectId", "p1"));

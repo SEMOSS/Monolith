@@ -31,6 +31,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import com.google.gson.Gson;
 
 import jakarta.annotation.security.PermitAll;
@@ -317,6 +319,9 @@ public class EngineAuthorizationResource {
 	 * (JSON, empty for no limit defined); without it the person gets no limit. Only
 	 * the model's owners give a limit.
 	 *
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -327,6 +332,7 @@ public class EngineAuthorizationResource {
 	public Response addEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
@@ -340,7 +346,7 @@ public class EngineAuthorizationResource {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			String level = AccessPermissionEnum.require(permission);
-			SecurityEngineUtils.addEngineUser(user, newUserId, engineId, level, endDate,
+			SecurityEngineUtils.addEngineUser(user, newUserId, newUserType, engineId, level, endDate,
 					SecurityModelUsageLimitUtils.readJson(usageLimit));
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -389,6 +395,9 @@ public class EngineAuthorizationResource {
 	 * such as a change of level only, leaves the limit as it is. Only the model's
 	 * owners change a limit.
 	 *
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -399,7 +408,7 @@ public class EngineAuthorizationResource {
 	public Response editEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = WebUtility.inputSQLSanitizer(form.getFirst("type"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
@@ -459,6 +468,9 @@ public class EngineAuthorizationResource {
 	/**
 	 * Remove user permission for an engine
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -469,6 +481,7 @@ public class EngineAuthorizationResource {
 	public Response removeEngineUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String action = "remove user " + existingUserId + " from engine " + engineId;
 		return ResourceUtility.respond(request, action, user -> {
@@ -476,7 +489,7 @@ public class EngineAuthorizationResource {
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityEngineUtils.removeEngineUser(user, existingUserId, engineId);
+			SecurityEngineUtils.removeEngineUser(user, existingUserId, existingUserType, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -486,6 +499,10 @@ public class EngineAuthorizationResource {
 	/**
 	 * Remove user permissions for an engine, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -497,13 +514,12 @@ public class EngineAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "remove users from engine " + engineId, user -> {
-			List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
-			ids = WebUtility.inputSQLSanitizer(ids);
+			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
 			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityEngineUtils.removeEngineUsers(user, ids, engineId);
+			SecurityEngineUtils.removeEngineUsers(user, logins, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
