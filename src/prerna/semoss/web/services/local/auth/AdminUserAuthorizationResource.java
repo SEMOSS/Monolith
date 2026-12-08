@@ -204,11 +204,12 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		}
 
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String type = WebUtility.inputSQLSanitizer(form.getFirst("type"));
+		String type = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(form.getFirst("type")));
 		boolean isLocked = Boolean.parseBoolean(form.getFirst("isLocked"));
 
 		try {
-			adminUtils.setUserLock(userId, type, isLocked);
+			adminUtils.setUserLock(ValueUtils.requireNonBlank(userId, USER_ID_REQUIRED),
+					ValueUtils.requireNonBlank(type, TYPE_REQUIRED), isLocked);
 		} catch (Exception e) {
 			classLogger.error("Failed to update user locked.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
