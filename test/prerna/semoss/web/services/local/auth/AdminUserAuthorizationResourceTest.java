@@ -486,6 +486,51 @@ class AdminUserAuthorizationResourceTest {
 		}
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "", " " })
+	@NullSource
+	void refusesALockChangeWithoutALoginType(String type) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			MultivaluedMap<String, String> form = form("userId", "u1", "isLocked", "true");
+			if (type != null) {
+				form.putSingle("type", type);
+			}
+
+			Response response = new AdminUserAuthorizationResource().setUserLocked(f.request, form);
+
+			assertEquals(400, response.getStatus());
+			assertEquals("The login type ('type') cannot be null or empty", errorMessage(response));
+			verify(f.utils, never()).setUserLock(any(), any(), anyBoolean());
+		}
+	}
+
+	@Test
+	void refusesALockChangeWithoutAUserId() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response response = new AdminUserAuthorizationResource().setUserLocked(f.request,
+					form("type", "NATIVE", "isLocked", "true"));
+
+			assertEquals(400, response.getStatus());
+			assertEquals("The user id ('userId') cannot be null or empty", errorMessage(response));
+			verify(f.utils, never()).setUserLock(any(), any(), anyBoolean());
+		}
+	}
+
+	@Test
+	void answersALockChangeForNoAccountWith400AndItsMessage() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Mockito.doThrow(new IllegalArgumentException("No account has the user id u1 and the login type NATIVE"))
+					.when(f.utils).setUserLock(any(), any(), anyBoolean());
+
+			Response response = new AdminUserAuthorizationResource().setUserLocked(f.request,
+					form("userId", "u1", "type", "native", "isLocked", "false"));
+
+			assertEquals(400, response.getStatus());
+			assertEquals("No account has the user id u1 and the login type NATIVE", errorMessage(response));
+			verify(f.utils).setUserLock("u1", "NATIVE", false);
+		}
+	}
+
 	@Test
 	void editsAUser() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
