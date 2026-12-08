@@ -112,6 +112,7 @@ import prerna.util.Utility;
 import prerna.web.requests.OverrideParametersServletRequest;
 import prerna.web.services.util.CatalogImageResponse;
 import prerna.web.services.util.WebUtility;
+import prerna.util.smssjson.SmssJsonSync;
 
 @Path("/project-{projectId}")
 @PermitAll
@@ -358,6 +359,8 @@ public class ProjectResource {
 			} else {
 				SecurityProjectUtils.setProjectDisplayName(user, projectId, newDisplayName);
 			}
+			// smss.json is the source of truth, so it takes the new name too
+			SmssJsonSync.catalogChanged(user, projectId);
 		} catch (Exception e) {
 			classLogger.error(
 					"Saved the smss of project {} but could not save its display name to the security database",

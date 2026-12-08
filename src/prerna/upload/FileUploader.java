@@ -85,6 +85,7 @@ import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 import prerna.web.services.util.WebUtility;
+import prerna.util.smssjson.SmssJsonSync;
 
 @Path("/uploadFile")
 @PermitAll
@@ -439,6 +440,9 @@ public class FileUploader extends AbstractUploader {
 				}
 			} else {
 				ClusterUtil.pushEngineFolder(engine, filePath);
+			}
+			if (!userSpace) {
+				applySmssJson(user, engine, relativePath, retData);
 			}
 		} else if (pushRoom) {
 			ClusterUtil.pushRoom(in.getRoomId());
@@ -795,7 +799,32 @@ public class FileUploader extends AbstractUploader {
 		} else {
 			ClusterUtil.pushEngineFolder(engine, filePath);
 		}
+		applySmssJson(user, engine, relativePath, retData);
 		return retData;
+	}
+
+	/**
+	 * Applies an engine's or project's smss.json to the catalog when an upload
+	 * replaced it, since the file is the source of truth for the item's catalog
+	 * settings. What cannot apply is logged; the upload has already succeeded.
+	 *
+	 * @param user         the user who uploaded the files
+	 * @param engine       the engine or project the files went to
+	 * @param relativePath the folder they went to, relative to the upload's root
+	 * @param retData      the uploaded files, each with its fileName
+	 */
+	private static void applySmssJson(User user, IEngine engine, String relativePath,
+			List<Map<String, String>> retData) {
+		String folder = relativePath == null ? "" : relativePath.replaceAll("^/+|/+$", "");
+		List<String> paths = new ArrayList<>();
+		for (Map<String, String> fileMap : retData) {
+			String fileName = fileMap.get("fileName");
+			if (fileName != null) {
+				paths.add(folder.isEmpty() ? fileName : folder + DIR_SEPARATOR + fileName);
+			}
+		}
+		SmssJsonSync.assetsChanged(user, engine.getEngineId(), paths).warnings()
+				.forEach(warning -> classLogger.warn("Upload to {}: {}", engine.getEngineId(), warning));
 	}
 
 	/**
