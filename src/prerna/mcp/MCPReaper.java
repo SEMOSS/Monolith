@@ -70,6 +70,7 @@ import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPErrorCode;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.PixelRunner;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.comm.PixelJobManager;
 import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.sablecc2.comm.PixelJobStatus;
@@ -613,7 +614,7 @@ public class MCPReaper implements Runnable {
 					"Invalid params - 'arguments' must be an object");
 		}
 		String pixel = "RunMCPTool(project='" + projectId + "'" + ", function='" + callName + "'" + ", paramValues=["
-				+ arguments + "]);";
+				+ PixelUtility.toPixelJson(arguments) + "]);";
 
 		classLogger.info("Making call to {}", callName);
 		try {
