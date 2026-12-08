@@ -97,7 +97,7 @@ public class RemoteBrowserSessionWebSocket {
 		}
 
 		RemoteBrowserSession session = opt.get();
-		if (!session.getUserId().equals(user.getPrimaryLoginToken().getId())) {
+		if (!session.isOwnedBy(user)) {
 			closeWithPolicy(wsSession, "Access denied");
 			return;
 		}

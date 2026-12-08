@@ -90,7 +90,9 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Registers a person. Their all-models default is sent as
+	 * Registers a person, with the signed in admin recorded as the account's
+	 * creator. A native person needs an initial {@code password} that meets the
+	 * password requirements. Their all-models default is sent as
 	 * {@code modelUsageLimit} (JSON, empty or left out for no limit defined).
 	 *
 	 * @param request the request
@@ -125,12 +127,13 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 			if (phone != null && !phone.isEmpty()) {
 				phone = AbstractSecurityUtils.formatPhone(phone);
 			}
-			// password is only defined if native type
-			if (password != null && !password.isEmpty()) {
+			// A native user signs in with the initial password set here, so it is
+			// required; other login types sign in with their provider and keep no password
+			if (AuthProvider.NATIVE.getLabel().equals(type)) {
 				AbstractSecurityUtils.validPassword(newUserId, AuthProvider.NATIVE, password);
 			}
 
-			return SecurityUpdateUtils.registerUser(newUserId, name, email, password, type, phone, phoneExtension,
+			return SecurityUpdateUtils.registerUser(user, newUserId, name, email, password, type, phone, phoneExtension,
 					countryCode, newUserAdmin, publisher, exporter, modelUsageLimit);
 		});
 	}

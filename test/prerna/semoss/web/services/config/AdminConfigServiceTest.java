@@ -30,7 +30,6 @@ package prerna.semoss.web.services.config;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -73,7 +72,8 @@ class AdminConfigServiceTest {
 			Response response = service.setInitialAdmins(request("[\"intruder\"]"), mock(HttpServletResponse.class));
 
 			assertEquals(400, response.getStatus());
-			assertEquals("Initial admin has already been set", json(response).get(Constants.ERROR_MESSAGE).getAsString());
+			assertEquals("Initial admin has already been set",
+					json(response).get(Constants.ERROR_MESSAGE).getAsString());
 			statics.update.verifyNoInteractions();
 			verify(statics.wrapper).close();
 		}
@@ -104,8 +104,7 @@ class AdminConfigServiceTest {
 			assertTrue(body.get("success").getAsBoolean());
 			assertEquals(LOGIN_REDIRECT, body.get("redirectUrl").getAsString());
 			for (String id : new String[] { "alice", "bob" }) {
-				statics.update.verify(() -> SecurityUpdateUtils.registerUser(id, null, null, null, null, null, null,
-						null, true, true, true, null));
+				statics.update.verify(() -> SecurityUpdateUtils.registerInitialAdmin(id));
 			}
 			verify(statics.wrapper).close();
 		}
@@ -117,14 +116,13 @@ class AdminConfigServiceTest {
 			Response response = service.setInitialAdmins(request(""), mock(HttpServletResponse.class));
 
 			assertEquals("Need to send valid ids", json(response).get(Constants.ERROR_MESSAGE).getAsString());
-			statics.update.verify(() -> SecurityUpdateUtils.registerUser(anyString(), any(), any(), any(), any(),
-					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()), never());
+			statics.update.verify(() -> SecurityUpdateUtils.registerInitialAdmin(anyString()), never());
 		}
 	}
 
 	/**
-	 * The security database answering whether a user exists, the admin
-	 * registration and the login redirect, opened together and closed together.
+	 * The security database answering whether a user exists, the admin registration
+	 * and the login redirect, opened together and closed together.
 	 */
 	private static final class Statics implements AutoCloseable {
 

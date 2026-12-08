@@ -108,7 +108,8 @@ public class UserExistsFilter extends NoUserInSessionFilter {
 					String redirectUrl = ((HttpServletRequest) arg0).getHeader("referer");
 					redirectUrl = redirectUrl + "#!/login";
 					String encodedRedirectUrl = Encode.forHtml(redirectUrl);
-					((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(encodedRedirectUrl));
+					((HttpServletResponse) arg1).setHeader("redirect",
+							WebUtility.responseHeaderValue(encodedRedirectUrl));
 					((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + encodedRedirectUrl);
 
 					// log the user login
@@ -171,7 +172,7 @@ public class UserExistsFilter extends NoUserInSessionFilter {
 	}
 
 	private boolean userExists(AccessToken token) {
-		return SecurityQueryUtils.checkUserExist(token.getId());
+		return SecurityQueryUtils.loginExists(token.getId(), token.getProvider().getLabel());
 	}
 
 	private boolean onlyPerformGroupCheck() {

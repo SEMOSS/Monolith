@@ -59,6 +59,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.reactor.playwright.PlaywrightUtility;
 import prerna.reactor.playwright.RecordingMeta;
@@ -90,6 +91,8 @@ class RemoteBrowserSessionControllerTest {
 		browser = mock(RemoteBrowserSession.class);
 		when(browser.getSessionId()).thenReturn("s1");
 		when(browser.getUserId()).thenReturn("owner");
+		when(browser.getUserType()).thenReturn(AuthProvider.NATIVE.getLabel());
+		when(browser.isOwnedBy(any())).thenCallRealMethod();
 		when(browser.getViewportWidth()).thenReturn(1365);
 		when(browser.getViewportHeight()).thenReturn(768);
 		when(manager.getSession("s1")).thenReturn(Optional.of(browser));
@@ -102,8 +105,13 @@ class RemoteBrowserSessionControllerTest {
 	}
 
 	private static User user(String id) {
+		return user(id, AuthProvider.NATIVE);
+	}
+
+	private static User user(String id, AuthProvider login) {
 		AccessToken token = new AccessToken();
 		token.setId(id);
+		token.setProvider(login);
 		User user = mock(User.class);
 		when(user.getPrimaryLoginToken()).thenReturn(token);
 		return user;
@@ -174,7 +182,8 @@ class RemoteBrowserSessionControllerTest {
 		when(page.url()).thenReturn("https://example.com/");
 		when(browser.getActivePage()).thenReturn(page);
 		when(manager.createSession(owner, "https://example.com", 1024, 0)).thenReturn(browser);
-		try (MockedStatic<RemoteBrowserUrlSafetyValidator> validator = mockStatic(RemoteBrowserUrlSafetyValidator.class)) {
+		try (MockedStatic<RemoteBrowserUrlSafetyValidator> validator = mockStatic(
+				RemoteBrowserUrlSafetyValidator.class)) {
 			Response response = controller.createSession(signedIn(owner),
 					"{\"url\":\" https://example.com \",\"viewportWidth\":1024}");
 
@@ -231,6 +240,15 @@ class RemoteBrowserSessionControllerTest {
 		assertEquals(403, controller.getRemoteBrowserRecordedSteps(request, "s1").getStatus());
 		assertEquals(403, controller.getRecordingEnvelope(request, "s1").getStatus());
 		assertEquals(403, controller.saveRecording(request, "s1", "{\"project\":\"p\",\"name\":\"n\"}").getStatus());
+		assertEquals(403, controller.closeSession(request, "s1").getStatus());
+		verify(manager, never()).finishSession(browser);
+	}
+
+	@Test
+	void sessionEndpointsForbidTheSameIdUnderAnotherLoginType() {
+		HttpServletRequest request = signedIn(user("owner", AuthProvider.MICROSOFT));
+
+		assertEquals(403, controller.getRemoteBrowserRecordedSteps(request, "s1").getStatus());
 		assertEquals(403, controller.closeSession(request, "s1").getStatus());
 		verify(manager, never()).finishSession(browser);
 	}

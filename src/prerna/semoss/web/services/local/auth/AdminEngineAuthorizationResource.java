@@ -33,6 +33,7 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.gson.Gson;
 
@@ -326,13 +327,22 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		return WebUtility.getResponse(outputNoun.getValue(), 200);
 	}
 
+	/**
+	 * Lists the engines a person has a grant on, with the level of each, for an
+	 * admin.
+	 *
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the grants of every login of the id are read.
+	 */
 	@GET
 	@Path("/getAllUserEngines")
 	@Produces("application/json")
 	public Response getAllUserEngines(@Context HttpServletRequest request, @QueryParam("userId") String userId,
-			@QueryParam("engineTypes") List<String> engineTypes, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
+			@QueryParam("userType") String userType, @QueryParam("engineTypes") List<String> engineTypes,
+			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
+			@QueryParam("offset") long offset) {
 		userId = WebUtility.inputSQLSanitizer(userId);
+		String loginType = ResourceUtility.readLoginType(userType);
 		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
 		engineTypes = WebUtility.inputSanitizer(engineTypes);
 		SecurityAdminUtils adminUtils = null;
@@ -348,18 +358,25 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		return WebUtility.getResponse(adminUtils.getAllUserEngines(userId, engineTypes, searchTerm, limit, offset),
-				200);
+		return WebUtility.getResponse(
+				adminUtils.getAllUserEngines(userId, loginType, engineTypes, searchTerm, limit, offset), 200);
 	}
 
+	/**
+	 * Lists the engines a person has no grant on, for an admin to give them access.
+	 *
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the grants of every login of the id are read.
+	 */
 	@GET
 	@Path("/getUserEnginesNoCredentials")
 	@Produces("application/json")
 	public Response getUserEnginesNoCredentials(@Context HttpServletRequest request,
-			@QueryParam("userId") String userId, @QueryParam("engineTypes") List<String> engineTypes,
-			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
+			@QueryParam("userId") String userId, @QueryParam("userType") String userType,
+			@QueryParam("engineTypes") List<String> engineTypes, @QueryParam("searchTerm") String searchTerm,
+			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
 		userId = WebUtility.inputSQLSanitizer(userId);
+		String loginType = ResourceUtility.readLoginType(userType);
 		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
 		engineTypes = WebUtility.inputSanitizer(engineTypes);
 		SecurityAdminUtils adminUtils = null;
@@ -376,9 +393,15 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		}
 
 		return WebUtility.getResponse(
-				adminUtils.getUserEnginesNoCredentials(userId, engineTypes, searchTerm, limit, offset), 200);
+				adminUtils.getUserEnginesNoCredentials(userId, loginType, engineTypes, searchTerm, limit, offset), 200);
 	}
 
+	/**
+	 * Gives a person one level on every engine of the given types, for an admin.
+	 *
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the id's sole login is used.
+	 */
 	@POST
 	@Path("/grantAllEngines")
 	@Produces("application/json")
@@ -386,6 +409,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
+		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		boolean isAddNew = Boolean.parseBoolean(form.getFirst("isAddNew") + "");
 		List<String> engineTypes = null;
@@ -410,7 +434,8 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.grantAllEngines(userId, AccessPermissionEnum.require(permission), isAddNew, engineTypes, user);
+			adminUtils.grantAllEngines(userId, userType, AccessPermissionEnum.require(permission), isAddNew,
+					engineTypes, user);
 		} catch (Exception e) {
 			classLogger.error("Failed to grant all engines.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -512,9 +537,9 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Lists the apps and engines an engine gives a permission to, in admin mode.
-	 * An app's custom reactors, or another engine's own code, use the permission
-	 * in place of the signed in user's own.
+	 * Lists the apps and engines an engine gives a permission to, in admin mode. An
+	 * app's custom reactors, or another engine's own code, use the permission in
+	 * place of the signed in user's own.
 	 *
 	 * @param request  the request, whose session holds the admin
 	 * @param engineId the engine
@@ -535,10 +560,10 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Gives an app or another engine a permission on any engine, or changes the
-	 * one it has, in admin mode. On a model the App Limit or Engine Limit is sent
-	 * as {@code usageLimit} (JSON, empty for no limit defined); without it the
-	 * grantee keeps the limit it has.
+	 * Gives an app or another engine a permission on any engine, or changes the one
+	 * it has, in admin mode. On a model the App Limit or Engine Limit is sent as
+	 * {@code usageLimit} (JSON, empty for no limit defined); without it the grantee
+	 * keeps the limit it has.
 	 *
 	 * @param request the request, whose session holds the admin
 	 * @param form    {@code engineId}, {@code granteeEngineId},
@@ -560,17 +585,15 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		boolean givesUsageLimit = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
-		return ResourceUtility.respondAsAdmin(request,
-				"give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to engine "
-						+ engineId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
+		return ResourceUtility.respondAsAdmin(request, "give " + granteeEngineType + " " + granteeEngineId + " "
+				+ permission + " access to engine " + engineId, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					String level = AccessPermissionEnum.require(permission);
 					if (givesUsageLimit) {
-						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level,
-								user, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
+						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level, user,
+								endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
 					} else {
-						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level,
-								user, endDate);
+						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level, user,
+								endDate);
 					}
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -648,10 +671,10 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 *                the changes are applied, each a {@code key} with its new
 	 *                {@code value} or with {@code "remove": true}; and
 	 *                {@code smssHash}, the hash that came with the copy read
-	 * @return 200 with the new {@code smssHash} when the changes are saved, 400 with
-	 *         the reason when they cannot be, 403 for a user who is not an admin,
-	 *         and 409 with {@code errorCode} {@code SMSS_CHANGED} when the smss
-	 *         changed since that copy was read
+	 * @return 200 with the new {@code smssHash} when the changes are saved, 400
+	 *         with the reason when they cannot be, 403 for a user who is not an
+	 *         admin, and 409 with {@code errorCode} {@code SMSS_CHANGED} when the
+	 *         smss changed since that copy was read
 	 */
 	@POST
 	@Produces("application/json")
@@ -674,6 +697,9 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 * Add a user to a engine. A model's usage limit is sent as {@code usageLimit}
 	 * (JSON, empty for no limit defined); without it the person gets no limit.
 	 *
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -687,6 +713,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		try {
 			user = ResourceUtility.getUser(request);
@@ -702,8 +729,8 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		String endDate = null; // form.getFirst("endDate");
 
 		try {
-			adminUtils.addEngineUser(newUserId, engineId, AccessPermissionEnum.require(permission), user, endDate,
-					SecurityModelUsageLimitUtils.readJson(form.getFirst(USAGE_LIMIT)));
+			adminUtils.addEngineUser(newUserId, newUserType, engineId, AccessPermissionEnum.require(permission), user,
+					endDate, SecurityModelUsageLimitUtils.readJson(form.getFirst(USAGE_LIMIT)));
 		} catch (Exception e) {
 			classLogger.error("Failed to add engine user permission.", e);
 			ret.put(Constants.ERROR_MESSAGE, e.getMessage());
@@ -817,6 +844,9 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 * {@code usageLimit} (JSON, empty for no limit defined); a form without it,
 	 * such as a change of level only, leaves the limit as it is.
 	 *
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -830,6 +860,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		try {
 			user = ResourceUtility.getUser(request);
@@ -848,10 +879,11 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		try {
 			newPermission = AccessPermissionEnum.require(newPermission);
 			if (form.containsKey(USAGE_LIMIT)) {
-				adminUtils.editEngineUserPermission(existingUserId, engineId, newPermission, user, endDate,
-						SecurityModelUsageLimitUtils.readJson(form.getFirst(USAGE_LIMIT)));
+				adminUtils.editEngineUserPermission(existingUserId, existingUserType, engineId, newPermission, user,
+						endDate, SecurityModelUsageLimitUtils.readJson(form.getFirst(USAGE_LIMIT)));
 			} else {
-				adminUtils.editEngineUserPermission(existingUserId, engineId, newPermission, user, endDate);
+				adminUtils.editEngineUserPermission(existingUserId, existingUserType, engineId, newPermission, user,
+						endDate);
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to update engine user permission.", e);
@@ -963,6 +995,9 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Remove user permission for a engine
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -976,6 +1011,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 
 		try {
@@ -991,7 +1027,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.removeEngineUser(existingUserId, engineId);
+			adminUtils.removeEngineUser(existingUserId, existingUserType, engineId);
 		} catch (Exception e) {
 			classLogger.error("Failed to remove engine user permission.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -1010,6 +1046,10 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Remove user permissions for a engine, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -1033,11 +1073,9 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
 			return WebUtility.getResponse(errorMap, 401);
 		}
-		Gson gson = new Gson();
-		List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
-		ids = WebUtility.inputSQLSanitizer(ids);
 		try {
-			adminUtils.removeEngineUsers(ids, engineId);
+			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
+			adminUtils.removeEngineUsers(logins, engineId);
 		} catch (Exception e) {
 			classLogger.error("Failed to remove engine user permissions.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();

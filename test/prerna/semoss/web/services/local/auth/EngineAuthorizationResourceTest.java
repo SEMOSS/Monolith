@@ -46,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -215,7 +216,7 @@ class EngineAuthorizationResourceTest {
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.engine.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", "e1", "EDIT", null, null));
+			statics.engine.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", null, "e1", "EDIT", null, null));
 		}
 	}
 
@@ -229,7 +230,8 @@ class EngineAuthorizationResourceTest {
 			resource.addEngineUserPermission(requestFor(user),
 					form("id", "bob", "engineId", "e1", "permission", "READ_ONLY", "usageLimit", "{}"));
 
-			statics.engine.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", "e1", "READ_ONLY", null, limit));
+			statics.engine
+					.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", null, "e1", "READ_ONLY", null, limit));
 		}
 	}
 
@@ -237,7 +239,7 @@ class EngineAuthorizationResourceTest {
 	void refusesAnEditorGrantingOwnerWith403() throws Exception {
 		User user = signedIn("eddie");
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.addEngineUser(user, "bob", "e1", "OWNER", null, null))
+			statics.engine.when(() -> SecurityEngineUtils.addEngineUser(user, "bob", null, "e1", "OWNER", null, null))
 					.thenThrow(new IllegalAccessException("Only owners can give Author access"));
 
 			Response response = resource.addEngineUserPermission(requestFor(user),
@@ -304,7 +306,7 @@ class EngineAuthorizationResourceTest {
 					form("id", "bob", "engineId", "e1"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUser(user, "bob", "e1"));
+			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUser(user, "bob", null, "e1"));
 		}
 	}
 
@@ -387,7 +389,8 @@ class EngineAuthorizationResourceTest {
 					form("engineId", "e1", "ids", "[\"bob\",\"carol\"]"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUsers(user, List.of("bob", "carol"), "e1"));
+			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUsers(user,
+					List.of(Pair.with("bob", (String) null), Pair.with("carol", (String) null)), "e1"));
 		}
 	}
 

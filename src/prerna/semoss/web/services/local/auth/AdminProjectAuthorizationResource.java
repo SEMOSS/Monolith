@@ -31,6 +31,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import com.google.gson.Gson;
 
 import jakarta.annotation.security.PermitAll;
@@ -275,33 +277,50 @@ public class AdminProjectAuthorizationResource {
 		});
 	}
 
+	/**
+	 * Lists the projects a person has a grant on, with the level of each, for an
+	 * admin.
+	 *
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the grants of every login of the id are read.
+	 */
 	@GET
 	@Path("/getAllUserProjects")
 	@Produces("application/json")
 	public Response getAllUserProjects(@Context HttpServletRequest request, @QueryParam("userId") String userId,
-			@QueryParam("projectTypes") List<String> projectTypes, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
+			@QueryParam("userType") String userType, @QueryParam("projectTypes") List<String> projectTypes,
+			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
+			@QueryParam("offset") long offset) {
 		String id = WebUtility.inputSQLSanitizer(userId);
+		String loginType = ResourceUtility.readLoginType(userType);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		List<String> types = WebUtility.inputSanitizer(projectTypes);
 		return ResourceUtility.respondAsAdmin(request, "list the projects of user " + id,
 				SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getAllUserProjects(id, types, term, limit, offset));
+				(user, adminUtils) -> adminUtils.getAllUserProjects(id, loginType, types, term, limit, offset));
 	}
 
+	/**
+	 * Lists the projects a person has no grant on, for an admin to give them
+	 * access.
+	 *
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the grants of every login of the id are read.
+	 */
 	@GET
 	@Path("/getUserProjectsNoCredentials")
 	@Produces("application/json")
 	public Response getUserProjectsNoCredentials(@Context HttpServletRequest request,
-			@QueryParam("userId") String userId, @QueryParam("projectTypes") List<String> projectTypes,
-			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
+			@QueryParam("userId") String userId, @QueryParam("userType") String userType,
+			@QueryParam("projectTypes") List<String> projectTypes, @QueryParam("searchTerm") String searchTerm,
+			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
 		String id = WebUtility.inputSQLSanitizer(userId);
+		String loginType = ResourceUtility.readLoginType(userType);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		List<String> types = WebUtility.inputSanitizer(projectTypes);
 		return ResourceUtility.respondAsAdmin(request, "list the projects user " + id + " does not have access to",
-				SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getUserProjectsNoCredentials(id, types, term, limit, offset));
+				SecurityAdminUtils::getInstance, (user, adminUtils) -> adminUtils.getUserProjectsNoCredentials(id,
+						loginType, types, term, limit, offset));
 	}
 
 	/**
@@ -335,17 +354,25 @@ public class AdminProjectAuthorizationResource {
 				});
 	}
 
+	/**
+	 * Gives a person one level on every project, for an admin.
+	 *
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the id's sole login is used.
+	 */
 	@POST
 	@Path("/grantAllProjects")
 	@Produces("application/json")
 	public Response grantAllProjects(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
+		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		boolean isAddNew = Boolean.parseBoolean(form.getFirst("isAddNew") + "");
 		return ResourceUtility.respondAsAdmin(request,
 				"grant all projects to user " + userId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.grantAllProjects(userId, AccessPermissionEnum.require(permission), isAddNew, user);
+					adminUtils.grantAllProjects(userId, userType, AccessPermissionEnum.require(permission), isAddNew,
+							user);
 					return success();
 				});
 	}
@@ -401,6 +428,9 @@ public class AdminProjectAuthorizationResource {
 	/**
 	 * Add a user to an project
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -410,6 +440,7 @@ public class AdminProjectAuthorizationResource {
 	@Path("addProjectUserPermission")
 	public Response addProjectUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
@@ -417,7 +448,7 @@ public class AdminProjectAuthorizationResource {
 				"add user " + newUserId + " to project " + projectId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					String level = AccessPermissionEnum.require(permission);
-					adminUtils.addProjectUser(newUserId, projectId, level, user, endDate);
+					adminUtils.addProjectUser(newUserId, newUserType, projectId, level, user, endDate);
 					return success();
 				});
 	}
@@ -447,6 +478,9 @@ public class AdminProjectAuthorizationResource {
 	/**
 	 * Edit user permission for an project
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -457,6 +491,7 @@ public class AdminProjectAuthorizationResource {
 	public Response editProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
@@ -464,7 +499,8 @@ public class AdminProjectAuthorizationResource {
 				"change the permission of user " + existingUserId + " on project " + projectId + " to " + newPermission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					String level = AccessPermissionEnum.require(newPermission);
-					adminUtils.editProjectUserPermission(existingUserId, projectId, level, user, endDate);
+					adminUtils.editProjectUserPermission(existingUserId, existingUserType, projectId, level, user,
+							endDate);
 					return success();
 				});
 	}
@@ -520,6 +556,9 @@ public class AdminProjectAuthorizationResource {
 	/**
 	 * Remove user permission for an project
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -530,10 +569,11 @@ public class AdminProjectAuthorizationResource {
 	public Response removeProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		return ResourceUtility.respondAsAdmin(request, "remove user " + existingUserId + " from project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.removeProjectUser(existingUserId, projectId);
+					adminUtils.removeProjectUser(existingUserId, existingUserType, projectId);
 					return success();
 				});
 	}
@@ -746,6 +786,10 @@ public class AdminProjectAuthorizationResource {
 	/**
 	 * Remove user permissions for a project, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -758,10 +802,8 @@ public class AdminProjectAuthorizationResource {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		return ResourceUtility.respondAsAdmin(request, "remove users from project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					Gson gson = new Gson();
-					List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
-					ids = WebUtility.inputSQLSanitizer(ids);
-					adminUtils.removeProjectUsers(ids, projectId);
+					List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
+					adminUtils.removeProjectUsers(logins, projectId);
 					return success();
 				});
 	}
