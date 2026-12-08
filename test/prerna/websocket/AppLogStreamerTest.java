@@ -45,14 +45,15 @@ class AppLogStreamerTest {
 	}
 
 	@Test
-	void anEventBelongsOnlyToTheInsightNamedInItsHeader() {
-		String header = "[ERROR] 2026-12-07 10:00:01 a.B:2 [user=amy@x.com] [insight=ins-1] boom";
-		assertTrue(AppLogStreamer.isFromInsight(header, "ins-1"));
-		assertFalse(AppLogStreamer.isFromInsight(header, "ins-2"));
-		assertFalse(AppLogStreamer.isFromInsight(header, null));
-		assertFalse(AppLogStreamer.isFromInsight("[ERROR] 2026-12-07 a.B:2 [user=amy@x.com] untagged", "ins-1"));
-		// an insight id quoted in the message must not count
-		assertFalse(AppLogStreamer.isFromInsight(
-				"[ERROR] 2026-12-07 a.B:2 [user=u] [insight=ins-2] saw [insight=ins-1]", "ins-1"));
+	void anEventBelongsOnlyToTheSessionNamedInItsHeader() {
+		String header = "[ERROR] 2026-12-07 10:00:01 a.B:2 [user=amy] [insight=i-9] [session=abc123] boom";
+		assertTrue(AppLogStreamer.isFromSession(header, "abc123"));
+		assertFalse(AppLogStreamer.isFromSession(header, "zzz"));
+		assertFalse(AppLogStreamer.isFromSession(header, null));
+		assertFalse(AppLogStreamer.isFromSession(header, ""));
+		assertFalse(AppLogStreamer.isFromSession("[ERROR] 2026-12-07 a.B:2 [user=amy] untagged", "abc123"));
+		// a session id quoted in the message must not count
+		assertFalse(AppLogStreamer.isFromSession(
+				"[ERROR] 2026-12-07 a.B:2 [user=u] [insight=i] [session=other] saw [session=abc123]", "abc123"));
 	}
 }

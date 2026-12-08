@@ -43,11 +43,12 @@ import org.json.JSONObject;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.logging.AppLogManager;
+import prerna.security.SessionIds;
 
 /**
  * Tails a project's app log file and sends new events only to the authorized
- * websocket session that requested the watch, and only the events of the insight
- * that session is bound to.
+ * websocket session that requested the watch, and only the events of that login session
+ * (the preview, workbench and Console of one browser login).
  * <p>
  * Caller-side responsibility: {@code InsightWebsocket} must verify the
  * requesting user is a project owner before constructing this class - this
@@ -76,23 +77,26 @@ public class AppLogStreamer implements FileStreamer {
 	private static final int MAX_RECORD_CHARS = 32_768;
 
 	private static final Pattern RECORD_HEADER = Pattern.compile("^\\[[A-Za-z]+\\s*\\]");
-	private static final Pattern INSIGHT_FIELD = Pattern.compile("^[^\\n]*?\\[insight=([^\\]]*)\\]");
+	private static final Pattern SESSION_FIELD = Pattern.compile("^[^\\n]*?\\[session=([^\\]]*)\\]");
 
 	private final String projectId;
 	private final String projectName;
 	private final String insightId;
 	private final String sessionId;
 	private final String userId;
+	private final String sessionTag;
 	private volatile boolean running = false;
 	private final StringBuilder pending = new StringBuilder();
 	private boolean lastHeaderMatched = false;
 
-	public AppLogStreamer(String projectId, String projectName, String insightId, String sessionId, String userId) {
+	public AppLogStreamer(String projectId, String projectName, String insightId, String sessionId, String userId,
+			String httpSessionId) {
 		this.projectId = projectId;
 		this.projectName = projectName;
 		this.insightId = insightId;
 		this.sessionId = sessionId;
 		this.userId = userId;
+		this.sessionTag = httpSessionId == null ? null : SessionIds.hash(httpSessionId);
 	}
 
 	private Path resolveLogFile() {
@@ -255,13 +259,13 @@ public class AppLogStreamer implements FileStreamer {
 
 	/**
 	 * Groups lines into events (a header plus its stack-trace/continuation lines)
-	 * and keeps only the watching insight's events. The file holds every insight's
+	 * and keeps only the watching login session's events. The file holds every user's
 	 * activity for the app, so this is what scopes the Console to what is being tested.
 	 */
 	private void acceptLine(String line) {
 		if (isRecordHeader(line)) {
 			flushPending();
-			lastHeaderMatched = isFromInsight(line, insightId);
+			lastHeaderMatched = isFromSession(line, sessionTag);
 			if (lastHeaderMatched) {
 				pending.append(truncateLine(line));
 			}
@@ -288,13 +292,17 @@ public class AppLogStreamer implements FileStreamer {
 		return RECORD_HEADER.matcher(line).find();
 	}
 
-	/** Only an event tagged with this insight in its header is shown; untagged events are never shown. */
-	static boolean isFromInsight(String headerLine, String insightId) {
-		if (insightId == null) {
+	/**
+	 * Only an event tagged with this login session in its header is shown;
+	 * untagged events are never shown. The app preview runs in its own iframe with
+	 * its own insight, so the session is what ties its events to this Console.
+	 */
+	static boolean isFromSession(String headerLine, String sessionTag) {
+		if (sessionTag == null || sessionTag.isEmpty()) {
 			return false;
 		}
-		Matcher m = INSIGHT_FIELD.matcher(headerLine);
-		return m.find() && insightId.equals(m.group(1));
+		Matcher m = SESSION_FIELD.matcher(headerLine);
+		return m.find() && sessionTag.equals(m.group(1));
 	}
 
 	private static String truncateLine(String line) {
