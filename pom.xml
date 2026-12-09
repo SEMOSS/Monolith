@@ -48,7 +48,7 @@
 		     copy and the two have to be bumped together. -->
 		<!-- Version 1.86 addresses vulnerabilities inherited through SSHJ. -->
 		<bc.jdk18on.version>1.86</bc.jdk18on.version>
-		<netty.version>4.1.138.Final</netty.version>
+		<netty.version>4.1.139.Final</netty.version>
 		<jackson3.version>3.2.4</jackson3.version>
 		<lz4.version>1.11.4</lz4.version>
 		<rabbitmq.version>5.37.0</rabbitmq.version>
