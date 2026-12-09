@@ -52,7 +52,7 @@
 		     copy and the two have to be bumped together. -->
 		<!-- Version 1.86 addresses vulnerabilities inherited through SSHJ. -->
 		<bc.jdk18on.version>1.86</bc.jdk18on.version>
-		<netty.version>4.1.138.Final</netty.version>
+		<netty.version>4.1.139.Final</netty.version>
 		<jackson3.version>3.1.8</jackson3.version>
 		<jackson2.version>2.22.4</jackson2.version>
 		<jackson2.annotations.version>2.22</jackson2.annotations.version>
