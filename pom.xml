@@ -53,6 +53,7 @@
 		<!-- Version 1.86 addresses vulnerabilities inherited through SSHJ. -->
 		<bc.jdk18on.version>1.86</bc.jdk18on.version>
 		<netty.version>4.1.139.Final</netty.version>
+		<classgraph.version>4.8.201</classgraph.version>
 		<jackson3.version>3.1.8</jackson3.version>
 		<jackson2.version>2.22.4</jackson2.version>
 		<jackson2.annotations.version>2.22</jackson2.annotations.version>
@@ -631,6 +632,12 @@
 				<groupId>org.codehaus.mojo</groupId>
 				<artifactId>animal-sniffer-annotations</artifactId>
 				<version>1.26</version>
+			</dependency>
+			<!-- classgraph comes in through Semoss; 4.8.179 has a data amplification CVE (fixed in 4.8.201) -->
+			<dependency>
+				<groupId>io.github.classgraph</groupId>
+				<artifactId>classgraph</artifactId>
+				<version>${classgraph.version}</version>
 			</dependency>
 			<dependency>
 				<groupId>io.netty</groupId>
