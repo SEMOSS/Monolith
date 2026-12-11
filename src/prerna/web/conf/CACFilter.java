@@ -70,6 +70,7 @@ import prerna.forms.FormBuilder;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.semoss.web.services.local.UserResource;
 import prerna.util.Constants;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.web.conf.util.CACTrackingUtil;
 import prerna.web.conf.util.UserFileLogUtil;
@@ -379,7 +380,7 @@ public class CACFilter implements Filter {
 		String cleanNewId = RdbmsQueryBuilder.escapeForSQLStatement(newId);
 		{
 			// security update block
-			IRDBMSEngine securityDb = (IRDBMSEngine) Utility.getDatabase(Constants.SECURITY_DB);
+			IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 
 			// Only the CAC login under the old id moves, not another login type with
 			// the same id
