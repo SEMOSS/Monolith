@@ -61,7 +61,6 @@
 		<jakarta.mail.version>2.0.2</jakarta.mail.version>
 		<java-jwt.version>4.6.2</java-jwt.version>
 		<lz4.version>1.11.4</lz4.version>
-		<rabbitmq.version>5.37.0</rabbitmq.version>
 		<databricks.jdbc.version>2.8.4</databricks.jdbc.version>
 		<tika.version>3.3.3</tika.version>
 		<junit.version>6.0.0</junit.version>
@@ -535,11 +534,6 @@
 				<version>${lz4.version}</version>
 			</dependency>
 			<dependency>
-				<groupId>com.rabbitmq</groupId>
-				<artifactId>amqp-client</artifactId>
-				<version>${rabbitmq.version}</version>
-			</dependency>
-			<dependency>
 				<groupId>com.databricks</groupId>
 				<artifactId>databricks-jdbc</artifactId>
 				<version>${databricks.jdbc.version}</version>
@@ -577,23 +571,6 @@
 				<groupId>org.bouncycastle</groupId>
 				<artifactId>bcutil-jdk18on</artifactId>
 				<version>${bc.jdk18on.version}</version>
-			</dependency>
-			<!-- jnr-posix 3.0.44 (use after free) arrives through the dse driver in
-			     semoss. Same pins as Semoss/pom.xml; dependencyManagement is not inherited. -->
-			<dependency>
-				<groupId>com.github.jnr</groupId>
-				<artifactId>jnr-posix</artifactId>
-				<version>3.1.8</version>
-			</dependency>
-			<dependency>
-				<groupId>com.github.jnr</groupId>
-				<artifactId>jnr-ffi</artifactId>
-				<version>2.2.19</version>
-			</dependency>
-			<dependency>
-				<groupId>com.github.jnr</groupId>
-				<artifactId>jnr-constants</artifactId>
-				<version>0.10.2</version>
 			</dependency>
 			<!-- Converge the FIPS BouncyCastle that reaches the non-FIPS war. Two
 			     separate paths feed it: bcpkix-fips from semoss, whose artifacts
