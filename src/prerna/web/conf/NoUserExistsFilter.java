@@ -98,7 +98,7 @@ public class NoUserExistsFilter implements Filter {
 			// if there a env var for initial admin
 			// set the admin so we are done
 			String id = System.getenv(SMSS_INITIAL_ADMIN);
-			SecurityUpdateUtils.registerUser(id, null, null, null, null, null, null, null, true, true, true, null);
+			SecurityUpdateUtils.registerInitialAdmin(id);
 			classLogger.info("The initial admin has been defined via an environment variable");
 			// set boolean so we dont keep querying all the time
 			NoUserExistsFilter.userDefined = true;

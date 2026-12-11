@@ -52,15 +52,16 @@
 		     copy and the two have to be bumped together. -->
 		<!-- Version 1.86 addresses vulnerabilities inherited through SSHJ. -->
 		<bc.jdk18on.version>1.86</bc.jdk18on.version>
-		<netty.version>4.1.138.Final</netty.version>
-		<!-- 3.1.5->3.2.3 closes CVE-2026-91776/89425/68497/89407/91777 against the
-		     real jackson-core/jackson-databind/jackson-dataformat-yaml jars
-		     (WEB-INF/lib). Shaded 2.x copies of the same CVEs embedded in
-		     gremlin-shaded/databricks-jdbc are untouched by this bump; those are
-		     not independently patchable. dev independently bumped to 3.1.7 before
-		     this fix landed; kept the higher, CVE-driven value on merge, matching
-		     Semoss/pom.xml. -->
-		<jackson3.version>3.2.3</jackson3.version>
+		<netty.version>4.1.139.Final</netty.version>
+		<classgraph.version>4.8.201</classgraph.version>
+		<!-- 3.2.4 closes the Jackson 3.x CVEs listed for 3.1.x against the real jackson-core/jackson-databind/
+		     jackson-dataformat-yaml jars (WEB-INF/lib); it must equal Semoss/pom.xml's jackson3.version. -->
+		<jackson3.version>3.2.4</jackson3.version>
+		<jackson2.version>2.22.4</jackson2.version>
+		<jackson2.annotations.version>2.22</jackson2.annotations.version>
+		<asm.version>9.11.1</asm.version>
+		<jakarta.mail.version>2.0.2</jakarta.mail.version>
+		<java-jwt.version>4.6.2</java-jwt.version>
 		<lz4.version>1.11.4</lz4.version>
 		<!-- rabbitmq.version intentionally not carried over from dev: the existing
 		     amqp-client entry below already pins a higher, CVE-driven hardcoded
@@ -646,6 +647,12 @@
 				<artifactId>animal-sniffer-annotations</artifactId>
 				<version>1.26</version>
 			</dependency>
+			<!-- classgraph comes in through Semoss; 4.8.179 has a data amplification CVE (fixed in 4.8.201) -->
+			<dependency>
+				<groupId>io.github.classgraph</groupId>
+				<artifactId>classgraph</artifactId>
+				<version>${classgraph.version}</version>
+			</dependency>
 			<dependency>
 				<groupId>io.netty</groupId>
 				<artifactId>netty-bom</artifactId>
@@ -668,6 +675,58 @@
 				<artifactId>jackson-dataformat-yaml</artifactId>
 				<version>${jackson3.version}</version>
 			</dependency>
+			<!-- Jackson 2.x, asm and jakarta.mail arrive transitively; pin them so the resolved versions do not depend on which Semoss artifact is on the classpath. -->
+			<dependency>
+				<groupId>com.fasterxml.jackson.core</groupId>
+				<artifactId>jackson-core</artifactId>
+				<version>${jackson2.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.fasterxml.jackson.core</groupId>
+				<artifactId>jackson-databind</artifactId>
+				<version>${jackson2.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.fasterxml.jackson.core</groupId>
+				<artifactId>jackson-annotations</artifactId>
+				<version>${jackson2.annotations.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm</artifactId>
+				<version>${asm.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm-commons</artifactId>
+				<version>${asm.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm-tree</artifactId>
+				<version>${asm.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm-util</artifactId>
+				<version>${asm.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm-analysis</artifactId>
+				<version>${asm.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.sun.mail</groupId>
+				<artifactId>jakarta.mail</artifactId>
+				<version>${jakarta.mail.version}</version>
+			</dependency>
+			<!-- livekit-server (via Semoss) brings java-jwt 4.5.0 -->
+			<dependency>
+				<groupId>com.auth0</groupId>
+				<artifactId>java-jwt</artifactId>
+				<version>${java-jwt.version}</version>
+			</dependency>
 			<dependency>
 				<groupId>com.rabbitmq</groupId>
 				<artifactId>amqp-client</artifactId>
@@ -687,7 +746,7 @@
 		<dependency>
 			<groupId>org.apache.tomcat</groupId>
 			<artifactId>tomcat-catalina</artifactId>
-			<version>11.0.27</version>
+			<version>11.0.29</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.servlet/jakarta.servlet-api -->
 		<dependency>

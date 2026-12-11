@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -61,13 +63,13 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
@@ -90,6 +92,8 @@ class ProjectAuthorizationResourceTest {
 	void listsTheCallersProjectsWithEveryFilterTheyGive() throws Exception {
 		User user = signedIn("alice");
 		NounStore store = new NounStore("all");
+		// The endpoint builds its own MyProjectsReactor, so every one built in the
+		// test is a mock that hands back this store and a fixed result
 		try (Statics statics = new Statics();
 				MockedConstruction<MyProjectsReactor> reactors = Mockito.mockConstruction(MyProjectsReactor.class,
 						(reactor, context) -> {
@@ -125,8 +129,8 @@ class ProjectAuthorizationResourceTest {
 							when(reactor.getNounStore()).thenReturn(store);
 							when(reactor.execute()).thenReturn(new NounMetadata(List.of(), PixelDataType.VECTOR));
 						})) {
-			Response response = resource.getProjectsGET(requestFor(user), List.of(), null, null, null, null, null,
-					null, null);
+			Response response = resource.getProjectsGET(requestFor(user), List.of(), null, null, null, null, null, null,
+					null);
 
 			assertEquals(200, response.getStatus());
 			assertNull(store.getNoun(ReactorKeysEnum.FILTER_WORD.getKey()));
@@ -166,8 +170,8 @@ class ProjectAuthorizationResourceTest {
 	void readsTheCallersOwnPermissionOnAProject() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.getActualUserProjectPermission(user, "p1"))
-					.thenReturn("EDIT");
+			statics.project.when(() -> SecurityProjectUtils.getCurrentUserProjectLevel(user, "p1"))
+					.thenReturn(AccessPermissionEnum.EDIT);
 
 			Response response = resource.getUserProjectPermission(requestFor(user), "p1", null);
 
@@ -237,7 +241,8 @@ class ProjectAuthorizationResourceTest {
 			Response response = resource.getProjectUsers(requestFor(user), "p1", null, null, null, 10, 0);
 
 			assertEquals(403, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.getProjectUsersCount(any(), any(), any(), any()), never());
+			statics.project.verify(() -> SecurityProjectUtils.getProjectUsersCount(any(), any(), any(), any()),
+					never());
 		}
 	}
 
@@ -250,8 +255,8 @@ class ProjectAuthorizationResourceTest {
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.project.verify(
-					() -> SecurityProjectUtils.addProjectUser(user, "bob", "p1", "EDIT", "2027-01-01"));
+			statics.project
+					.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "EDIT", "2027-01-01"));
 		}
 	}
 
@@ -259,7 +264,7 @@ class ProjectAuthorizationResourceTest {
 	void refusesAnEditorGrantingOwnerWith403() throws Exception {
 		User user = signedIn("eddie");
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.addProjectUser(user, "bob", "p1", "OWNER", null))
+			statics.project.when(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "OWNER", null))
 					.thenThrow(new IllegalAccessException(
 							"Cannot give owner level access to this project since you are not currently an owner."));
 
@@ -276,7 +281,8 @@ class ProjectAuthorizationResourceTest {
 	void keepsEveryAccessChangeToAdminsWhenTheProjectSaysSo() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 
 			List<Response> responses = List.of(
 					resource.addProjectUserPermission(requestFor(user),
@@ -289,10 +295,6 @@ class ProjectAuthorizationResourceTest {
 							form("projectId", "p1", "userpermissions", "[]")),
 					resource.removeProjectUserPermission(requestFor(user), form("id", "bob", "projectId", "p1")),
 					resource.removeProjectUserPermissions(requestFor(user), form("projectId", "p1", "ids", "[]")),
-					resource.propagateProjectDependencyPermission(requestFor(user),
-							form("id", "bob", "type", "NATIVE", "projectId", "p1", "permission", "EDIT")),
-					resource.propagateProjectDependencyPermissions(requestFor(user),
-							form("projectId", "p1", "userpermissions", "[]")),
 					resource.approveProjectUserAccessRequest(requestFor(user),
 							form("projectId", "p1", "requests", "[]")),
 					resource.denyProjectUserAccessRequest(requestFor(user),
@@ -310,14 +312,15 @@ class ProjectAuthorizationResourceTest {
 	void letsAnAdminChangeAccessWhenOnlyAdminsCan() throws Exception {
 		User user = signedIn("root");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 
 			Response response = resource.removeProjectUserPermission(requestFor(user),
 					form("id", "bob", "projectId", "p1"));
 
 			assertEquals(200, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.removeProjectUser(user, "bob", "p1"));
+			statics.project.verify(() -> SecurityProjectUtils.removeProjectUser(user, "bob", null, "p1"));
 		}
 	}
 
@@ -325,8 +328,8 @@ class ProjectAuthorizationResourceTest {
 	void addsManyUsersToAProject() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.addProjectUserPermissions(requestFor(user), form("projectId", "p1",
-					"endDate", "2027-01-01", "userpermissions", "[{\"userid\":\"bob\",\"permission\":\"EDIT\"}]"));
+			Response response = resource.addProjectUserPermissions(requestFor(user), form("projectId", "p1", "endDate",
+					"2027-01-01", "userpermissions", "[{\"userid\":\"bob\",\"permission\":\"EDIT\"}]"));
 
 			assertEquals(200, response.getStatus());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUserPermissions(user, "p1",
@@ -399,27 +402,8 @@ class ProjectAuthorizationResourceTest {
 					form("projectId", "p1", "ids", "[\"bob\",\"carol\"]"));
 
 			assertEquals(200, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.removeProjectUsers(user, List.of("bob", "carol"), "p1"));
-		}
-	}
-
-	@Test
-	void refusesToPropagateTheAccessOfAProjectTheUserCannotEdit() throws Exception {
-		User user = signedIn("mallory");
-		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.userCanEditProject(user, "p1")).thenReturn(false);
-
-			Response one = resource.propagateProjectDependencyPermission(requestFor(user), form("id", "bob", "type",
-					"NATIVE", "projectId", "p1", "permission", "OWNER"));
-			Response many = resource.propagateProjectDependencyPermissions(requestFor(user), form("projectId", "p1",
-					"userpermissions", "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"OWNER\"}]"));
-
-			for (Response response : List.of(one, many)) {
-				assertEquals(403, response.getStatus());
-				assertEquals("Project p1 does not exist or user does not have access to edit it", errorOf(response));
-			}
-			statics.project.verify(() -> SecurityProjectUtils.propagateProjectPermission(any(), any(), any(), any(),
-					any(), any()), never());
+			statics.project.verify(() -> SecurityProjectUtils.removeProjectUsers(user,
+					List.of(Pair.with("bob", (String) null), Pair.with("carol", (String) null)), "p1"));
 		}
 	}
 
@@ -430,33 +414,31 @@ class ProjectAuthorizationResourceTest {
 		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\"},"
 				+ "{\"userid\":\"carol\",\"type\":\"NATIVE\",\"permission\":\"" + level + "\"}]";
 		try (Statics statics = new Statics()) {
-			List<Response> responses = List.of( resource.addProjectUserPermission(requestFor(user), form("id", "bob",
-					"projectId", "p1", "permission", level)), resource.editProjectUserPermission(requestFor(user),
-					form("id", "bob", "type", "NATIVE", "projectId", "p1", "permission", level)),
-					resource.propagateProjectDependencyPermission(requestFor(user), form("id", "bob", "type", "NATIVE",
-					"projectId", "p1", "permission", level)),
-					resource.propagateProjectDependencyPermissions(requestFor(user), form("projectId", "p1",
-					"userpermissions", rows)), resource.addProjectUserPermissions(requestFor(user), form("projectId",
-					"p1", "userpermissions", rows)), resource.editProjectUserPermissions(requestFor(user),
-					form("projectId", "p1", "userpermissions", rows)),
-					resource.approveProjectUserAccessRequest(requestFor(user), form("projectId", "p1", "requests",
-					rows)));
+			List<Response> responses = List.of(
+					resource.addProjectUserPermission(requestFor(user),
+							form("id", "bob", "projectId", "p1", "permission", level)),
+					resource.editProjectUserPermission(requestFor(user),
+							form("id", "bob", "type", "NATIVE", "projectId", "p1", "permission", level)),
+					resource.addProjectUserPermissions(requestFor(user),
+							form("projectId", "p1", "userpermissions", rows)),
+					resource.editProjectUserPermissions(requestFor(user),
+							form("projectId", "p1", "userpermissions", rows)),
+					resource.approveProjectUserAccessRequest(requestFor(user),
+							form("projectId", "p1", "requests", rows)));
 
 			for (Response response : responses) {
 				assertEquals(400, response.getStatus());
 				assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = " + level,
 						errorOf(response));
 			}
-			statics.project.verify(() -> SecurityProjectUtils.propagateProjectPermission(any(), any(), any(), any(),
-					any(), any()), never());
-			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(any(), any(), any(), any(), any()),
-					never());
+			statics.project.verify(
+					() -> SecurityProjectUtils.addProjectUser(any(), any(), isNull(), any(), any(), any()), never());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUserPermissions(any(), any(), any(), any()),
 					never());
 			statics.project.verify(() -> SecurityProjectUtils.editProjectUserPermissions(any(), any(), any(), any()),
 					never());
-			statics.project.verify(() -> SecurityProjectUtils.approveProjectUserAccessRequests(any(), any(), any(),
-					any()), never());
+			statics.project.verify(
+					() -> SecurityProjectUtils.approveProjectUserAccessRequests(any(), any(), any(), any()), never());
 			statics.directory.verify(() -> MicrosoftGraphUserLookup.addMissingUsers(any(), any()), never());
 		}
 	}
@@ -465,99 +447,10 @@ class ProjectAuthorizationResourceTest {
 	void savesALevelSentInAnyCaseUnderItsName() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			resource.addProjectUserPermission(requestFor(user), form("id", "bob", "projectId", "p1", "permission",
-					" edit "));
+			resource.addProjectUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "permission", " edit "));
 
-			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", "p1", "EDIT", null));
-		}
-	}
-
-	@Test
-	void propagatesAccessToTheProjectsDependenciesWithTheLoginType() throws Exception {
-		User user = signedIn("alice");
-		Map<String, Object> outcome = Map.of("accessGranted", List.of("m1"));
-		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.propagateProjectPermission(user, "p1", "bob", "NATIVE",
-					"READ_ONLY", "2027-01-01")).thenReturn(outcome);
-
-			Response response = resource.propagateProjectDependencyPermission(requestFor(user), form("id", "bob",
-					"type", "NATIVE", "projectId", "p1", "permission", "READ_ONLY", "endDate", "2027-01-01"));
-
-			assertEquals(200, response.getStatus());
-			assertEquals(Map.of("accessGranted", List.of("m1")), body(response));
-			statics.limits.verifyNoInteractions();
-		}
-	}
-
-	@Test
-	void propagatesTheUsageLimitItIsSent() throws Exception {
-		User user = signedIn("alice");
-		ModelUsageLimit limit = new ModelUsageLimit();
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
-
-			Response response = resource.propagateProjectDependencyPermission(requestFor(user), form("id", "bob",
-					"type", "NATIVE", "projectId", "p1", "permission", "READ_ONLY", "usageLimit", "{}"));
-
-			assertEquals(200, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.propagateProjectPermission(user, "p1", "bob", "NATIVE",
-					"READ_ONLY", null, limit));
-		}
-	}
-
-	@Test
-	void propagatesEveryRowWithItsOwnLimitAndKeepsLimitsForRowsWithout() throws Exception {
-		User user = signedIn("alice");
-		ModelUsageLimit limit = new ModelUsageLimit();
-		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":{\"unlimited\":true}},"
-				+ "{\"userid\":\"carol\",\"type\":\"LDAP\",\"permission\":\"READ_ONLY\"}]";
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{\"unlimited\":true}")).thenReturn(limit);
-			statics.project.when(() -> SecurityProjectUtils.propagateProjectPermission(user, "p1", "bob", "NATIVE",
-					"EDIT", null, limit)).thenReturn(Map.of("accessGranted", List.of("m1")));
-			statics.project.when(() -> SecurityProjectUtils.propagateProjectPermission(user, "p1", "carol", "LDAP",
-					"READ_ONLY", null)).thenReturn(Map.of("newRequestAdded", List.of("m1")));
-
-			Response response = resource.propagateProjectDependencyPermissions(requestFor(user),
-					form("projectId", "p1", "userpermissions", rows));
-
-			assertEquals(200, response.getStatus());
-			Map<?, ?> payload = (Map<?, ?>) body(response);
-			assertEquals(true, payload.get("success"));
-			assertEquals(Map.of("bob", Map.of("accessGranted", List.of("m1")), "carol",
-					Map.of("newRequestAdded", List.of("m1"))), payload.get("users"));
-		}
-	}
-
-	@Test
-	void readsARowLimitSentAsJsonText() throws Exception {
-		User user = signedIn("alice");
-		ModelUsageLimit limit = new ModelUsageLimit();
-		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":\"{}\"}]";
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
-
-			resource.propagateProjectDependencyPermissions(requestFor(user),
-					form("projectId", "p1", "userpermissions", rows));
-
-			statics.project.verify(() -> SecurityProjectUtils.propagateProjectPermission(user, "p1", "bob", "NATIVE",
-					"EDIT", null, limit));
-		}
-	}
-
-	@Test
-	void refusesAnUnreadableRowLimitWith400() throws Exception {
-		User user = signedIn("alice");
-		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":{\"rules\":5}}]";
-		try (Statics statics = new Statics()) {
-			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson(anyString())).thenCallRealMethod();
-
-			Response response = resource.propagateProjectDependencyPermissions(requestFor(user),
-					form("projectId", "p1", "userpermissions", rows));
-
-			assertEquals(400, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.propagateProjectPermission(any(), any(), any(), any(),
-					any(), any(), any()), never());
+			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "EDIT", null));
 		}
 	}
 
@@ -566,7 +459,8 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response noProject = resource.setProjectTemplate(requestFor(user), form("template", "true"));
-			Response badValue = resource.setProjectTemplate(requestFor(user), form("projectId", "p1", "template", "yes"));
+			Response badValue = resource.setProjectTemplate(requestFor(user),
+					form("projectId", "p1", "template", "yes"));
 
 			assertEquals(400, noProject.getStatus());
 			assertEquals("projectId and a true or false template value are required", errorOf(noProject));
@@ -602,11 +496,53 @@ class ProjectAuthorizationResourceTest {
 	}
 
 	@Test
+	void requiresATrueOrFalseCustomLoginValue() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response noProject = resource.setProjectCustomLogin(requestFor(user), form("customLogin", "true"));
+			Response badValue = resource.setProjectCustomLogin(requestFor(user),
+					form("projectId", "p1", "customLogin", "yes"));
+
+			assertEquals(400, noProject.getStatus());
+			assertEquals("projectId and a true or false customLogin value are required", errorOf(noProject));
+			assertEquals(400, badValue.getStatus());
+			statics.project.verifyNoInteractions();
+		}
+	}
+
+	@Test
+	void setsWhetherTheProjectHasItsOwnLoginPage() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response response = resource.setProjectCustomLogin(requestFor(user),
+					form("projectId", "p1", "customLogin", "TRUE"));
+
+			assertEquals(200, response.getStatus());
+			statics.project.verify(() -> SecurityProjectUtils.setProjectCustomLogin(user, "p1", true));
+		}
+	}
+
+	@Test
+	void refusesANonOwnerChangingTheCustomLoginPage() throws Exception {
+		User user = signedIn("eddie");
+		try (Statics statics = new Statics()) {
+			statics.project.when(() -> SecurityProjectUtils.setProjectCustomLogin(user, "p1", true))
+					.thenThrow(new IllegalAccessException("Only this project's owners"));
+
+			Response response = resource.setProjectCustomLogin(requestFor(user),
+					form("projectId", "p1", "customLogin", "true"));
+
+			assertEquals(403, response.getStatus());
+		}
+	}
+
+	@Test
 	void makesAProjectPublicUnlessOnlyAdminsCan() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response allowed = resource.setProjectGlobal(requestFor(user), form("projectId", "p1", "public", "true"));
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectSetPublic("p2")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p2", Operation.SET_PUBLIC))
+					.thenReturn(true);
 			Response refused = resource.setProjectGlobal(requestFor(user), form("projectId", "p2", "public", "false"));
 
 			assertEquals(200, allowed.getStatus());
@@ -621,10 +557,12 @@ class ProjectAuthorizationResourceTest {
 	void makesAProjectDiscoverableUnderItsOwnAdminSetting() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectSetPublic("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.SET_PUBLIC))
+					.thenReturn(true);
 			Response allowed = resource.setProjectDiscoverable(requestFor(user),
 					form("projectId", "p1", "discoverable", "true"));
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectSetDiscoverable("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.SET_DISCOVERABLE))
+					.thenReturn(true);
 			Response refused = resource.setProjectDiscoverable(requestFor(user),
 					form("projectId", "p1", "discoverable", "false"));
 
@@ -697,7 +635,7 @@ class ProjectAuthorizationResourceTest {
 			assertEquals(401, response.getStatus());
 			assertEquals("User session is invalid", errorOf(response));
 			statics.project.verifyNoInteractions();
-			statics.security.verifyNoInteractions();
+			statics.settings.verifyNoInteractions();
 		}
 	}
 
@@ -706,7 +644,8 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		IllegalStateException failure = new IllegalStateException("db down");
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.removeProjectUser(user, "bob", "p1")).thenThrow(failure);
+			statics.project.when(() -> SecurityProjectUtils.removeProjectUser(user, "bob", null, "p1"))
+					.thenThrow(failure);
 
 			Response response = resource.removeProjectUserPermission(requestFor(user),
 					form("id", "bob", "projectId", "p1"));
@@ -719,6 +658,93 @@ class ProjectAuthorizationResourceTest {
 	private static List<Object> values(NounStore store, ReactorKeysEnum key) {
 		GenRowStruct struct = store.getNoun(key.getKey());
 		return struct == null ? null : struct.getAllValues();
+	}
+
+	@Test
+	void listsTheAppsAgentsAndEnginesAProjectGivesAPermissionTo() throws Exception {
+		User user = signedIn("alice");
+		List<Map<String, Object>> grantees = List.of(Map.of("subject", Map.of("id", "agent1", "type", "PROJECT")));
+		try (Statics statics = new Statics()) {
+			statics.project.when(() -> SecurityProjectUtils.getProjectGranteePermissions(user, "skill1"))
+					.thenReturn(grantees);
+
+			Response response = resource.getProjectGranteePermissions(requestFor(user), "skill1");
+
+			assertEquals(200, response.getStatus());
+			assertEquals(grantees, body(response));
+		}
+	}
+
+	@Test
+	void refusesListingAProjectsGranteesToSomeoneWhoCannotEditItWith403() throws Exception {
+		User user = signedIn("mallory");
+		String message = "Only this project's editors and owners can see which apps and engines can use it";
+		try (Statics statics = new Statics()) {
+			statics.project.when(() -> SecurityProjectUtils.getProjectGranteePermissions(user, "skill1"))
+					.thenThrow(new IllegalAccessException(message));
+
+			Response response = resource.getProjectGranteePermissions(requestFor(user), "skill1");
+
+			assertEquals(403, response.getStatus());
+			assertEquals(message, errorOf(response));
+		}
+	}
+
+	@Test
+	void givesAnAgentAPermissionOnASkill() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response response = resource.setProjectGranteePermission(requestFor(user), form("projectId", "skill1",
+					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", " read_only "));
+
+			assertEquals(200, response.getStatus());
+			assertEquals(Map.of("success", true), body(response));
+			statics.project.verify(() -> SecurityProjectUtils.setProjectGranteePermission(user, "agent1", "PROJECT",
+					"skill1", "READ_ONLY", null));
+		}
+	}
+
+	@Test
+	void refusesSomeoneWhoIsNotAnOwnerGivingAProjectsPermissionWith403() throws Exception {
+		User user = signedIn("mallory");
+		String message = "Only this project's owners can change which apps and engines can use it.";
+		try (Statics statics = new Statics()) {
+			statics.project.when(() -> SecurityProjectUtils.setProjectGranteePermission(user, "agent1", "PROJECT",
+					"skill1", "EDIT", null)).thenThrow(new IllegalAccessException(message));
+
+			Response response = resource.setProjectGranteePermission(requestFor(user), form("projectId", "skill1",
+					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", "EDIT"));
+
+			assertEquals(403, response.getStatus());
+			assertEquals(message, errorOf(response));
+		}
+	}
+
+	@Test
+	void refusesALevelThatIsNotOneForAProjectGranteeWith400() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response response = resource.setProjectGranteePermission(requestFor(user), form("projectId", "skill1",
+					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", "OWNR"));
+
+			assertEquals(400, response.getStatus());
+			statics.project.verify(() -> SecurityProjectUtils.setProjectGranteePermission(any(), anyString(),
+					anyString(), anyString(), anyString(), any()), Mockito.never());
+		}
+	}
+
+	@Test
+	void takesAwayTheAccessOfAnAgentToASkill() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response response = resource.removeProjectGranteePermission(requestFor(user),
+					form("projectId", "skill1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT"));
+
+			assertEquals(200, response.getStatus());
+			assertEquals(Map.of("success", true), body(response));
+			statics.project.verify(
+					() -> SecurityProjectUtils.removeProjectGranteePermission(user, "agent1", "PROJECT", "skill1"));
+		}
 	}
 
 	private static MultivaluedMap<String, String> form(String... pairs) {
@@ -741,6 +767,7 @@ class ProjectAuthorizationResourceTest {
 	private static HttpServletRequest requestFor(User user) {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		HttpSession session = mock(HttpSession.class);
+		// ResourceUtility.respond logs the endpoint as the method and the path
 		when(request.getMethod()).thenReturn("POST");
 		when(request.getRequestURI()).thenReturn("/Monolith/api/auth/project");
 		when(request.getSession(false)).thenReturn(session);
@@ -770,29 +797,23 @@ class ProjectAuthorizationResourceTest {
 	 */
 	private static final class Statics implements AutoCloseable {
 
+		// WebUtility.getResponse records every error response through
+		// UserAuditTrailUtils, which is mocked so the refusals here record nothing
 		private final MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class);
-		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+		private final MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityProjectUtils> project = Mockito.mockStatic(SecurityProjectUtils.class);
-		private final MockedStatic<SecurityModelUsageLimitUtils> limits = Mockito
-				.mockStatic(SecurityModelUsageLimitUtils.class);
 		private final MockedStatic<MicrosoftGraphUserLookup> directory = Mockito
 				.mockStatic(MicrosoftGraphUserLookup.class);
 		private final MockedStatic<MsGraphUtility> graph = Mockito.mockStatic(MsGraphUtility.class);
-
-		private Statics() {
-			// propagation needs edit access to the project; yes unless a test says no
-			project.when(() -> SecurityProjectUtils.userCanEditProject(any(), anyString())).thenReturn(true);
-		}
 
 		@Override
 		public void close() {
 			graph.close();
 			directory.close();
-			limits.close();
 			project.close();
 			admin.close();
-			security.close();
+			settings.close();
 			audit.close();
 		}
 	}

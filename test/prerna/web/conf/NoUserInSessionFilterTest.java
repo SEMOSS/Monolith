@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -107,9 +108,9 @@ class NoUserInSessionFilterTest {
 
 	@Test
 	void passesTheEndpointsThatWorkWithoutALogin() throws Exception {
-		for (String path : new String[] { "/api/config", "/api/config/fetchCsrf", "/api/auth/logins",
-				"/api/auth/login", "/api/auth/login/google", "/api/auth/userinfo/ms", "/api/auth/login/ms",
-				"/api/session/active", "/api/auth/whoami" }) {
+		for (String path : new String[] { "/api/config", "/api/config/fetchCsrf", "/api/auth/logins", "/api/auth/login",
+				"/api/auth/login/google", "/api/auth/userinfo/ms", "/api/auth/login/ms", "/api/session/active",
+				"/api/auth/whoami" }) {
 			HttpServletRequest request = request(path, null);
 			HttpServletResponse response = mock(HttpServletResponse.class);
 			FilterChain chain = mock(FilterChain.class);
@@ -155,7 +156,7 @@ class NoUserInSessionFilterTest {
 		run(null, request, response, mock(FilterChain.class));
 
 		verify(response, never()).setStatus(401);
-		verify(response).sendRedirect(anyString());
+		verify(response).setHeader(eq("Location"), anyString());
 	}
 
 	@Test
@@ -182,7 +183,8 @@ class NoUserInSessionFilterTest {
 
 		run(null, request, response, chain);
 
-		verify(response).sendRedirect(BASE + "/noUserFail/");
+		// root-relative so the host never comes from the request
+		verify(response).setHeader("Location", "/Monolith/noUserFail/");
 		verify(chain, never()).doFilter(any(), any());
 	}
 
@@ -196,7 +198,7 @@ class NoUserInSessionFilterTest {
 		run(null, request, response, mock(FilterChain.class));
 
 		verify(created).setAttribute(Constants.ENDPOINT_REDIRECT_KEY, BASE + "/api/engine/runPixel");
-		verify(response).sendRedirect(BASE + "/noUserFail/");
+		verify(response).setHeader("Location", "/Monolith/noUserFail/");
 	}
 
 	@Test
@@ -239,14 +241,15 @@ class NoUserInSessionFilterTest {
 	}
 
 	@Test
-	void encodesTheRefererItEchoes() throws Exception {
+	void echoesTheRefererAsItIsInTheHeaderAndEncodedInTheMessage() throws Exception {
 		HttpServletRequest request = request("/api/engine/runPixel", null);
 		when(request.getHeader("referer")).thenReturn("http://localhost:8080/x\"><script>");
 		HttpServletResponse response = mock(HttpServletResponse.class);
 
 		run(null, request, response, mock(FilterChain.class));
 
-		verify(response).setHeader("redirect", "http://localhost:8080/x&#34;&gt;&lt;script&gt;#/login");
+		verify(response).setHeader("redirect", "http://localhost:8080/x\"><script>#/login");
+		verify(response).sendError(302, "Need to redirect to http://localhost:8080/x&#34;&gt;&lt;script&gt;#/login");
 	}
 
 	@Test

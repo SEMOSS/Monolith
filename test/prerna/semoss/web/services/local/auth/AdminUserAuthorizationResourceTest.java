@@ -56,6 +56,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -178,8 +179,10 @@ class AdminUserAuthorizationResourceTest {
 	}
 
 	static Stream<Named<Endpoint>> allEndpoints() {
-		return Stream.concat(Stream.of(endpoint("isAdminUser", (r, q) -> r.isAdminUser(q)),
-				endpoint("registerUser", (r, q) -> r.registerUser(q, form("userId", "u1")))),
+		return Stream.concat(
+				Stream.of(endpoint("isAdminUser", (r, q) -> r.isAdminUser(q)),
+						endpoint("registerUser", (r, q) -> r.registerUser(q, form("userId", "u1"))),
+						endpoint("getUserCatalogAccess", (r, q) -> r.getUserCatalogAccess(q, "u1", "NATIVE"))),
 				adminCheckedEndpoints());
 	}
 
@@ -238,7 +241,7 @@ class AdminUserAuthorizationResourceTest {
 			when(f.request.getParameter("phoneextension")).thenReturn("12");
 			when(f.request.getParameter("countrycode")).thenReturn("1");
 			f.updates.when(() -> SecurityUpdateUtils.registerUser(any(), any(), any(), any(), any(), any(), any(),
-					any(), anyBoolean(), anyBoolean(), anyBoolean(), any())).thenReturn(true);
+					any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any())).thenReturn(true);
 
 			Response response = new AdminUserAuthorizationResource().registerUser(f.request,
 					form("userId", "jdoe", "type", "NATIVE", "name", "Jane Doe", "email", "jane@example.com",
@@ -249,7 +252,8 @@ class AdminUserAuthorizationResourceTest {
 			assertTrue(body(response).getAsBoolean());
 			f.validation.verify(() -> AbstractSecurityUtils.validEmail("jane@example.com", true));
 			f.validation.verify(() -> AbstractSecurityUtils.validPassword("jdoe", AuthProvider.NATIVE, "Secret1!"));
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser("jdoe", "Jane Doe", "jane@example.com",
+			// the signed in admin is recorded as the account's creator
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(f.user, "jdoe", "Jane Doe", "jane@example.com",
 					"Secret1!", "NATIVE", "5551234567", "12", "1", true, false, true, limit));
 		}
 	}
@@ -258,11 +262,36 @@ class AdminUserAuthorizationResourceTest {
 	void answersFalseWhenTheUserIsAlreadyRegistered() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			Response response = new AdminUserAuthorizationResource().registerUser(f.request,
-					form("userId", "jdoe", "type", "NATIVE"));
+					form("userId", "jdoe", "type", "NATIVE", "password", "Secret1!"));
 
 			assertEquals(200, response.getStatus());
 			assertFalse(body(response).getAsBoolean());
-			f.validation.verifyNoInteractions();
+			f.validation.verify(() -> AbstractSecurityUtils.validPassword("jdoe", AuthProvider.NATIVE, "Secret1!"));
+			f.validation.verifyNoMoreInteractions();
+		}
+	}
+
+	@Test
+	void checksTheInitialPasswordOfANativeUserOnly() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			f.validation.when(() -> AbstractSecurityUtils.validPassword(eq("jdoe"), eq(AuthProvider.NATIVE), any()))
+					.thenThrow(new IllegalArgumentException("Password cannot be empty. "));
+			AdminUserAuthorizationResource resource = new AdminUserAuthorizationResource();
+
+			Response nativeLogin = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE"));
+			// other login types sign in with their provider: no password check
+			Response microsoftLogin = resource.registerUser(f.request,
+					form("userId", "jdoe", "type", "ms", "password", "anything"));
+
+			assertEquals(400, nativeLogin.getStatus());
+			assertEquals("Password cannot be empty. ", errorMessage(nativeLogin));
+			assertEquals(200, microsoftLogin.getStatus());
+			f.validation.verify(() -> AbstractSecurityUtils.validPassword(eq("jdoe"), eq(AuthProvider.NATIVE), any()));
+			f.validation.verifyNoMoreInteractions();
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("NATIVE"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()), never());
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("MICROSOFT"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
 		}
 	}
 
@@ -300,8 +329,10 @@ class AdminUserAuthorizationResourceTest {
 	@Test
 	void answersAnUnexpectedRegistrationFailureWith500AndAGenericMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			f.updates.when(() -> SecurityUpdateUtils.registerUser(any(), any(), any(), any(), any(), any(), any(),
-					any(), anyBoolean(), anyBoolean(), anyBoolean(), any())).thenThrow(new IllegalStateException("db"));
+			f.updates
+					.when(() -> SecurityUpdateUtils.registerUser(any(), any(), any(), any(), any(), any(), any(), any(),
+							any(), anyBoolean(), anyBoolean(), anyBoolean(), any()))
+					.thenThrow(new IllegalStateException("db"));
 
 			Response response = new AdminUserAuthorizationResource().registerUser(f.request,
 					form("userId", "jdoe", "type", "NATIVE"));
@@ -347,15 +378,16 @@ class AdminUserAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin()) {
 			AdminUserAuthorizationResource resource = new AdminUserAuthorizationResource();
 			Response nativeLogin = resource.registerUser(f.request, form("userId", "jdoe", "type", "native"));
-			// no login is turned on in these tests, so a provider passes whether or not it is enabled
+			// no login is turned on in these tests, so a
+			// provider passes whether or not it is enabled
 			Response microsoftLogin = resource.registerUser(f.request, form("userId", "jdoe", "type", "ms"));
 
 			assertEquals(200, nativeLogin.getStatus());
 			assertEquals(200, microsoftLogin.getStatus());
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("NATIVE"),
-					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
-			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq("jdoe"), any(), any(), any(), eq("MICROSOFT"),
-					any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("NATIVE"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
+			f.updates.verify(() -> SecurityUpdateUtils.registerUser(eq(f.user), eq("jdoe"), any(), any(), any(),
+					eq("MICROSOFT"), any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()));
 		}
 	}
 
@@ -387,8 +419,8 @@ class AdminUserAuthorizationResourceTest {
 
 			Response email = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE", "email", "bad"));
 			Response phone = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE"));
-			Response password = resource.registerUser(f.request, form("userId", "jdoe", "type", "NATIVE", "password",
-					"short"));
+			Response password = resource.registerUser(f.request,
+					form("userId", "jdoe", "type", "NATIVE", "password", "short"));
 
 			assertEquals(400, email.getStatus());
 			assertEquals("bad is not a valid email address. ", errorMessage(email));
@@ -451,6 +483,51 @@ class AdminUserAuthorizationResourceTest {
 
 			assertSuccess(response);
 			verify(f.utils).setUserLock("u1", "MICROSOFT", true);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "", " " })
+	@NullSource
+	void refusesALockChangeWithoutALoginType(String type) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			MultivaluedMap<String, String> form = form("userId", "u1", "isLocked", "true");
+			if (type != null) {
+				form.putSingle("type", type);
+			}
+
+			Response response = new AdminUserAuthorizationResource().setUserLocked(f.request, form);
+
+			assertEquals(400, response.getStatus());
+			assertEquals("The login type ('type') cannot be null or empty", errorMessage(response));
+			verify(f.utils, never()).setUserLock(any(), any(), anyBoolean());
+		}
+	}
+
+	@Test
+	void refusesALockChangeWithoutAUserId() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response response = new AdminUserAuthorizationResource().setUserLocked(f.request,
+					form("type", "NATIVE", "isLocked", "true"));
+
+			assertEquals(400, response.getStatus());
+			assertEquals("The user id ('userId') cannot be null or empty", errorMessage(response));
+			verify(f.utils, never()).setUserLock(any(), any(), anyBoolean());
+		}
+	}
+
+	@Test
+	void answersALockChangeForNoAccountWith400AndItsMessage() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Mockito.doThrow(new IllegalArgumentException("No account has the user id u1 and the login type NATIVE"))
+					.when(f.utils).setUserLock(any(), any(), anyBoolean());
+
+			Response response = new AdminUserAuthorizationResource().setUserLocked(f.request,
+					form("userId", "u1", "type", "native", "isLocked", "false"));
+
+			assertEquals(400, response.getStatus());
+			assertEquals("No account has the user id u1 and the login type NATIVE", errorMessage(response));
+			verify(f.utils).setUserLock("u1", "NATIVE", false);
 		}
 	}
 
@@ -578,8 +655,8 @@ class AdminUserAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin()) {
 			when(f.utils.deleteUser("u1", "NATIVE")).thenReturn(true);
 
-			Response response = new AdminUserAuthorizationResource().deleteUser(f.request, form("userId", "u1", "type",
-					"native"));
+			Response response = new AdminUserAuthorizationResource().deleteUser(f.request,
+					form("userId", "u1", "type", "native"));
 
 			assertEquals(200, response.getStatus());
 			verify(f.utils).userIsAdmin("u1", "NATIVE");
@@ -645,6 +722,78 @@ class AdminUserAuthorizationResourceTest {
 
 			assertEquals("api1", body(users).getAsJsonArray().get(0).getAsJsonObject().get("id").getAsString());
 			assertEquals(3, body(count).getAsLong());
+		}
+	}
+
+	@Test
+	void readsEveryEngineAndProjectAUserCanUseAndTheLinksTheyReachByTheirIdAndLoginType() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			List<Map<String, Object>> rows = List.of(
+					Map.of("id", "m1", "kind", "ENGINE", "permission", 2, "source", "TEAM", "teamId", "team",
+							"teamType", "CUSTOM"),
+					Map.of("id", "app1", "kind", "PROJECT", "permission", 3, "source", "PUBLIC"));
+			List<Map<String, Object>> links = List
+					.of(Map.of("id", "app1|g1|MODEL", "access", "DELEGATED", "delegatedTo", List.of("app1")));
+			f.admin.when(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", "NATIVE"))
+					.thenReturn(Map.of("access", rows, "links", links, "reachedIds", List.of("g1")));
+
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "jdoe", "NATIVE");
+
+			assertEquals(200, response.getStatus());
+			JsonObject reply = body(response).getAsJsonObject();
+			assertEquals("jdoe", reply.get("userId").getAsString());
+			assertEquals("NATIVE", reply.get("userType").getAsString());
+			JsonObject engine = reply.getAsJsonArray("access").get(0).getAsJsonObject();
+			assertEquals("m1", engine.get("id").getAsString());
+			assertEquals("ENGINE", engine.get("kind").getAsString());
+			assertEquals(2, engine.get("permission").getAsInt());
+			assertEquals("TEAM", engine.get("source").getAsString());
+			assertEquals("team", engine.get("teamId").getAsString());
+			assertEquals("CUSTOM", engine.get("teamType").getAsString());
+			assertEquals("app1", reply.getAsJsonArray("access").get(1).getAsJsonObject().get("id").getAsString());
+			JsonObject link = reply.getAsJsonArray("links").get(0).getAsJsonObject();
+			assertEquals("app1|g1|MODEL", link.get("id").getAsString());
+			assertEquals("DELEGATED", link.get("access").getAsString());
+			assertEquals("app1", link.getAsJsonArray("delegatedTo").get(0).getAsString());
+			assertEquals("g1", reply.getAsJsonArray("reachedIds").get(0).getAsString());
+		}
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { "", " " })
+	void readsTheCatalogAccessOfTheIdAloneWithoutALoginType(String type) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			f.admin.when(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", null)).thenReturn(Map.of());
+
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "jdoe", type);
+
+			assertEquals(200, response.getStatus());
+			f.admin.verify(() -> SecurityAdminUtils.getUserCatalogAccess("jdoe", null));
+		}
+	}
+
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(strings = { "", " " })
+	void refusesACatalogAccessReadWithoutAUserIdWith400(String userId) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, userId, "NATIVE");
+
+			assertEquals(400, response.getStatus());
+			assertEquals("The user id ('userId') cannot be null or empty", errorMessage(response));
+			f.admin.verify(() -> SecurityAdminUtils.getUserCatalogAccess(any(), any()), never());
+		}
+	}
+
+	@Test
+	void refusesANonAdminCatalogAccessReadWith403() throws Exception {
+		try (Fixture f = new Fixture(signedIn("jdoe"), false)) {
+			Response response = new AdminUserAuthorizationResource().getUserCatalogAccess(f.request, "bob", "NATIVE");
+
+			assertEquals(403, response.getStatus());
+			assertEquals("This functionality is limited to only admins", errorMessage(response));
+			f.admin.verify(() -> SecurityAdminUtils.getUserCatalogAccess(any(), any()), never());
 		}
 	}
 }

@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -45,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -71,6 +73,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.reactors.admin.AdminMyProjectsReactor;
+import prerna.engine.impl.SmssEditCopy;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.sablecc2.om.NounStore;
@@ -78,7 +81,9 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.semoss.web.services.local.ProjectResource;
+import prerna.semoss.web.services.local.ResourceUtility;
 import prerna.util.Constants;
+import prerna.util.ContentChangedException;
 
 class AdminProjectAuthorizationResourceTest {
 
@@ -167,9 +172,8 @@ class AdminProjectAuthorizationResourceTest {
 	private static MockedConstruction<AdminMyProjectsReactor> reactorsReturning(Object output) {
 		return Mockito.mockConstruction(AdminMyProjectsReactor.class,
 				Mockito.withSettings().defaultAnswer(Mockito.CALLS_REAL_METHODS),
-				(reactor, context) -> Mockito
-						.doReturn(new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE)).when(reactor)
-						.execute());
+				(reactor, context) -> Mockito.doReturn(new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE))
+						.when(reactor).execute());
 	}
 
 	private static List<Object> noun(NounStore nouns, String key) {
@@ -182,15 +186,18 @@ class AdminProjectAuthorizationResourceTest {
 
 	@FunctionalInterface
 	interface LevelWrite {
-		Response call(AdminProjectAuthorizationResource resource, HttpServletRequest request,
-				String level) throws Exception;
+		Response call(AdminProjectAuthorizationResource resource, HttpServletRequest request, String level)
+				throws Exception;
 	}
 
 	private static Named<LevelWrite> write(String name, LevelWrite call) {
 		return Named.of(name, call);
 	}
 
-	/** A bulk request with one valid row and one with the level, so no row may be saved */
+	/**
+	 * A bulk request with one valid row and one with the level, so no row may be
+	 * saved
+	 */
 	private static String rows(String level) {
 		return "[{\"userid\":\"u1\",\"type\":\"NATIVE\",\"permission\":\"EDIT\"},{\"userid\":\"u2\","
 				+ "\"type\":\"NATIVE\",\"permission\":" + (level == null ? "null" : "\"" + level + "\"") + "}]";
@@ -199,23 +206,27 @@ class AdminProjectAuthorizationResourceTest {
 	static Stream<Arguments> unknownLevels() {
 		List<Named<LevelWrite>> writes = List.of(
 				write("grantAllProjects", (r, q, l) -> r.grantAllProjects(q, form("userId", "u1", "permission", l))),
-				write("grantNewUsersProjectAccess", (r, q, l) -> r.grantNewUsersProjectAccess(q,
-						form("projectId", "p1", "permission", l))),
-				write("addProjectUserPermission", (r, q, l) -> r.addProjectUserPermission(q,
-						form("id", "u1", "projectId", "p1", "permission", l))),
+				write("grantNewUsersProjectAccess",
+						(r, q, l) -> r.grantNewUsersProjectAccess(q, form("projectId", "p1", "permission", l))),
+				write("addProjectUserPermission",
+						(r, q, l) -> r.addProjectUserPermission(q,
+								form("id", "u1", "projectId", "p1", "permission", l))),
 				write("addAllUsers", (r, q, l) -> r.addAllUsers(q, form("projectId", "p1", "permission", l))),
-				write("editProjectUserPermission", (r, q, l) -> r.editProjectUserPermission(q,
-						form("id", "u1", "projectId", "p1", "permission", l))),
-				write("editProjectUserPermissions", (r, q, l) -> r.editProjectUserPermissions(q,
-						form("projectId", "p1", "userpermissions", rows(l)))),
-				write("updateProjectUserPermissions", (r, q, l) -> r.updateProjectUserPermissions(q,
-						form("projectId", "p1", "permission", l))),
-				write("approveProjectUserAccessRequest", (r, q, l) -> r.approveProjectUserAccessRequest(q,
-						form("projectId", "p1", "requests", rows(l)))),
+				write("editProjectUserPermission",
+						(r, q, l) -> r.editProjectUserPermission(q,
+								form("id", "u1", "projectId", "p1", "permission", l))),
+				write("editProjectUserPermissions",
+						(r, q, l) -> r.editProjectUserPermissions(q,
+								form("projectId", "p1", "userpermissions", rows(l)))),
+				write("updateProjectUserPermissions",
+						(r, q, l) -> r.updateProjectUserPermissions(q, form("projectId", "p1", "permission", l))),
+				write("approveProjectUserAccessRequest",
+						(r, q, l) -> r.approveProjectUserAccessRequest(q,
+								form("projectId", "p1", "requests", rows(l)))),
 				write("addProjectUserPermissions", (r, q, l) -> r.addProjectUserPermissions(q,
 						form("projectId", "p1", "userpermissions", rows(l)))));
-		return writes.stream().flatMap(write -> Stream.of(null, "", "OWNR", "7", "admin")
-				.map(level -> Arguments.of(write, level)));
+		return writes.stream()
+				.flatMap(write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level)));
 	}
 
 	@ParameterizedTest
@@ -249,9 +260,9 @@ class AdminProjectAuthorizationResourceTest {
 						(r, q) -> r.getProjectsGET(q, null, null, null, null, null, null, null, null, null, null,
 								null)),
 				endpoint("getProjects POST", (r, q) -> r.getProjectsPOST(q)),
-				endpoint("getAllUserProjects", (r, q) -> r.getAllUserProjects(q, "u1", null, null, 0, 0)),
+				endpoint("getAllUserProjects", (r, q) -> r.getAllUserProjects(q, null, "u1", null, null, 0, 0)),
 				endpoint("getUserProjectsNoCredentials",
-						(r, q) -> r.getUserProjectsNoCredentials(q, "u1", null, null, 0, 0)),
+						(r, q) -> r.getUserProjectsNoCredentials(q, null, "u1", null, null, 0, 0)),
 				endpoint("grantAllProjects", (r, q) -> r.grantAllProjects(q, form("userId", "u1"))),
 				endpoint("grantNewUsersProjectAccess",
 						(r, q) -> r.grantNewUsersProjectAccess(q, form("projectId", "p1"))),
@@ -263,10 +274,11 @@ class AdminProjectAuthorizationResourceTest {
 						(r, q) -> r.editProjectUserPermissions(q, form("projectId", "p1"))),
 				endpoint("updateProjectUserPermissions",
 						(r, q) -> r.updateProjectUserPermissions(q, form("projectId", "p1"))),
-				endpoint("removeProjectUserPermission",
-						(r, q) -> r.removeProjectUserPermission(q, form("id", "u1"))),
+				endpoint("removeProjectUserPermission", (r, q) -> r.removeProjectUserPermission(q, form("id", "u1"))),
 				endpoint("setProjectTemplate",
 						(r, q) -> r.setProjectTemplate(q, form("projectId", "p1", "template", "true"))),
+				endpoint("setProjectCustomLogin",
+						(r, q) -> r.setProjectCustomLogin(q, form("projectId", "p1", "customLogin", "true"))),
 				endpoint("setProjectGlobal", (r, q) -> r.setProjectGlobal(q, form("projectId", "p1"))),
 				endpoint("setProjectDiscoverable", (r, q) -> r.setProjectDiscoverable(q, form("projectId", "p1"))),
 				endpoint("updateSmssFile",
@@ -280,7 +292,45 @@ class AdminProjectAuthorizationResourceTest {
 				endpoint("addProjectUserPermissions",
 						(r, q) -> r.addProjectUserPermissions(q, form("projectId", "p1"))),
 				endpoint("removeProjectUserPermissions",
-						(r, q) -> r.removeProjectUserPermissions(q, form("projectId", "p1"))));
+						(r, q) -> r.removeProjectUserPermissions(q, form("projectId", "p1"))),
+				endpoint("getProjectGranteePermissions", (r, q) -> r.getProjectGranteePermissions(q, "p1")),
+				endpoint("setProjectGranteePermission",
+						(r, q) -> r.setProjectGranteePermission(q,
+								form("projectId", "p1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT",
+										"permission", "READ_ONLY"))),
+				endpoint("removeProjectGranteePermission", (r, q) -> r.removeProjectGranteePermission(q,
+						form("projectId", "p1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT"))));
+	}
+
+	@Test
+	void listsTheAppsAgentsAndEnginesAProjectGivesAPermissionTo() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			List<Map<String, Object>> grantees = List
+					.of(Map.of("subject", Map.of("id", "agent1", "type", "PROJECT", "name", "Claims Agent")));
+			when(f.utils.getProjectGranteePermissions("p1")).thenReturn(grantees);
+
+			Response response = new AdminProjectAuthorizationResource().getProjectGranteePermissions(f.request, "p1");
+
+			assertEquals(200, response.getStatus());
+			verify(f.utils).getProjectGranteePermissions("p1");
+		}
+	}
+
+	@Test
+	void givesAndTakesAwayAProjectsPermissionInAdminMode() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			AdminProjectAuthorizationResource resource = new AdminProjectAuthorizationResource();
+
+			Response given = resource.setProjectGranteePermission(f.request, form("projectId", "skill1",
+					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", "edit"));
+			Response taken = resource.removeProjectGranteePermission(f.request,
+					form("projectId", "skill1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT"));
+
+			assertEquals(200, given.getStatus());
+			assertEquals(200, taken.getStatus());
+			verify(f.utils).setProjectGranteePermission("agent1", "PROJECT", "skill1", "EDIT", f.user, null);
+			verify(f.utils).removeProjectGranteePermission("agent1", "PROJECT", "skill1", f.user);
+		}
 	}
 
 	@ParameterizedTest
@@ -322,8 +372,8 @@ class AdminProjectAuthorizationResourceTest {
 					"[{\"id\":\"c1\",\"type\":\"NATIVE\"}]", false);
 
 			assertEquals(200, response.getStatus());
-			assertEquals("p1", body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id")
-					.getAsString());
+			assertEquals("p1",
+					body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id").getAsString());
 			AdminMyProjectsReactor reactor = reactors.constructed().get(0);
 			verify(reactor).setInsight(argThat(insight -> insight.getUser() == f.user));
 			NounStore nouns = reactor.getNounStore();
@@ -343,12 +393,12 @@ class AdminProjectAuthorizationResourceTest {
 
 	@Test
 	void passesTheFormFiltersOfAPostToTheAdminProjectsReactor() throws Exception {
-		try (Fixture f = Fixture.asAdmin(); MockedConstruction<AdminMyProjectsReactor> reactors = reactorsReturning(
-				List.of())) {
-			when(f.request.getParameterMap()).thenReturn(Map.of("filterWord", new String[] { "sales" }, "offset",
-					new String[] { "5" }, "projectId", new String[] { "p1", "p2" }, "metaFilters",
-					new String[] { "{\"tag\":\"x\"}" }, "effectivePermissions", new String[] { "1" }, "createdByMe",
-					new String[] { "true" }));
+		try (Fixture f = Fixture.asAdmin();
+				MockedConstruction<AdminMyProjectsReactor> reactors = reactorsReturning(List.of())) {
+			when(f.request.getParameterMap())
+					.thenReturn(Map.of("filterWord", new String[] { "sales" }, "offset", new String[] { "5" },
+							"projectId", new String[] { "p1", "p2" }, "metaFilters", new String[] { "{\"tag\":\"x\"}" },
+							"effectivePermissions", new String[] { "1" }, "createdByMe", new String[] { "true" }));
 
 			Response response = new AdminProjectAuthorizationResource().getProjectsPOST(f.request);
 
@@ -365,10 +415,9 @@ class AdminProjectAuthorizationResourceTest {
 
 	@Test
 	void answersAMalformedEffectivePermissionWith400() throws Exception {
-		try (Fixture f = Fixture.asAdmin(); MockedConstruction<AdminMyProjectsReactor> reactors = reactorsReturning(
-				List.of())) {
-			when(f.request.getParameterMap())
-					.thenReturn(Map.of("effectivePermissions", new String[] { "owner" }));
+		try (Fixture f = Fixture.asAdmin();
+				MockedConstruction<AdminMyProjectsReactor> reactors = reactorsReturning(List.of())) {
+			when(f.request.getParameterMap()).thenReturn(Map.of("effectivePermissions", new String[] { "owner" }));
 
 			Response response = new AdminProjectAuthorizationResource().getProjectsPOST(f.request);
 
@@ -380,29 +429,29 @@ class AdminProjectAuthorizationResourceTest {
 	@Test
 	void listsTheProjectsOfAUser() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			when(f.utils.getAllUserProjects("u1", List.of("APP"), "sales", 10, 5))
+			when(f.utils.getAllUserProjects("u1", null, List.of("APP"), "sales", 10, 5))
 					.thenReturn(List.of(Map.of("project_id", "p1")));
 
-			Response response = new AdminProjectAuthorizationResource().getAllUserProjects(f.request, "u1",
+			Response response = new AdminProjectAuthorizationResource().getAllUserProjects(f.request, "u1", null,
 					List.of("APP"), "sales", 10, 5);
 
 			assertEquals(200, response.getStatus());
-			assertEquals("p1", body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id")
-					.getAsString());
+			assertEquals("p1",
+					body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id").getAsString());
 		}
 	}
 
 	@Test
 	void listsTheProjectsAUserCannotUse() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			when(f.utils.getUserProjectsNoCredentials("u1", null, null, 0, 0))
+			when(f.utils.getUserProjectsNoCredentials("u1", null, null, null, 0, 0))
 					.thenReturn(List.of(Map.of("project_id", "p2")));
 
 			Response response = new AdminProjectAuthorizationResource().getUserProjectsNoCredentials(f.request, "u1",
-					null, null, 0, 0);
+					null, null, null, 0, 0);
 
-			assertEquals("p2", body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id")
-					.getAsString());
+			assertEquals("p2",
+					body(response).getAsJsonArray().get(0).getAsJsonObject().get("project_id").getAsString());
 		}
 	}
 
@@ -413,7 +462,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("userId", "u1", "permission", "EDIT", "isAddNew", "true"));
 
 			assertSuccess(response);
-			verify(f.utils).grantAllProjects("u1", "EDIT", true, f.user);
+			verify(f.utils).grantAllProjects("u1", null, "EDIT", true, f.user);
 		}
 	}
 
@@ -460,7 +509,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1", "permission", "EDIT", "endDate", "2030-01-01"));
 
 			assertSuccess(response);
-			verify(f.utils).addProjectUser("u1", "p1", "EDIT", f.user, null);
+			verify(f.utils).addProjectUser("u1", null, "p1", "EDIT", f.user, null);
 		}
 	}
 
@@ -468,7 +517,7 @@ class AdminProjectAuthorizationResourceTest {
 	void answersAFailedAddWith400AndItsMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			doThrow(new IllegalArgumentException("This user already has access to this project.")).when(f.utils)
-					.addProjectUser(any(), any(), any(), any(), any());
+					.addProjectUser(any(), isNull(), any(), any(), any(), any());
 
 			Response response = new AdminProjectAuthorizationResource().addProjectUserPermission(f.request,
 					form("id", "u1", "projectId", "p1", "permission", "EDIT"));
@@ -481,7 +530,7 @@ class AdminProjectAuthorizationResourceTest {
 	@Test
 	void answersAnUnexpectedFailureWith500AndTheTechnicalMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			doThrow(new IllegalStateException("db down")).when(f.utils).removeProjectUser(any(), any());
+			doThrow(new IllegalStateException("db down")).when(f.utils).removeProjectUser(any(), isNull(), any());
 
 			Response response = new AdminProjectAuthorizationResource().removeProjectUserPermission(f.request,
 					form("id", "u1", "projectId", "p1"));
@@ -512,7 +561,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1", "permission", "OWNER"));
 
 			assertSuccess(response);
-			verify(f.utils).editProjectUserPermission("u1", "p1", "OWNER", f.user, null);
+			verify(f.utils).editProjectUserPermission("u1", null, "p1", "OWNER", f.user, null);
 		}
 	}
 
@@ -546,7 +595,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1"));
 
 			assertSuccess(response);
-			verify(f.utils).removeProjectUser("u1", "p1");
+			verify(f.utils).removeProjectUser("u1", null, "p1");
 		}
 	}
 
@@ -582,6 +631,45 @@ class AdminProjectAuthorizationResourceTest {
 
 			assertEquals(400, response.getStatus());
 			verify(f.utils, never()).setProjectTemplate(any(), anyBoolean());
+		}
+	}
+
+	@Test
+	void setsWhetherAProjectHasItsOwnLoginPage() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response on = new AdminProjectAuthorizationResource().setProjectCustomLogin(f.request,
+					form("projectId", "p1", "customLogin", "TRUE"));
+			Response off = new AdminProjectAuthorizationResource().setProjectCustomLogin(f.request,
+					form("projectId", "p1", "customLogin", "false"));
+
+			assertSuccess(on);
+			assertSuccess(off);
+			verify(f.utils).setProjectCustomLogin("p1", true);
+			verify(f.utils).setProjectCustomLogin("p1", false);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "yes", "", "1" })
+	void rejectsACustomLoginValueThatIsNotTrueOrFalse(String customLogin) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response response = new AdminProjectAuthorizationResource().setProjectCustomLogin(f.request,
+					form("projectId", "p1", "customLogin", customLogin));
+
+			assertEquals(400, response.getStatus());
+			assertEquals("projectId and a true or false customLogin value are required", errorMessage(response));
+			verify(f.utils, never()).setProjectCustomLogin(any(), anyBoolean());
+		}
+	}
+
+	@Test
+	void rejectsACustomLoginChangeWithoutAProject() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			Response response = new AdminProjectAuthorizationResource().setProjectCustomLogin(f.request,
+					form("projectId", " ", "customLogin", "true"));
+
+			assertEquals(400, response.getStatus());
+			verify(f.utils, never()).setProjectCustomLogin(any(), anyBoolean());
 		}
 	}
 
@@ -677,8 +765,8 @@ class AdminProjectAuthorizationResourceTest {
 
 			assertSuccess(response);
 			f.directory.verify(() -> MicrosoftGraphUserLookup.addMissingUsers(f.user, rows));
-			verify(f.utils).addProjectUserPermissions("p1", List.of(Map.of("userid", "u1", "type", "MICROSOFT",
-					"permission", "EDIT")), f.user);
+			verify(f.utils).addProjectUserPermissions("p1",
+					List.of(Map.of("userid", "u1", "type", "MICROSOFT", "permission", "EDIT")), f.user);
 		}
 	}
 
@@ -700,7 +788,8 @@ class AdminProjectAuthorizationResourceTest {
 					form("projectId", "p1", "ids", "[\"u1\",\"u2\"]"));
 
 			assertSuccess(response);
-			verify(f.utils).removeProjectUsers(List.of("u1", "u2"), "p1");
+			verify(f.utils).removeProjectUsers(List.of(Pair.with("u1", (String) null), Pair.with("u2", (String) null)),
+					"p1");
 		}
 	}
 
@@ -710,13 +799,14 @@ class AdminProjectAuthorizationResourceTest {
 				MockedStatic<SecurityProjectUtils> projects = Mockito.mockStatic(SecurityProjectUtils.class);
 				MockedStatic<ProjectResource> saves = Mockito.mockStatic(ProjectResource.class)) {
 			projects.when(() -> SecurityProjectUtils.projectExists("p1")).thenReturn(true);
-			saves.when(() -> ProjectResource.saveSmssFile(f.user, "p1", "PROJECT\tp1"))
-					.thenReturn(Map.of("success", true));
+			saves.when(() -> ProjectResource.saveSmssFile(f.user, f.utils, "p1", "PROJECT\tp1", "h1"))
+					.thenReturn(Map.of("success", true, "smssHash", "h2"));
 
 			Response response = new AdminProjectAuthorizationResource().updateSmssFile(f.request,
-					form("projectId", "p1", "smss", "PROJECT\tp1"));
+					form("projectId", "p1", "smss", "PROJECT\tp1", "smssHash", "h1"));
 
 			assertSuccess(response);
+			assertEquals("h2", body(response).getAsJsonObject().get("smssHash").getAsString());
 		}
 	}
 
@@ -746,7 +836,7 @@ class AdminProjectAuthorizationResourceTest {
 				MockedStatic<SecurityProjectUtils> projects = Mockito.mockStatic(SecurityProjectUtils.class);
 				MockedStatic<ProjectResource> saves = Mockito.mockStatic(ProjectResource.class)) {
 			projects.when(() -> SecurityProjectUtils.projectExists("p1")).thenReturn(true);
-			saves.when(() -> ProjectResource.saveSmssFile(f.user, "p1", "PROJECT\tother"))
+			saves.when(() -> ProjectResource.saveSmssFile(f.user, f.utils, "p1", "PROJECT\tother", null))
 					.thenThrow(new IllegalArgumentException("The project id and project name cannot be changed"));
 
 			Response response = new AdminProjectAuthorizationResource().updateSmssFile(f.request,
@@ -754,6 +844,25 @@ class AdminProjectAuthorizationResourceTest {
 
 			assertEquals(400, response.getStatus());
 			assertEquals("The project id and project name cannot be changed", errorMessage(response));
+		}
+	}
+
+	@Test
+	void answersASaveFromAnOlderCopyWith409AndItsCode() throws Exception {
+		try (Fixture f = Fixture.asAdmin();
+				MockedStatic<SecurityProjectUtils> projects = Mockito.mockStatic(SecurityProjectUtils.class);
+				MockedStatic<ProjectResource> saves = Mockito.mockStatic(ProjectResource.class)) {
+			projects.when(() -> SecurityProjectUtils.projectExists("p1")).thenReturn(true);
+			saves.when(() -> ProjectResource.saveSmssFile(f.user, f.utils, "p1", "PROJECT\tp1", "old")).thenThrow(
+					new ContentChangedException(SmssEditCopy.SMSS_CHANGED, "The smss changed since you opened it"));
+
+			Response response = new AdminProjectAuthorizationResource().updateSmssFile(f.request,
+					form("projectId", "p1", "smss", "PROJECT\tp1", "smssHash", "old"));
+
+			assertEquals(409, response.getStatus());
+			assertEquals("The smss changed since you opened it", errorMessage(response));
+			assertEquals(SmssEditCopy.SMSS_CHANGED,
+					body(response).getAsJsonObject().get(ResourceUtility.ERROR_CODE).getAsString());
 		}
 	}
 }

@@ -391,8 +391,12 @@ public class CACFilter implements Filter {
 			// security update block
 			IRDBMSEngine securityDb = (IRDBMSEngine) Utility.getDatabase(Constants.SECURITY_DB);
 
+			// Only the CAC login under the old id moves, not another login type with
+			// the same id
+			String cacType = AuthProvider.CAC.getLabel();
 			// let us not try to run this multiple times...
-			String requireUpdateQuery = "SELECT * FROM SMSS_USER WHERE ID='" + cleanOldId + "'";
+			String requireUpdateQuery = "SELECT * FROM SMSS_USER WHERE ID='" + cleanOldId + "' AND TYPE='" + cacType
+					+ "'";
 			IRawSelectWrapper wrapper = null;
 			try {
 				wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, requireUpdateQuery);
@@ -401,31 +405,25 @@ public class CACFilter implements Filter {
 				// from id to email
 				if (wrapper.hasNext()) {
 					// need to update all the places the user id is used
-					String updateQuery = "UPDATE SMSS_USER SET ID='" + cleanNewId + "' WHERE ID='" + cleanOldId + "'";
+					String updateQuery = "UPDATE SMSS_USER SET ID='" + cleanNewId + "' WHERE ID='" + cleanOldId
+							+ "' AND TYPE='" + cacType + "'";
 					try {
 						securityDb.insertData(updateQuery);
 					} catch (SQLException e) {
 						classLogger.error("Failed to update the user id in SMSS_USER in the security database", e);
 					}
 
-					// need to update all the places the user id is used
-					updateQuery = "UPDATE ENGINEPERMISSION SET USERID='" + cleanNewId + "' WHERE USERID='" + cleanOldId
-							+ "'";
-					try {
-						securityDb.insertData(updateQuery);
-					} catch (SQLException e) {
-						classLogger.error("Failed to update the user id in ENGINEPERMISSION in the security database",
-								e);
-					}
-
-					// need to update all the places the user id is used
-					updateQuery = "UPDATE USERINSIGHTPERMISSION SET USERID='" + cleanNewId + "' WHERE USERID='"
-							+ cleanOldId + "'";
-					try {
-						securityDb.insertData(updateQuery);
-					} catch (SQLException e) {
-						classLogger.error(
-								"Failed to update the user id in USERINSIGHTPERMISSION in the security database", e);
+					// The CAC login's grants move to the new id
+					for (String permissionTable : List.of("ENGINEPERMISSION", "PROJECTPERMISSION",
+							"USERINSIGHTPERMISSION")) {
+						updateQuery = "UPDATE " + permissionTable + " SET USERID='" + cleanNewId + "' WHERE USERID='"
+								+ cleanOldId + "' AND TYPE='" + cacType + "'";
+						try {
+							securityDb.insertData(updateQuery);
+						} catch (SQLException e) {
+							classLogger.error("Failed to update the user id in {} in the security database",
+									permissionTable, e);
+						}
 					}
 				}
 			} catch (Exception e1) {

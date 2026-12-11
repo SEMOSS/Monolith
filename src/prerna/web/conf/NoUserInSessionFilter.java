@@ -45,11 +45,14 @@ import prerna.auth.User;
 import prerna.semoss.web.services.local.ResourceUtility;
 import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
+import prerna.util.openshell.OpenShellUserSandboxes;
+import prerna.web.services.util.RedirectUtility;
 import prerna.web.services.util.WebUtility;
 
 public class NoUserInSessionFilter implements Filter {
 
 	private static final String NO_USER_HTML = "/noUserFail/";
+	private static final String OPENSHELL_LEASE_ATTR = "OPENSHELL_SANDBOX_LEASE";
 
 	// programs, not browsers, call these APIs, so a missing or bad key is answered
 	// with a 401 in each API's own error shape instead of a login redirect
@@ -93,6 +96,18 @@ public class NoUserInSessionFilter implements Filter {
 				// send back an error and have the client remake the request
 				setInvalidEntryRedirect(context, arg0, arg1);
 				return;
+			} else if (session != null && OpenShellUserSandboxes.appliesTo(user)) {
+				// any activity, not only python, keeps the user's sandbox alive for the
+				// session timeout; refreshed at most once a minute per session
+				String marker = OpenShellUserSandboxes.touch(user, session.getId(),
+						(String) session.getAttribute(OPENSHELL_LEASE_ATTR), session.getMaxInactiveInterval());
+				if (marker != null) {
+					session.setAttribute(OPENSHELL_LEASE_ATTR, marker);
+					// kept for logout: dropping a provider can leave the user with no login
+					// to derive the owner from by the time the session is destroyed
+					session.setAttribute(OpenShellUserSandboxes.SESSION_OWNER_ATTR,
+							OpenShellUserSandboxes.ownerOf(user));
+				}
 			}
 		}
 
@@ -100,8 +115,8 @@ public class NoUserInSessionFilter implements Filter {
 	}
 
 	/**
-	 * Returns the 401 body for a call to one of the APIs programs use, in that API's
-	 * error shape, or null for any other request.
+	 * Returns the 401 body for a call to one of the APIs programs use, in that
+	 * API's error shape, or null for any other request.
 	 *
 	 * @param request the request
 	 * @return the error body, or null when the request should be redirected
@@ -147,16 +162,16 @@ public class NoUserInSessionFilter implements Filter {
 			if (loginRedirect != null) {
 				((HttpServletResponse) arg1).sendRedirect(loginRedirect);
 			} else {
-				String contextPath = context.getContextPath();
-				redirectUrl = fullUrl.substring(0, fullUrl.indexOf(contextPath) + contextPath.length()) + NO_USER_HTML;
-				((HttpServletResponse) arg1).sendRedirect(redirectUrl);
+				// own context page, relative so no host is taken from the request
+				RedirectUtility.sendLocalRedirect((HttpServletResponse) arg1, context.getContextPath() + NO_USER_HTML,
+						HttpServletResponse.SC_MOVED_TEMPORARILY);
 			}
 		} else {
 			// are we in public home - if no, we dont include ! in the redirect
 			redirectUrl = redirectUrl + WebUtility.determineLoginExtension((HttpServletRequest) arg0);
-			String encodedRedirectUrl = Encode.forHtml(redirectUrl);
-			((HttpServletResponse) arg1).setHeader("redirect", encodedRedirectUrl);
-			((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + encodedRedirectUrl);
+			// The header carries the URL as it is; the message goes into an HTML error page
+			((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(redirectUrl));
+			((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + Encode.forHtml(redirectUrl));
 
 			// invalidate the session if necessary
 			WebUtility.dropSessionWithoutUser((HttpServletRequest) arg0, null);

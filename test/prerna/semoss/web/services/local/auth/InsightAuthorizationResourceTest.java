@@ -43,6 +43,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -62,6 +63,8 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -157,8 +160,8 @@ class InsightAuthorizationResourceTest {
 			Response response = resource.getInsightUsers(requestFor(user), "p1", "i1", null, null, 10, 0);
 
 			assertEquals(403, response.getStatus());
-			statics.insight.verify(
-					() -> SecurityInsightUtils.getInsightUsersCount(any(), any(), any(), any(), any()), never());
+			statics.insight.verify(() -> SecurityInsightUtils.getInsightUsersCount(any(), any(), any(), any(), any()),
+					never());
 		}
 	}
 
@@ -171,10 +174,10 @@ class InsightAuthorizationResourceTest {
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.insight.verify( () -> SecurityInsightUtils.addInsightUserWithProjectAccess(user, "bob", "p1", "i1",
-					"EDIT", null));
-			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(any(), any(), any(), any(), any()),
-					never());
+			statics.insight.verify(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(user, "bob", null, "p1",
+					"i1", "EDIT", null));
+			statics.project.verify(
+					() -> SecurityProjectUtils.addProjectUser(any(), any(), isNull(), any(), any(), any()), never());
 		}
 	}
 
@@ -182,16 +185,17 @@ class InsightAuthorizationResourceTest {
 	void addsSomeoneWithProjectAccessWhileProjectAddsAreAdminOnly() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
-			statics.project.when(() -> SecurityProjectUtils.getUserProjectPermission("bob", "p1"))
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
+			statics.project.when(() -> SecurityProjectUtils.getUserProjectPermission("bob", null, "p1"))
 					.thenReturn(AccessPermissionEnum.EDIT.getId());
 
 			Response response = resource.addInsightUserPermission(requestFor(user),
 					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "READ_ONLY"));
 
 			assertEquals(200, response.getStatus());
-			statics.insight.verify(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(user, "bob", "p1", "i1",
-					"READ_ONLY", null));
+			statics.insight.verify(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(user, "bob", null, "p1",
+					"i1", "READ_ONLY", null));
 		}
 	}
 
@@ -199,8 +203,10 @@ class InsightAuthorizationResourceTest {
 	void refusesToGiveProjectAccessWithAnInsightWhenProjectAddsAreAdminOnly() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
-			statics.project.when(() -> SecurityProjectUtils.getUserProjectPermission("bob", "p1")).thenReturn(null);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
+			statics.project.when(() -> SecurityProjectUtils.getUserProjectPermission("bob", null, "p1"))
+					.thenReturn(null);
 
 			Response response = resource.addInsightUserPermission(requestFor(user),
 					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT"));
@@ -216,15 +222,16 @@ class InsightAuthorizationResourceTest {
 		User user = signedIn("admin1");
 		try (Statics statics = new Statics()) {
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyProjectAddAccess("p1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForProject("p1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.security.when(AbstractSecurityUtils::adminOnlyInsightAddAccess).thenReturn(true);
 
-			Response response = resource.addInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
-					"insightId", "i1", "permission", "EDIT"));
+			Response response = resource.addInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT"));
 
 			assertEquals(200, response.getStatus());
-			statics.insight.verify( () -> SecurityInsightUtils.addInsightUserWithProjectAccess(user, "bob", "p1", "i1",
-					"EDIT", null));
+			statics.insight.verify(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(user, "bob", null, "p1",
+					"i1", "EDIT", null));
 		}
 	}
 
@@ -232,12 +239,13 @@ class InsightAuthorizationResourceTest {
 	void answersWith403WhenTheCallerCannotGiveTheProjectAccess() throws Exception {
 		User user = signedIn("reader");
 		try (Statics statics = new Statics()) {
-			statics.insight.when(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(eq(user), eq("bob"),
-					eq("p1"), eq("i1"), anyString(), any()))
+			statics.insight
+					.when(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(eq(user), eq("bob"), isNull(),
+							eq("p1"), eq("i1"), anyString(), any()))
 					.thenThrow(new IllegalAccessException(PROJECT_INSUFFICIENT_PRIVILEGES));
 
-			Response response = resource.addInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
-					"insightId", "i1", "permission", "EDIT"));
+			Response response = resource.addInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT"));
 
 			assertEquals(403, response.getStatus());
 			assertEquals(PROJECT_INSUFFICIENT_PRIVILEGES, errorOf(response));
@@ -248,12 +256,13 @@ class InsightAuthorizationResourceTest {
 	void answersARefusedAddWith400AndItsMessage() throws Exception {
 		User user = signedIn("reader");
 		try (Statics statics = new Statics()) {
-			statics.insight.when(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(eq(user), eq("bob"),
-					eq("p1"), eq("i1"), anyString(), any()))
+			statics.insight
+					.when(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(eq(user), eq("bob"), isNull(),
+							eq("p1"), eq("i1"), anyString(), any()))
 					.thenThrow(new IllegalArgumentException(INSUFFICIENT_PRIVILEGES));
 
-			Response response = resource.addInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
-					"insightId", "i1", "permission", "EDIT"));
+			Response response = resource.addInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT"));
 
 			assertEquals(400, response.getStatus());
 			assertEquals(INSUFFICIENT_PRIVILEGES, errorOf(response));
@@ -266,20 +275,20 @@ class InsightAuthorizationResourceTest {
 		try (Statics statics = new Statics()) {
 			statics.security.when(AbstractSecurityUtils::adminOnlyInsightAddAccess).thenReturn(true);
 
-			Response added = resource.addInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
-					"insightId", "i1", "permission", "EDIT"));
-			Response edited = resource.editInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
-					"insightId", "i1", "permission", "OWNER"));
-			Response removed = resource.removeInsightUserPermission(requestFor(user), form("id", "bob", "projectId",
-					"p1", "insightId", "i1"));
+			Response added = resource.addInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT"));
+			Response edited = resource.editInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "OWNER"));
+			Response removed = resource.removeInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1"));
 
 			for (Response response : List.of(added, edited, removed)) {
 				assertEquals(403, response.getStatus());
 				assertEquals("This functionality is limited to only admins", errorOf(response));
 			}
 			statics.insight.verifyNoInteractions();
-			statics.project.verify(() -> SecurityProjectUtils.addProjectUser(any(), any(), any(), any(), any()),
-					never());
+			statics.project.verify(
+					() -> SecurityProjectUtils.addProjectUser(any(), any(), isNull(), any(), any(), any()), never());
 		}
 	}
 
@@ -290,16 +299,16 @@ class InsightAuthorizationResourceTest {
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 			statics.security.when(AbstractSecurityUtils::adminOnlyInsightAddAccess).thenReturn(true);
 
-			Response edited = resource.editInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
-					"insightId", "i1", "permission", "OWNER"));
-			Response removed = resource.removeInsightUserPermission(requestFor(user), form("id", "bob", "projectId",
-					"p1", "insightId", "i1"));
+			Response edited = resource.editInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "OWNER"));
+			Response removed = resource.removeInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1"));
 
 			assertEquals(200, edited.getStatus());
 			assertEquals(200, removed.getStatus());
-			statics.insight.verify( () -> SecurityInsightUtils.editInsightUserPermission(user, "bob", "p1", "i1",
-					"OWNER", null));
-			statics.insight.verify(() -> SecurityInsightUtils.removeInsightUser(user, "bob", "p1", "i1"));
+			statics.insight.verify(
+					() -> SecurityInsightUtils.editInsightUserPermission(user, "bob", null, "p1", "i1", "OWNER", null));
+			statics.insight.verify(() -> SecurityInsightUtils.removeInsightUser(user, "bob", null, "p1", "i1"));
 		}
 	}
 
@@ -309,14 +318,17 @@ class InsightAuthorizationResourceTest {
 		User user = signedIn("alice");
 		String rows = "[{\"userid\":\"bob\",\"permission\":\"" + level + "\"}]";
 		try (Statics statics = new Statics()) {
-			List<Response> responses = List.of( resource.addInsightUserPermission(requestFor(user), form("id", "bob",
-					"projectId", "p1", "insightId", "i1", "permission", level)),
-					resource.editInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1",
-					"insightId", "i1", "permission", level)), resource.addInsightUserPermissions(requestFor(user),
-					form("projectId", "p1", "insightId", "i1", "userpermissions", rows)),
-					resource.editInsightUserPermissions(requestFor(user), form("projectId", "p1", "insightId", "i1",
-					"userpermissions", rows)), resource.approveInsightUserAccessRequest(requestFor(user),
-					form("projectId", "p1", "insightId", "i1", "requests", rows)));
+			List<Response> responses = List.of(
+					resource.addInsightUserPermission(requestFor(user),
+							form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", level)),
+					resource.editInsightUserPermission(requestFor(user),
+							form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", level)),
+					resource.addInsightUserPermissions(requestFor(user),
+							form("projectId", "p1", "insightId", "i1", "userpermissions", rows)),
+					resource.editInsightUserPermissions(requestFor(user),
+							form("projectId", "p1", "insightId", "i1", "userpermissions", rows)),
+					resource.approveInsightUserAccessRequest(requestFor(user),
+							form("projectId", "p1", "insightId", "i1", "requests", rows)));
 
 			for (Response response : responses) {
 				assertEquals(400, response.getStatus());
@@ -331,13 +343,13 @@ class InsightAuthorizationResourceTest {
 	void savesALevelSentInAnyCaseUnderItsName() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			resource.editInsightUserPermission(requestFor(user), form("id", "bob", "projectId", "p1", "insightId", "i1",
-					"permission", " edit "));
+			resource.editInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", " edit "));
 			resource.addInsightUserPermissions(requestFor(user), form("projectId", "p1", "insightId", "i1",
 					"userpermissions", "[{\"userid\":\"bob\",\"permission\":\"read_only\"}]"));
 
-			statics.insight.verify( () -> SecurityInsightUtils.editInsightUserPermission(user, "bob", "p1", "i1",
-					"EDIT", null));
+			statics.insight.verify(
+					() -> SecurityInsightUtils.editInsightUserPermission(user, "bob", null, "p1", "i1", "EDIT", null));
 			statics.insight.verify(() -> SecurityInsightUtils.addInsightUserPermissions(eq(user), eq("p1"), eq("i1"),
 					argThat(rows -> "READ_ONLY".equals(rows.get(0).get("permission"))), isNull()));
 		}
@@ -355,8 +367,8 @@ class InsightAuthorizationResourceTest {
 			assertEquals(200, edited.getStatus());
 			assertEquals(200, removed.getStatus());
 			statics.insight.verify(
-					() -> SecurityInsightUtils.editInsightUserPermission(user, "bob", "p1", "i1", "OWNER", null));
-			statics.insight.verify(() -> SecurityInsightUtils.removeInsightUser(user, "bob", "p1", "i1"));
+					() -> SecurityInsightUtils.editInsightUserPermission(user, "bob", null, "p1", "i1", "OWNER", null));
+			statics.insight.verify(() -> SecurityInsightUtils.removeInsightUser(user, "bob", null, "p1", "i1"));
 		}
 	}
 
@@ -364,7 +376,7 @@ class InsightAuthorizationResourceTest {
 	void refusesAnEditorChangingAnOwnerWith403() throws Exception {
 		User user = signedIn("eddie");
 		try (Statics statics = new Statics()) {
-			statics.insight.when(() -> SecurityInsightUtils.removeInsightUser(user, "olga", "p1", "i1"))
+			statics.insight.when(() -> SecurityInsightUtils.removeInsightUser(user, "olga", null, "p1", "i1"))
 					.thenThrow(new IllegalAccessException("Not high enough"));
 
 			Response response = resource.removeInsightUserPermission(requestFor(user),
@@ -411,7 +423,8 @@ class InsightAuthorizationResourceTest {
 					form("projectId", "p1", "insightId", "i1", "ids", "[\"bob\"]"));
 
 			assertEquals(200, response.getStatus());
-			statics.insight.verify(() -> SecurityInsightUtils.removeInsightUsers(user, List.of("bob"), "p1", "i1"));
+			statics.insight.verify(() -> SecurityInsightUtils.removeInsightUsers(user,
+					List.of(Pair.with("bob", (String) null)), "p1", "i1"));
 		}
 	}
 
@@ -428,8 +441,10 @@ class InsightAuthorizationResourceTest {
 			assertEquals(200, added.getStatus());
 			assertEquals(200, edited.getStatus());
 			List<Map<String, String>> expected = List.of(Map.of("userid", "bob", "permission", "EDIT"));
-			statics.insight.verify(() -> SecurityInsightUtils.addInsightUserPermissions(user, "p1", "i1", expected, null));
-			statics.insight.verify(() -> SecurityInsightUtils.editInsightUserPermissions(user, "p1", "i1", expected, null));
+			statics.insight
+					.verify(() -> SecurityInsightUtils.addInsightUserPermissions(user, "p1", "i1", expected, null));
+			statics.insight
+					.verify(() -> SecurityInsightUtils.editInsightUserPermissions(user, "p1", "i1", expected, null));
 		}
 	}
 
@@ -447,8 +462,9 @@ class InsightAuthorizationResourceTest {
 			assertEquals(403, refused.getStatus());
 			assertEquals("Only an admin can set an insight as public", errorOf(refused));
 			statics.insight.verify(() -> SecurityInsightUtils.setInsightGlobalWithinProject(user, "p1", "i1", true));
-			statics.insight.verify(() -> SecurityInsightUtils.setInsightGlobalWithinProject(any(), any(), eq("i2"),
-					anyBoolean()), never());
+			statics.insight.verify(
+					() -> SecurityInsightUtils.setInsightGlobalWithinProject(any(), any(), eq("i2"), anyBoolean()),
+					never());
 		}
 	}
 
@@ -486,8 +502,7 @@ class InsightAuthorizationResourceTest {
 	void listsThePeopleWithoutAccessToAnInsight() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.insight.when(
-					() -> SecurityInsightUtils.getInsightUsersNoCredentials(user, "p1", "i1", "bo", 10, 0))
+			statics.insight.when(() -> SecurityInsightUtils.getInsightUsersNoCredentials(user, "p1", "i1", "bo", 10, 0))
 					.thenReturn(List.of(Map.of("id", "bob")));
 
 			Response response = resource.getInsightUsersNoCredentials(requestFor(user), "p1", "i1", "bo", 10, 0);
@@ -507,8 +522,8 @@ class InsightAuthorizationResourceTest {
 
 			statics.insight.verify(() -> SecurityInsightUtils.approveInsightUserAccessRequests(user, "p1", "i1",
 					List.of(Map.of("requestid", "r1", "permission", "READ_ONLY")), null));
-			statics.insight.verify(
-					() -> SecurityInsightUtils.denyInsightUserAccessRequests(user, "p1", "i1", List.of("r2")));
+			statics.insight
+					.verify(() -> SecurityInsightUtils.denyInsightUserAccessRequests(user, "p1", "i1", List.of("r2")));
 		}
 	}
 
@@ -544,6 +559,7 @@ class InsightAuthorizationResourceTest {
 	private static HttpServletRequest requestFor(User user) {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		HttpSession session = mock(HttpSession.class);
+		// ResourceUtility.respond logs the endpoint as the method and the path
 		when(request.getMethod()).thenReturn("POST");
 		when(request.getRequestURI()).thenReturn("/Monolith/api/auth/insight");
 		when(request.getSession(false)).thenReturn(session);
@@ -573,8 +589,11 @@ class InsightAuthorizationResourceTest {
 	 */
 	private static final class Statics implements AutoCloseable {
 
+		// WebUtility.getResponse records every error response through
+		// UserAuditTrailUtils, which is mocked so the refusals here record nothing
 		private final MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class);
 		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+		private final MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityProjectUtils> project = Mockito.mockStatic(SecurityProjectUtils.class);
 		private final MockedStatic<SecurityInsightUtils> insight = Mockito.mockStatic(SecurityInsightUtils.class);
@@ -584,6 +603,7 @@ class InsightAuthorizationResourceTest {
 			insight.close();
 			project.close();
 			admin.close();
+			settings.close();
 			security.close();
 			audit.close();
 		}
