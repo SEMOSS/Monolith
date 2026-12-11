@@ -94,6 +94,7 @@ import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.web.services.util.CatalogImageResponse;
 import prerna.web.services.util.WebUtility;
+import prerna.util.smssjson.SmssJsonSync;
 
 @Path("/e-{engineId}")
 @PermitAll
@@ -601,6 +602,8 @@ public class EngineRouteResource {
 			} else {
 				SecurityEngineUtils.setEngineDisplayName(user, engineId, newDisplayName);
 			}
+			// smss.json is the source of truth, so it takes the new name too
+			SmssJsonSync.catalogChanged(user, engineId);
 		} catch (Exception e) {
 			classLogger.error(
 					"Saved the smss of engine {} but could not save its display name to the security database",
