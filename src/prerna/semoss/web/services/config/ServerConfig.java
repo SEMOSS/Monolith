@@ -142,6 +142,7 @@ public record ServerConfig(@Schema(description = "Whether R is enabled", require
 		@Schema(description = "Metadata keys available on insights", requiredMode = REQUIRED) List<MetakeyOption> insightMetaKeys,
 		@Schema(description = "Metadata keys available on users", requiredMode = REQUIRED) List<MetakeyOption> userMetaKeys,
 		@Schema(description = "Whether notifications are enabled", requiredMode = REQUIRED) boolean notificationEnabled,
+		@Schema(description = "Whether this backend permits headed app regression playback", requiredMode = REQUIRED) boolean appTestAllowHeaded,
 		@Schema(description = "Whether audit logs are enabled", requiredMode = REQUIRED) boolean auditLogEnabled,
 		@Schema(description = "Current server time in UTC, formatted yyyy-MM-dd HH:mm:ss", requiredMode = REQUIRED) String systemDate) {
 
