@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.Vector;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -77,11 +78,13 @@ import jakarta.ws.rs.core.Response.ResponseBuilder;
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.engine.impl.SmssEditCopy;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -90,6 +93,7 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.IReactor;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
@@ -98,10 +102,12 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.upload.CatalogImageUploader;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
+import prerna.util.ContentChangedException;
 import prerna.util.DefaultImageGeneratorUtil;
 import prerna.util.EmailUtility;
 import prerna.util.EngineUtility;
 import prerna.util.NotificationConstants;
+import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
 import prerna.web.requests.OverrideParametersServletRequest;
 import prerna.web.services.util.CatalogImageResponse;
@@ -163,42 +169,82 @@ public class ProjectResource {
 			errorMap.put("error", "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
+		// Only an owner saves here, admins included; an admin who does not own the
+		// project saves through /auth/admin/project/updateSmssFile
 		if (!SecurityProjectUtils.userIsOwner(user, projectId)) {
 			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put("error", "Project " + projectId
-					+ " does not exist or user does not have permissions to update the smss of the project. "
-					+ "User must be the owner to perform this function.");
+			errorMap.put("error",
+					"Project " + projectId
+							+ " does not exist or user does not have permissions to update the smss of the project. "
+							+ "User must be the owner to perform this function.");
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
 		try {
-			return WebUtility.getResponse(saveSmssFile(user, projectId, request.getParameter("smss")), 200);
+			return WebUtility.getResponse(saveSmssFile(user, null, projectId, request.getParameter("smss"),
+					request.getParameter(SmssEditCopy.SMSS_HASH)), 200);
+		} catch (ContentChangedException e) {
+			return ResourceUtility.changedResponse(e);
+		} catch (IllegalAccessException e) {
+			return ResourceUtility.errorResponse(e.getMessage(), 403);
 		} catch (IllegalArgumentException e) {
 			return ResourceUtility.errorResponse(e.getMessage(), 400);
 		}
 	}
 
 	/**
-	 * Saves new smss content for a project and opens the project again with it.
+	 * Saves new smss content for a project and opens the project again with it. The
+	 * save is made from the copy of the smss the user read: it goes through only
+	 * while the smss is still as that copy was ({@link SmssEditCopy}), and holds
+	 * the project's lock so no other save comes between the check and the write.
 	 * The hidden values the new content left untouched are kept, and the smss file
 	 * is put back as it was when the project does not open with the new content.
-	 * The caller has checked that the user may update the project: its owner, or
-	 * an admin through the admin endpoint.
+	 * Once the save goes through, a changed {@code PROJECT_DISPLAY_NAME} is also
+	 * saved to the security database, which catalog listings, page headers and
+	 * search read the name from. The caller has checked that the user may update
+	 * the project: its owner, or an admin through the admin endpoint. When only
+	 * admins can point a project at an external MCP server, an owner who is not an
+	 * admin cannot change the external MCP endpoint a project has, or add external
+	 * MCP keys to a project that has none
+	 * ({@link ProjectRemoteMCP#requireUserCanSaveSmss}).
 	 *
 	 * @param user           the user saving the smss, for the notification
+	 * @param adminUtils     the admin utilities when an admin saves through the
+	 *                       admin endpoint, which saves a changed display name in
+	 *                       admin mode; null when the project's owner saves
 	 * @param projectId      the project
 	 * @param newSmssContent the new content of the smss file
-	 * @return the response body, which says the save went through
-	 * @throws IllegalArgumentException when the content cannot be saved, with the
-	 *                                  reason
+	 * @param smssHash       the hash that came with the copy the user edited
+	 * @return the response body, which says the save went through and carries the
+	 *         new {@code smssHash}
+	 * @throws ContentChangedException  when the smss changed since that copy was
+	 *                                  read
+	 * @throws IllegalAccessException   when the content changes the external MCP
+	 *                                  endpoint or adds external MCP keys, and the
+	 *                                  user cannot
+	 * @throws IllegalArgumentException when the content cannot be saved or no hash
+	 *                                  is given, with the reason
 	 */
-	public static Map<String, Object> saveSmssFile(User user, String projectId, String newSmssContent) {
+	public static Map<String, Object> saveSmssFile(User user, SecurityAdminUtils adminUtils, String projectId,
+			String newSmssContent, String smssHash) throws IllegalAccessException {
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
+		lock.lock();
+		try {
+			return saveSmssFileWhileLocked(user, adminUtils, projectId, newSmssContent, smssHash);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	private static Map<String, Object> saveSmssFileWhileLocked(User user, SecurityAdminUtils adminUtils,
+			String projectId, String newSmssContent, String smssHash) throws IllegalAccessException {
 		IProject project = Utility.getProject(projectId);
 		String currentSmssFileLocation = project.getSmssFilePath();
 		File currentSmssFile = new File(currentSmssFileLocation);
 		if (!currentSmssFile.exists() || !currentSmssFile.isFile()) {
 			throw new IllegalArgumentException("Could not find current project smss file");
 		}
+		SmssEditCopy.requireCurrent(project, smssHash);
 
 		// using the current smss properties
 		// and the new file contents
@@ -206,6 +252,8 @@ public class ProjectResource {
 		Properties currentSmssProperties = project.getSmssProp();
 		String unconcealedNewSmssContent = SmssUtilities.unconcealSmssSensitiveInfo(newSmssContent,
 				currentSmssProperties);
+		String oldDisplayName = currentSmssProperties.getProperty(Constants.PROJECT_DISPLAY_NAME);
+		String newDisplayName;
 
 		// validate the new SMSS
 		// that the user is not doing something they cannot do
@@ -215,9 +263,12 @@ public class ProjectResource {
 			if (!newProp.get(Constants.PROJECT).equals(currentSmssProperties.get(Constants.PROJECT))
 					|| !newProp.get(Constants.PROJECT_ALIAS).equals(currentSmssProperties.get(Constants.PROJECT_ALIAS))
 					|| !newProp.get(Constants.PROJECT_TYPE).equals(currentSmssProperties.get(Constants.PROJECT_TYPE))) {
-				throw new IllegalArgumentException(
-						"The project id, project name, and project type cannot be changed");
+				throw new IllegalArgumentException("The project id, project name, and project type cannot be changed");
 			}
+			newDisplayName = newProp.getProperty(Constants.PROJECT_DISPLAY_NAME);
+			// the external MCP keys as the project reads them once the content is saved
+			ProjectRemoteMCP.requireUserCanSaveSmss(user, project,
+					Utility.loadPropertiesString(unconcealedNewSmssContent));
 		}
 
 		// read the current smss as text in case of an error
@@ -229,6 +280,8 @@ public class ProjectResource {
 					"An error occurred reading the current project smss details. Detailed message = " + e.getMessage());
 		}
 		try {
+			// The project is closed, the smss file overwritten, and the project
+			// opened again from the new file so it runs with the new values
 			project.close();
 			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
 				fw.write(unconcealedNewSmssContent);
@@ -243,6 +296,9 @@ public class ProjectResource {
 				// will ignore this and try to reopen the project
 				classLogger.error("Failed to close project while reverting SMSS update for project {}", projectId, e1);
 			}
+			// The smss text read before the write goes back into the file and the
+			// project is opened from it again; when that fails too, the error says
+			// the project could not be put back in working order
 			currentSmssFile.delete();
 			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
 				fw.write(currentSmssContent);
@@ -256,6 +312,7 @@ public class ProjectResource {
 			throw new IllegalArgumentException(
 					"An error occurred initializing the new project details. Detailed message = " + e.getMessage());
 		}
+		syncDisplayNameToSecurityDb(user, adminUtils, projectId, oldDisplayName, newDisplayName);
 
 		// push to cloud
 		ClusterUtil.pushProjectSmss(projectId);
@@ -271,7 +328,41 @@ public class ProjectResource {
 
 		Map<String, Object> success = new HashMap<>();
 		success.put("success", true);
+		// The hash of the smss as saved, which the caller's next save sends back
+		success.put(SmssEditCopy.SMSS_HASH, SmssEditCopy.read(project).getSmssHash());
 		return success;
+	}
+
+	/**
+	 * Saves the display name from a saved smss to the security database, where
+	 * catalog listings, page headers and search read it, when the
+	 * {@code PROJECT_DISPLAY_NAME} value changed and is not blank. The smss is
+	 * already saved when this runs, so a failure is logged and the save still goes
+	 * through.
+	 *
+	 * @param user           the user who saved the smss
+	 * @param adminUtils     the admin utilities for an admin's save, or null for
+	 *                       the owner's
+	 * @param projectId      the project
+	 * @param oldDisplayName the display name in the smss before the save
+	 * @param newDisplayName the display name in the saved smss
+	 */
+	private static void syncDisplayNameToSecurityDb(User user, SecurityAdminUtils adminUtils, String projectId,
+			String oldDisplayName, String newDisplayName) {
+		if (newDisplayName == null || newDisplayName.isBlank() || newDisplayName.equals(oldDisplayName)) {
+			return;
+		}
+		try {
+			if (adminUtils != null) {
+				adminUtils.setProjectDisplayName(projectId, newDisplayName);
+			} else {
+				SecurityProjectUtils.setProjectDisplayName(user, projectId, newDisplayName);
+			}
+		} catch (Exception e) {
+			classLogger.error(
+					"Saved the smss of project {} but could not save its display name to the security database",
+					projectId, e);
+		}
 	}
 
 	@POST
@@ -314,6 +405,8 @@ public class ProjectResource {
 		}
 
 		IProject project = Utility.getProject(projectId);
+		// The reactor runs in a throwaway insight that carries the user and is
+		// never added to the insight store
 		String insightId = "TempInsight_" + UUID.randomUUID().toString();
 		Insight insight = new Insight();
 		insight.setInsightId(insightId);
@@ -321,6 +414,7 @@ public class ProjectResource {
 		// assume we have a json in the body being passed
 		try {
 			JsonObject jsonObject = JsonParser.parseReader(request.getReader()).getAsJsonObject();
+			// Each top level key of the body becomes one of the reactor's inputs
 			NounStore nounStore = NounStore.flushJsonToNounStore(jsonObject);
 			IReactor reactor = project.getReactor(reactorName);
 			if (reactor == null) {
@@ -404,6 +498,8 @@ public class ProjectResource {
 				// CacheControl cc = new CacheControl();
 				// cc.setMaxAge(1);
 				// cc.setPrivate(true);
+				// The tag is the hash of the page text, so a browser that sends it back
+				// gets 304 Not Modified until the page changes
 				EntityTag etag = new EntityTag(Integer.toString(html.hashCode()));
 				ResponseBuilder builder = coreRequest.evaluatePreconditions(etag);
 
@@ -580,6 +676,8 @@ public class ProjectResource {
 	}
 
 	private static String getEmbedLogo() {
+		// The path is worked out on the first call and kept in static fields; an
+		// unset EMBED_URL_LOGO setting or NONE means there is no logo
 		if (ProjectResource.defaultEmbedLogo == null) {
 			String embedFileName = Utility.getDIHelperProperty(Constants.EMBED_URL_LOGO);
 			if (embedFileName == null || embedFileName.equalsIgnoreCase("NONE")) {
@@ -668,6 +766,8 @@ public class ProjectResource {
 		String imageTheme = request.getParameter("theme");
 		// Instance-managed projects have one consistent badge in every storage mode.
 		File exportFile = DefaultImageGeneratorUtil.getSystemProjectImage(projectId, imageTheme);
+		// Otherwise CouchDB serves the image when it is on; a CouchDB failure is
+		// logged and the image is looked for on disk instead
 		if (exportFile == null && CouchUtil.COUCH_ENABLED) {
 			try {
 				Map<String, String> selectors = new HashMap<>();
@@ -688,10 +788,12 @@ public class ProjectResource {
 		}
 		if (exportFile != null && exportFile.exists()) {
 			String exportName = projectId + "_Image." + FilenameUtils.getExtension(exportFile.getAbsolutePath());
+			// The tag changes whenever the file is replaced, since it joins the
+			// file's path, last change time and size
 			EntityTag etag = new EntityTag(Integer.toHexString(exportFile.getAbsolutePath().hashCode()) + "-"
 					+ exportFile.lastModified() + "-" + exportFile.length());
 			return CatalogImageResponse.withBrowserCache(coreRequest, Response.ok(exportFile)
-					.header("Content-Disposition", "attachment; filename=" + exportName).tag(etag).build());
+					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName)).tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "error sending image file");
@@ -769,6 +871,8 @@ public class ProjectResource {
 
 		sessionId = request.getSession(false).getId();
 
+		// CouchDB serves the image when it is on; a CouchDB failure is logged and
+		// the image is looked for on disk instead
 		if (CouchUtil.COUCH_ENABLED) {
 			try {
 				Map<String, String> selectors = new HashMap<>();
@@ -799,7 +903,7 @@ public class ProjectResource {
 			}
 
 			return CatalogImageResponse.withContentType(Response.ok(exportFile)
-					.header("Content-Disposition", "attachment; filename=" + exportName).tag(etag).build());
+					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName)).tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Error sending image file");
@@ -822,6 +926,9 @@ public class ProjectResource {
 		String fileLocation;
 		try {
 			java.nio.file.Path versionRoot = Paths.get(WebUtility.normalizePath(versionFolder));
+			// Params, URL encoded into one folder name, pick the image saved for
+			// them; no params, an empty value or the text undefined, pick the
+			// insight's own folder
 			if (params != null && !params.isEmpty() && !params.equals("undefined")) {
 				String encodedParams = Utility.encodeURIComponent(params);
 				fileLocation = WebUtility
@@ -895,6 +1002,7 @@ public class ProjectResource {
 		FileFilter imageExtensionFilter = new WildcardFileFilter(extensions);
 		File baseFolder = new File(WebUtility.normalizePath(baseDir));
 		File[] imageFiles = baseFolder.listFiles(imageExtensionFilter);
+		// Any one of the image files, in the order the file system lists them
 		if (imageFiles != null && imageFiles.length > 0) {
 			return imageFiles[0];
 		}
@@ -935,6 +1043,8 @@ public class ProjectResource {
 		// new insight and exisitng insight
 		sql = tryReplacements(sql, projectId);
 
+		// Only open=true with a project id opens the saved insight first; otherwise
+		// the insight is one already open, found in the insight store by its id
 		boolean firstTime = !projectId.equalsIgnoreCase("session") && (open != null && open.equalsIgnoreCase("true"));
 
 		// first time
@@ -943,6 +1053,8 @@ public class ProjectResource {
 			// what was passed in since it is the true rdbms values
 			sql = tryReplacements(sql, insightId);
 
+			// OpenInsight runs as a pixel through NameServer, in a new insight, and
+			// the id of the insight it opened is read from the pixel's output
 			NameServer server = resourceContext.getResource(NameServer.class);
 			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
 			Map<String, String> paramMap = new HashMap<String, String>();
@@ -1006,6 +1118,9 @@ public class ProjectResource {
 	 * @return
 	 */
 	private String tryReplacements(String str, String find) {
+		// Strips every copy of the first of these prefixes found in the SQL, each
+		// followed by a dot: the id, the id with dashes as underscores, either one
+		// in double quotes, or the underscore form in escaped double quotes
 		if (str.contains(find + ".")) {
 			str = str.replace(find + ".", "");
 		} else if (str.contains(find.replace("-", "_") + ".")) {
@@ -1052,6 +1167,9 @@ public class ProjectResource {
 			}
 		}
 
+		// With a project id the saved insight is opened in a new insight on every
+		// call, and the new id replaces the one sent; without one, the insight is
+		// one already open, found in the insight store by its id
 		if (!projectId.equalsIgnoreCase("session")) {
 			NameServer server = resourceContext.getResource(NameServer.class);
 			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
@@ -1156,6 +1274,8 @@ public class ProjectResource {
 			}
 		}
 
+		// With a project id the saved insight is opened in a new insight on every
+		// call, as in getJDBCJsonOutput
 		if (!projectId.equalsIgnoreCase("session")) // && InsightStore.getInstance().get(insightId) == null) // see if
 													// you can open the insight
 		{
@@ -1222,6 +1342,9 @@ public class ProjectResource {
 			if (output == null) {
 				return WebUtility.getSO("Unable to generate output from sql: " + sql);
 			}
+			// The output is read as the path of a CSV file, which is streamed only
+			// when it is a regular file inside the insight cache folder; getSOFile
+			// deletes it once streamed
 			java.nio.file.Path cacheRoot = Paths.get(Utility.getInsightCacheDir()).toRealPath();
 			java.nio.file.Path outputPath = Paths.get(output.toString());
 			java.nio.file.Path csvPath = (outputPath.isAbsolute() ? outputPath : cacheRoot.resolve(outputPath))

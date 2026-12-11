@@ -31,9 +31,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.ToNumberPolicy;
 
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
@@ -47,11 +47,9 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.User;
-import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
@@ -69,15 +67,6 @@ import prerna.web.services.util.WebUtility;
 public class ProjectAuthorizationResource {
 
 	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
-	/**
-	 * The field for a model usage limit, as JSON, empty for no limit defined. A
-	 * propagation without it keeps the limit of a person whose access to a model
-	 * changes.
-	 */
-	private static final String USAGE_LIMIT = "usageLimit";
-	/** Reads JSON rows, keeping whole numbers whole */
-	private static final Gson ROW_GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
-			.create();
 
 	@Context
 	protected ServletContext context;
@@ -101,6 +90,8 @@ public class ProjectAuthorizationResource {
 		List<String> projects = WebUtility.inputSanitizer(projectFilter);
 		List<String> keys = WebUtility.inputSanitizer(metaKeys);
 		return ResourceUtility.respond(request, "list the projects they can access", user -> {
+			// MyProjectsReactor runs directly, not through a pixel: a throwaway
+			// insight carries the user, and each filter sent becomes one of its inputs
 			MyProjectsReactor reactor = new MyProjectsReactor();
 			reactor.In();
 			Insight temp = new Insight();
@@ -250,7 +241,8 @@ public class ProjectAuthorizationResource {
 		String project = WebUtility.inputSanitizer(projectId);
 		String action = "read their permission on project " + project;
 		return ResourceUtility.respond(request, action, user -> {
-			String permission = SecurityProjectUtils.getActualUserProjectPermission(user, project);
+			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, project);
+			String permission = level == null ? null : level.getPermission();
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityProjectUtils.projectIsDiscoverable(project)) {
@@ -284,6 +276,8 @@ public class ProjectAuthorizationResource {
 		String member = WebUtility.inputSQLSanitizer(userId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		String level = WebUtility.inputSanitizer(permission);
+		// One search serves both: the search term wins over userId, and either one
+		// matches a user's id, name, username or email
 		String searchParam = term != null ? term : member;
 		return ResourceUtility.respond(request, "list the users of project " + project, user -> {
 			List<Map<String, Object>> members = SecurityProjectUtils.getProjectUsers(user, project, searchParam, level,
@@ -299,6 +293,9 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Add a user to an app
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -308,114 +305,23 @@ public class ProjectAuthorizationResource {
 	@Path("addProjectUserPermission")
 	public Response addProjectUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "add user " + newUserId + " to project " + projectId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_GRANTED", "PROJECT", projectId), user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			// SecurityProjectUtils leaves the admin-only add setting to its
+			// endpoints, so it is checked here, by the project's type; the user's own
+			// level on the project is checked when the change is saved
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			String level = AccessPermissionEnum.require(permission);
-			SecurityProjectUtils.addProjectUser(user, newUserId, projectId, level, endDate);
+			SecurityProjectUtils.addProjectUser(user, newUserId, newUserType, projectId, level, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
-			return ret;
-		});
-	}
-
-	/**
-	 * Propagate project dependent permissions. The person's usage limit on the
-	 * models the project depends on is sent as {@code usageLimit} (JSON, empty for
-	 * no limit defined). Without it, a person added to a model gets no limit and a
-	 * person whose access to a model changes keeps their limit. Only a model's
-	 * owners set a limit that differs from the current one.
-	 *
-	 * @param request
-	 * @param form
-	 * @return
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("propagateProjectDependencyPermission")
-	public Response propagateProjectDependencyPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = WebUtility.inputSanitizer(form.getFirst("type"));
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String requestedPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-
-		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
-		String usageLimit = form.getFirst(USAGE_LIMIT);
-		return ResourceUtility.respond(request, "give user " + newUserId + " access to project " + projectId,
-				new ResourceUtility.SecurityAuditEvent("PERMISSION_GRANTED", "PROJECT", projectId), user -> {
-			// Determine if admin right are required to add users and, if so, if requester
-			// has those rights.
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
-				throw new IllegalAccessException(ADMINS_ONLY);
-			}
-			requireProjectEditor(user, projectId);
-			String level = AccessPermissionEnum.require(requestedPermission);
-
-			if (usageLimitSent) {
-				return SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType, level,
-						endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
-			}
-			return SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType, level,
-					endDate);
-		});
-	}
-
-	/**
-	 * Propagate project dependent permissions, in bulk. Each row of
-	 * {@code userpermissions} can carry the person's usage limit on the models the
-	 * project depends on as {@code usageLimit}. Without it, a person whose access
-	 * to a model changes keeps their limit.
-	 *
-	 * @param request
-	 * @param form
-	 * @return
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("propagateProjectDependencyPermissions")
-	public Response propagateProjectDependencyPermissions(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-		return ResourceUtility.respond(request, "give users access to project " + projectId,
-				new ResourceUtility.SecurityAuditEvent("PERMISSION_GRANTED", "PROJECT", projectId), user -> {
-			List<Map<String, Object>> requests = ROW_GSON.fromJson(form.getFirst("userpermissions"), List.class);
-
-			// Determine if admin right are required to add users and, if so, if requester
-			// has those rights.
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
-				throw new IllegalAccessException(ADMINS_ONLY);
-			}
-			requireProjectEditor(user, projectId);
-			// every row is checked before the first one is propagated
-			AccessPermissionEnum.requireEach(requests);
-
-			Map<String, Object> userRet = new HashMap<>();
-			for (Map<String, Object> userRequest : requests) {
-				String newUserId = textOf(userRequest.get("userid"));
-				String newUserType = textOf(userRequest.get("type"));
-				String requestedPermission = textOf(userRequest.get("permission"));
-				Map<String, Object> responses;
-				if (userRequest.containsKey(USAGE_LIMIT)) {
-					responses = SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType,
-							requestedPermission, endDate, readUsageLimit(userRequest.get(USAGE_LIMIT)));
-				} else {
-					responses = SecurityProjectUtils.propagateProjectPermission(user, projectId, newUserId, newUserType,
-							requestedPermission, endDate);
-				}
-				userRet.put(newUserId, responses);
-			}
-
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			ret.put("users", userRet);
 			return ret;
 		});
 	}
@@ -423,6 +329,9 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Edit user permission for a project
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -433,13 +342,14 @@ public class ProjectAuthorizationResource {
 	public Response editProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = WebUtility.inputSQLSanitizer(form.getFirst("type"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "edit user " + existingUserId + " on project " + projectId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_MODIFIED", "PROJECT", projectId), user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			SecurityProjectUtils.editProjectUserPermission(user, existingUserId, existingUserType, projectId,
@@ -466,7 +376,8 @@ public class ProjectAuthorizationResource {
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "edit user permissions on project " + projectId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_MODIFIED", "PROJECT", projectId), user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
@@ -481,6 +392,9 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Remove user permission for an app
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -491,14 +405,16 @@ public class ProjectAuthorizationResource {
 	public Response removeProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String action = "remove user " + existingUserId + " from project " + projectId;
 		return ResourceUtility.respond(request, action,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_REVOKED", "PROJECT", projectId), user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityProjectUtils.removeProjectUser(user, existingUserId, projectId);
+			SecurityProjectUtils.removeProjectUser(user, existingUserId, existingUserType, projectId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -521,6 +437,8 @@ public class ProjectAuthorizationResource {
 		String projectId = WebUtility.inputSanitizer(projectIdInput);
 		boolean isTemplate = Boolean.parseBoolean(templateInput);
 		return ResourceUtility.respond(request, "set whether project " + projectId + " is a template", user -> {
+			// The raw value is checked, since parseBoolean reads anything that is
+			// not true, a typo included, as false
 			if (projectIdInput == null || projectIdInput.trim().isEmpty() || templateInput == null
 					|| !("true".equalsIgnoreCase(templateInput) || "false".equalsIgnoreCase(templateInput))) {
 				throw new IllegalArgumentException("projectId and a true or false template value are required");
@@ -530,6 +448,38 @@ public class ProjectAuthorizationResource {
 			ret.put("success", true);
 			return ret;
 		});
+	}
+
+	/**
+	 * Sets whether a project has a login page of its own in its portal, so its
+	 * portal is served to signed out visitors for them to sign in there. Only the
+	 * project's owners can change it.
+	 *
+	 * @param request the request
+	 * @param form    projectId, and customLogin as true or false
+	 * @return whether the flag was saved
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("setProjectCustomLogin")
+	public Response setProjectCustomLogin(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		String projectIdInput = form.getFirst("projectId");
+		String customLoginInput = form.getFirst("customLogin");
+		String projectId = WebUtility.inputSanitizer(projectIdInput);
+		boolean hasCustomLogin = Boolean.parseBoolean(customLoginInput);
+		return ResourceUtility.respond(request, "set whether project " + projectId + " has its own login page",
+				user -> {
+					if (projectIdInput == null || projectIdInput.trim().isEmpty()
+							|| !("true".equalsIgnoreCase(customLoginInput)
+									|| "false".equalsIgnoreCase(customLoginInput))) {
+						throw new IllegalArgumentException(
+								"projectId and a true or false customLogin value are required");
+					}
+					SecurityProjectUtils.setProjectCustomLogin(user, projectId, hasCustomLogin);
+					Map<String, Object> ret = new HashMap<>();
+					ret.put("success", true);
+					return ret;
+				});
 	}
 
 	/**
@@ -548,7 +498,8 @@ public class ProjectAuthorizationResource {
 		String action = "make project " + projectId + (isPublic ? " public" : " private");
 		return ResourceUtility.respond(request, action,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_MODIFIED", "PROJECT", projectId), user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectSetPublic(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.SET_PUBLIC)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			SecurityProjectUtils.setProjectGlobal(user, projectId, isPublic);
@@ -573,7 +524,7 @@ public class ProjectAuthorizationResource {
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
 		String action = "make project " + projectId + (isDiscoverable ? " discoverable" : " not discoverable");
 		return ResourceUtility.respond(request, action, user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectSetDiscoverable(projectId)
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.SET_DISCOVERABLE)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
@@ -665,7 +616,8 @@ public class ProjectAuthorizationResource {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "approve access requests for project " + projectId, user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// adding user permissions and updating user access requests in bulk
@@ -692,7 +644,8 @@ public class ProjectAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		return ResourceUtility.respond(request, "deny access requests for project " + projectId, user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// updating user access requests in bulk
@@ -720,7 +673,8 @@ public class ProjectAuthorizationResource {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "add users to project " + projectId, user -> {
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// adding user permissions in bulk
@@ -741,6 +695,10 @@ public class ProjectAuthorizationResource {
 	/**
 	 * Remove user permissions for an project, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -752,11 +710,12 @@ public class ProjectAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		return ResourceUtility.respond(request, "remove users from project " + projectId, user -> {
-			List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
-			if (AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityProjectUtils.removeProjectUsers(user, ids, projectId);
+			SecurityProjectUtils.removeProjectUsers(user, logins, projectId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -764,43 +723,91 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Reads a row's {@code usageLimit}, sent as a JSON object or as JSON text.
+	 * Lists the apps, agents and engines a project gives a permission to. An app's
+	 * custom reactors, an agent's runs, or an engine's own code, use the permission
+	 * in place of the signed in user's own. The project's editors and owners list
+	 * them.
 	 *
-	 * @param value the value sent, which may be null
-	 * @return the limit, or null for no limit defined
-	 * @throws IllegalArgumentException when the value is not a limit
-	 */
-	private static ModelUsageLimit readUsageLimit(Object value) {
-		if (value == null || value instanceof String) {
-			return SecurityModelUsageLimitUtils.readJson((String) value);
-		}
-		return SecurityModelUsageLimitUtils.readJson(ROW_GSON.toJson(value));
-	}
-
-	/**
-	 * Reads a value from one of the posted user permission requests as text.
-	 *
-	 * @param value a row's value, which may be null
-	 * @return the value as text, or null
-	 */
-	private static String textOf(Object value) {
-		return value == null ? null : value.toString();
-	}
-
-	/**
-	 * Refuses a user who cannot edit the project. Propagating a project's
-	 * permissions gives people access to everything it depends on, so it is
-	 * limited to the project's editors.
-	 *
-	 * @param user      the signed in user
+	 * @param request   the request, whose session holds the user
 	 * @param projectId the project
-	 * @throws IllegalAccessException when the user cannot edit the project
+	 * @return one entry for each app and engine, with its id, catalog type
+	 *         ({@code PROJECT} for an app or an agent), name and subtype, and its
+	 *         level and end date; 403 for a user who cannot edit the project
 	 */
-	private static void requireProjectEditor(User user, String projectId) throws IllegalAccessException {
-		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
-			throw new IllegalAccessException(
-					"Project " + projectId + " does not exist or user does not have access to edit it");
-		}
+	@GET
+	@Produces("application/json")
+	@Path("getProjectGranteePermissions")
+	public Response getProjectGranteePermissions(@Context HttpServletRequest request,
+			@QueryParam("projectId") String projectId) {
+		String id = WebUtility.inputSanitizer(projectId);
+		return ResourceUtility.respond(request, "list the apps and engines project " + id + " gives a permission to",
+				user -> SecurityProjectUtils.getProjectGranteePermissions(user, id));
+	}
+
+	/**
+	 * Gives an app or an agent a permission on a project, or changes the one it
+	 * has, so an app's custom reactors or an agent's runs can use the project for
+	 * people who have no access to it. A project gives access to apps and agents
+	 * only. Only the project's owners can.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code granteeEngineId},
+	 *                {@code granteeEngineType} ({@code PROJECT}),
+	 *                {@code permission} (READ_ONLY or EDIT), and optionally
+	 *                {@code endDate}
+	 * @return 200 when the permission is saved, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an owner of the project
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("setProjectGranteePermission")
+	public Response setProjectGranteePermission(@Context HttpServletRequest request,
+			MultivaluedMap<String, String> form) {
+		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
+		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
+		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to project "
+				+ projectId;
+		return ResourceUtility.respond(request, action, user -> {
+			// The owner check and the admin-only add setting are both applied when
+			// SecurityProjectUtils saves the change
+			String level = AccessPermissionEnum.require(permission);
+			SecurityProjectUtils.setProjectGranteePermission(user, granteeEngineId, granteeEngineType, projectId, level,
+					endDate);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
+	}
+
+	/**
+	 * Takes away the permission a project gives an app, an agent or an engine. Only
+	 * the project's owners can.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code granteeEngineId} and
+	 *                {@code granteeEngineType}
+	 * @return 200 when the permission is taken away, 400 with the reason when it
+	 *         cannot be, and 403 for a user who is not an owner of the project
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("removeProjectGranteePermission")
+	public Response removeProjectGranteePermission(@Context HttpServletRequest request,
+			MultivaluedMap<String, String> form) {
+		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
+		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to project "
+				+ projectId;
+		return ResourceUtility.respond(request, action, user -> {
+			SecurityProjectUtils.removeProjectGranteePermission(user, granteeEngineId, granteeEngineType, projectId);
+			Map<String, Object> ret = new HashMap<>();
+			ret.put("success", true);
+			return ret;
+		});
 	}
 
 }

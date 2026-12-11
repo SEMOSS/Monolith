@@ -221,10 +221,11 @@ class ResourceUtilityTest {
 		User user = user("admin");
 		Object utils = new Object();
 		AtomicReference<Object> seen = new AtomicReference<>();
-		Response response = ResourceUtility.respondAsAdmin(request(user), "add a group", u -> utils, (u, adminUtils) -> {
-			seen.set(adminUtils);
-			return true;
-		});
+		Response response = ResourceUtility.respondAsAdmin(request(user), "add a group", u -> utils,
+				(u, adminUtils) -> {
+					seen.set(adminUtils);
+					return true;
+				});
 
 		assertEquals(200, response.getStatus());
 		assertSame(utils, seen.get());
@@ -361,8 +362,9 @@ class ResourceUtilityTest {
 			when(jobRunner.getJobId()).thenReturn("job-1");
 			when(jobRunner.getRunner()).thenReturn(pixelRunner);
 			when(pixelRunner.getResults()).thenReturn(results);
-			streamStatic.when(() -> PixelStreamUtility.collectPixelData(eq(pixelRunner), eq(jobRunner),
-					afterWrite.capture())).thenReturn(nullStream ? null : stream);
+			streamStatic.when(
+					() -> PixelStreamUtility.collectPixelData(eq(pixelRunner), eq(jobRunner), afterWrite.capture()))
+					.thenReturn(nullStream ? null : stream);
 		}
 
 		@Override
@@ -399,7 +401,8 @@ class ResourceUtilityTest {
 			Insight insight = mocks.insight.getValue();
 			assertSame(user, insight.getUser());
 			assertSame(insight, InsightStore.getInstance().get(insight.getInsightId()));
-			assertTrue(InsightStore.getInstance().getInsightIDsForSession("session-1").contains(insight.getInsightId()));
+			assertTrue(
+					InsightStore.getInstance().getInsightIDsForSession("session-1").contains(insight.getInsightId()));
 			verify(mocks.manager, never()).removeJob(anyString());
 		}
 	}
@@ -414,8 +417,8 @@ class ResourceUtilityTest {
 
 	@Test
 	void runPixelAnswers400WhenAPixelResultIsAnError() throws Exception {
-		try (PixelMocks mocks = new PixelMocks(List.of(result(PixelOperationType.OPERATION),
-				result(PixelOperationType.ERROR)), false)) {
+		try (PixelMocks mocks = new PixelMocks(
+				List.of(result(PixelOperationType.OPERATION), result(PixelOperationType.ERROR)), false)) {
 			assertEquals(400, ResourceUtility.runPixel(request(user("jdoe")), "Bad()").getStatus());
 		}
 	}
@@ -510,9 +513,10 @@ class ResourceUtilityTest {
 			String name = provider.toString().toLowerCase();
 			assertTrue(ResourceUtility.canAccessWithoutLogin(apiRequest("/auth/login/" + name)), name);
 			assertTrue(ResourceUtility.canAccessWithoutLogin(apiRequest("/auth/userinfo/" + name)), name);
-			String key = provider.getSocialPrefix();
-			assertTrue(ResourceUtility.canAccessWithoutLogin(apiRequest("/auth/login/" + key)), key);
-			assertTrue(ResourceUtility.canAccessWithoutLogin(apiRequest("/auth/userinfo/" + key)), key);
+			for (String key : provider.getSocialPrefixes()) {
+				assertTrue(ResourceUtility.canAccessWithoutLogin(apiRequest("/auth/login/" + key)), key);
+				assertTrue(ResourceUtility.canAccessWithoutLogin(apiRequest("/auth/userinfo/" + key)), key);
+			}
 		}
 		assertTrue(ResourceUtility.canAccessWithoutLogin(apiRequest("/auth/login/ms")));
 	}
@@ -528,7 +532,8 @@ class ResourceUtilityTest {
 
 	@Test
 	void canAccessWithoutLoginMatchesTheWholeServedPath() {
-		// Tomcat hands the filters /engine/runPixel as the path info for /api/engine/runPixel;config
+		// Tomcat hands the filters /engine/runPixel as
+		// the path info for /api/engine/runPixel;config
 		HttpServletRequest pathParameter = apiRequest("/engine/runPixel");
 		when(pathParameter.getRequestURL())
 				.thenReturn(new StringBuffer("http://host/Monolith/api/engine/runPixel;config"));

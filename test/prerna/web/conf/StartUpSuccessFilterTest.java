@@ -57,6 +57,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.om.ThreadStore;
 import prerna.util.Constants;
+import prerna.util.SocialPropertiesUtil;
 
 class StartUpSuccessFilterTest {
 
@@ -104,6 +105,21 @@ class StartUpSuccessFilterTest {
 		try (MockedStatic<DBLoader> loader = mockStatic(DBLoader.class)) {
 			loader.when(DBLoader::isStartupSuccess).thenReturn(startupSuccess);
 			new StartUpSuccessFilter().doFilter(request, response, chain);
+		}
+	}
+
+	/**
+	 * Runs the filter after a successful startup, with social.properties setting
+	 * the given redirect
+	 */
+	private static void runWithRedirect(String redirect, HttpServletRequest request, HttpServletResponse response,
+			FilterChain chain) throws Exception {
+		SocialPropertiesUtil properties = mock(SocialPropertiesUtil.class);
+		when(properties.getProperty("redirect")).thenReturn(redirect);
+		when(properties.getLoginRedirect()).thenReturn(redirect + "#!/login");
+		try (MockedStatic<SocialPropertiesUtil> social = mockStatic(SocialPropertiesUtil.class)) {
+			social.when(SocialPropertiesUtil::getInstance).thenReturn(properties);
+			run(true, request, response, chain);
 		}
 	}
 
@@ -201,5 +217,43 @@ class StartUpSuccessFilterTest {
 
 		verify(chain).doFilter(request, response);
 		verify(response, never()).sendError(anyInt(), anyString());
+	}
+
+	@Test
+	void servesTheFailurePagesScriptAfterAFailedStartup() throws Exception {
+		HttpServletRequest request = request("/startUpFail/index.js",
+				"http://localhost:8080/Monolith/startUpFail/index.js");
+		HttpServletResponse response = mock(HttpServletResponse.class);
+		FilterChain chain = mock(FilterChain.class);
+
+		run(false, request, response, chain);
+
+		verify(chain).doFilter(request, response);
+		verify(response, never()).sendError(anyInt(), anyString());
+	}
+
+	@Test
+	void sendsTheFailurePageToTheLoginPageAfterASuccessfulStartup() throws Exception {
+		HttpServletRequest request = request("/startUpFail/", "http://localhost:8080/Monolith/startUpFail/");
+		HttpServletResponse response = mock(HttpServletResponse.class);
+		FilterChain chain = mock(FilterChain.class);
+
+		runWithRedirect("http://localhost:9090/SemossWeb/", request, response, chain);
+
+		verify(response).sendRedirect("http://localhost:9090/SemossWeb/#!/login");
+		verify(chain, never()).doFilter(request, response);
+	}
+
+	@Test
+	void answersNotFoundForTheFailurePageWhenNoLoginPageIsSet() throws Exception {
+		HttpServletRequest request = request("/startUpFail/", "http://localhost:8080/Monolith/startUpFail/");
+		HttpServletResponse response = mock(HttpServletResponse.class);
+		FilterChain chain = mock(FilterChain.class);
+
+		runWithRedirect(null, request, response, chain);
+
+		verify(response).sendError(HttpServletResponse.SC_NOT_FOUND);
+		verify(response, never()).sendRedirect(anyString());
+		verify(chain, never()).doFilter(request, response);
 	}
 }

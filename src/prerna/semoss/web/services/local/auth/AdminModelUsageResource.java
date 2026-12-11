@@ -52,9 +52,9 @@ import prerna.web.services.util.WebUtility;
  * part of permission batches: the platform default, for everyone with no other
  * limit on any model, and a team's total across all models. A limit is sent as
  * JSON in the {@code usageLimit} form field, and an empty one removes it. Each
- * endpoint runs through {@link ResourceUtility#respondAsAdmin}, so anyone who
- * is not an admin is answered with 401, and each answers with
- * {@code {"usageLimit": ...}}, null for no limit defined.
+ * endpoint runs through {@link ResourceUtility#respondAsAdmin}, so a caller
+ * with no session is answered with 401 and a user who is not an admin with 403,
+ * and each answers with {@code {"usageLimit": ...}}, null for no limit defined.
  */
 @Path("/auth/admin/modelUsage")
 @PermitAll

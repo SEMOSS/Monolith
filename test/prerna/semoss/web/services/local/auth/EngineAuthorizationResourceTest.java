@@ -46,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -61,11 +62,13 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelUsageLimitUtils;
@@ -90,6 +93,8 @@ class EngineAuthorizationResourceTest {
 	void listsTheCallersEnginesWithEveryFilterTheyGive() throws Exception {
 		User user = signedIn("alice");
 		NounStore store = new NounStore("all");
+		// The endpoint builds its own MyEnginesReactor, so every one built in the
+		// test is a mock that hands back this store and a fixed result
 		try (Statics statics = new Statics();
 				MockedConstruction<MyEnginesReactor> reactors = Mockito.mockConstruction(MyEnginesReactor.class,
 						(reactor, context) -> {
@@ -147,8 +152,8 @@ class EngineAuthorizationResourceTest {
 	void readsTheCallersOwnPermissionOnAnEngine() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.getActualUserEnginePermission(user, "e1"))
-					.thenReturn("OWNER");
+			statics.engine.when(() -> SecurityEngineUtils.getCurrentUserEngineLevel(user, "e1"))
+					.thenReturn(AccessPermissionEnum.OWNER);
 
 			Response response = resource.getUserEnginePermission(requestFor(user), "e1");
 
@@ -211,7 +216,7 @@ class EngineAuthorizationResourceTest {
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.engine.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", "e1", "EDIT", null, null));
+			statics.engine.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", null, "e1", "EDIT", null, null));
 		}
 	}
 
@@ -225,7 +230,8 @@ class EngineAuthorizationResourceTest {
 			resource.addEngineUserPermission(requestFor(user),
 					form("id", "bob", "engineId", "e1", "permission", "READ_ONLY", "usageLimit", "{}"));
 
-			statics.engine.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", "e1", "READ_ONLY", null, limit));
+			statics.engine
+					.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", null, "e1", "READ_ONLY", null, limit));
 		}
 	}
 
@@ -233,7 +239,7 @@ class EngineAuthorizationResourceTest {
 	void refusesAnEditorGrantingOwnerWith403() throws Exception {
 		User user = signedIn("eddie");
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.addEngineUser(user, "bob", "e1", "OWNER", null, null))
+			statics.engine.when(() -> SecurityEngineUtils.addEngineUser(user, "bob", null, "e1", "OWNER", null, null))
 					.thenThrow(new IllegalAccessException("Only owners can give Author access"));
 
 			Response response = resource.addEngineUserPermission(requestFor(user),
@@ -248,6 +254,7 @@ class EngineAuthorizationResourceTest {
 	void refusesAnUnreadableLimitWith400() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
+			// The real reader runs, so the limit is read and refused
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson(anyString())).thenCallRealMethod();
 
 			Response response = resource.addEngineUserPermission(requestFor(user),
@@ -262,7 +269,8 @@ class EngineAuthorizationResourceTest {
 	void keepsEveryAccessChangeToAdminsWhenTheEngineSaysSo() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineAddAccess("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 
 			List<Response> responses = List.of(
 					resource.addEngineUserPermission(requestFor(user),
@@ -275,10 +283,8 @@ class EngineAuthorizationResourceTest {
 							form("engineId", "e1", "userpermissions", "[]")),
 					resource.removeEngineUserPermission(requestFor(user), form("id", "bob", "engineId", "e1")),
 					resource.removeEngineUserPermissions(requestFor(user), form("engineId", "e1", "ids", "[]")),
-					resource.approveEngineUserAccessRequest(requestFor(user),
-							form("engineId", "e1", "requests", "[]")),
-					resource.denyEngineUserAccessRequest(requestFor(user),
-							form("engineId", "e1", "requestIds", "[]")));
+					resource.approveEngineUserAccessRequest(requestFor(user), form("engineId", "e1", "requests", "[]")),
+					resource.denyEngineUserAccessRequest(requestFor(user), form("engineId", "e1", "requestIds", "[]")));
 
 			for (Response response : responses) {
 				assertEquals(403, response.getStatus());
@@ -292,13 +298,15 @@ class EngineAuthorizationResourceTest {
 	void letsAnAdminChangeAccessWhenOnlyAdminsCan() throws Exception {
 		User user = signedIn("root");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineAddAccess("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.ADD_ACCESS))
+					.thenReturn(true);
 			statics.admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 
-			Response response = resource.removeEngineUserPermission(requestFor(user), form("id", "bob", "engineId", "e1"));
+			Response response = resource.removeEngineUserPermission(requestFor(user),
+					form("id", "bob", "engineId", "e1"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUser(user, "bob", "e1"));
+			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUser(user, "bob", null, "e1"));
 		}
 	}
 
@@ -347,6 +355,7 @@ class EngineAuthorizationResourceTest {
 	void editsAUserRemovingTheirLimitForAnEmptyOne() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
+			// The real reader runs, which reads an empty limit as none
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson(anyString())).thenCallRealMethod();
 
 			resource.editEngineUserPermission(requestFor(user),
@@ -364,9 +373,11 @@ class EngineAuthorizationResourceTest {
 			resource.editEngineUserPermissions(requestFor(user), form("engineId", "e1", "userpermissions",
 					"[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\",\"usageLimit\":null}]"));
 
-			statics.engine.verify(() -> SecurityEngineUtils.editEngineUserPermissions(eq(user), eq("e1"),
-					argThat(rows -> rows.size() == 1 && "bob".equals(rows.get(0).get("userid"))
-							&& rows.get(0).containsKey("usageLimit") && rows.get(0).get("usageLimit") == null)));
+			statics.engine
+					.verify(() -> SecurityEngineUtils.editEngineUserPermissions(eq(user), eq("e1"),
+							argThat(rows -> rows.size() == 1 && "bob".equals(rows.get(0).get("userid"))
+									&& rows.get(0).containsKey("usageLimit")
+									&& rows.get(0).get("usageLimit") == null)));
 		}
 	}
 
@@ -378,7 +389,8 @@ class EngineAuthorizationResourceTest {
 					form("engineId", "e1", "ids", "[\"bob\",\"carol\"]"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUsers(user, List.of("bob", "carol"), "e1"));
+			statics.engine.verify(() -> SecurityEngineUtils.removeEngineUsers(user,
+					List.of(Pair.with("bob", (String) null), Pair.with("carol", (String) null)), "e1"));
 		}
 	}
 
@@ -387,7 +399,8 @@ class EngineAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response allowed = resource.setEngineGlobal(requestFor(user), form("engineId", "e1", "public", "true"));
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineSetPublic("e2")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e2", Operation.SET_PUBLIC))
+					.thenReturn(true);
 			Response refused = resource.setEngineGlobal(requestFor(user), form("engineId", "e2", "public", "true"));
 
 			assertEquals(200, allowed.getStatus());
@@ -414,10 +427,11 @@ class EngineAuthorizationResourceTest {
 	void keepsDiscoverabilityToAdminsWhenOnlyTheDiscoverableSettingSaysSo() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineSetDiscoverable("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.SET_DISCOVERABLE))
+					.thenReturn(true);
 
-			Response response = resource.setEngineDiscoverable(requestFor(user), form("engineId", "e1", "discoverable",
-					"true"));
+			Response response = resource.setEngineDiscoverable(requestFor(user),
+					form("engineId", "e1", "discoverable", "true"));
 
 			assertEquals(403, response.getStatus());
 			assertEquals(ADMINS_ONLY, errorOf(response));
@@ -429,10 +443,11 @@ class EngineAuthorizationResourceTest {
 	void letsAnOwnerMakeAnEngineDiscoverableWhenOnlyPublicIsAdminOnly() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.security.when(() -> AbstractSecurityUtils.adminOnlyEngineSetPublic("e1")).thenReturn(true);
+			statics.settings.when(() -> CatalogAdminSettings.adminOnlyForEngine("e1", Operation.SET_PUBLIC))
+					.thenReturn(true);
 
-			Response response = resource.setEngineDiscoverable(requestFor(user), form("engineId", "e1", "discoverable",
-					"true"));
+			Response response = resource.setEngineDiscoverable(requestFor(user),
+					form("engineId", "e1", "discoverable", "true"));
 
 			assertEquals(200, response.getStatus());
 			statics.engine.verify(() -> SecurityEngineUtils.setEngineDiscoverable(user, "e1", true));
@@ -446,13 +461,17 @@ class EngineAuthorizationResourceTest {
 		String rows = "[{\"userid\":\"bob\",\"permission\":\"EDIT\"},{\"userid\":\"carol\",\"permission\":\"" + level
 				+ "\"}]";
 		try (Statics statics = new Statics()) {
-			List<Response> responses = List.of( resource.addEngineUserPermission(requestFor(user), form("engineId",
-					"e1", "id", "bob", "permission", level)), resource.editEngineUserPermission(requestFor(user),
-					form("engineId", "e1", "id", "bob", "type", "NATIVE", "permission", level)),
-					resource.addEngineUserPermissions(requestFor(user), form("engineId", "e1", "userpermissions",
-					rows)), resource.editEngineUserPermissions(requestFor(user), form("engineId", "e1",
-					"userpermissions", rows)), resource.approveEngineUserAccessRequest(requestFor(user),
-					form("engineId", "e1", "requests", rows)));
+			List<Response> responses = List.of(
+					resource.addEngineUserPermission(requestFor(user),
+							form("engineId", "e1", "id", "bob", "permission", level)),
+					resource.editEngineUserPermission(requestFor(user),
+							form("engineId", "e1", "id", "bob", "type", "NATIVE", "permission", level)),
+					resource.addEngineUserPermissions(requestFor(user),
+							form("engineId", "e1", "userpermissions", rows)),
+					resource.editEngineUserPermissions(requestFor(user),
+							form("engineId", "e1", "userpermissions", rows)),
+					resource.approveEngineUserAccessRequest(requestFor(user),
+							form("engineId", "e1", "requests", rows)));
 
 			for (Response response : responses) {
 				assertEquals(400, response.getStatus());
@@ -468,11 +487,11 @@ class EngineAuthorizationResourceTest {
 	void savesALevelSentInAnyCaseUnderItsName() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			resource.editEngineUserPermission(requestFor(user), form("engineId", "e1", "id", "bob", "type", "NATIVE",
-					"permission", " read_only "));
+			resource.editEngineUserPermission(requestFor(user),
+					form("engineId", "e1", "id", "bob", "type", "NATIVE", "permission", " read_only "));
 
-			statics.engine.verify(() -> SecurityEngineUtils.editEngineUserPermission(user, "bob", "NATIVE", "e1",
-					"READ_ONLY", null));
+			statics.engine.verify(
+					() -> SecurityEngineUtils.editEngineUserPermission(user, "bob", "NATIVE", "e1", "READ_ONLY", null));
 		}
 	}
 
@@ -550,7 +569,7 @@ class EngineAuthorizationResourceTest {
 
 			assertEquals(401, response.getStatus());
 			statics.engine.verifyNoInteractions();
-			statics.security.verifyNoInteractions();
+			statics.settings.verifyNoInteractions();
 		}
 	}
 
@@ -560,30 +579,32 @@ class EngineAuthorizationResourceTest {
 	}
 
 	@Test
-	void listsTheAppsAnEngineGivesAPermissionTo() throws Exception {
+	void listsTheAppsAndEnginesAnEngineGivesAPermissionTo() throws Exception {
 		User user = signedIn("alice");
+		List<Map<String, Object>> grantees = List.of(Map.of("subject", Map.of("id", "app1", "type", "PROJECT")),
+				Map.of("subject", Map.of("id", "vectors1", "type", "VECTOR")));
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.getEngineProjectPermissions(user, "e1"))
-					.thenReturn(List.of(Map.of("subject", Map.of("id", "app1"))));
+			statics.engine.when(() -> SecurityEngineUtils.getEngineGranteePermissions(user, "e1")).thenReturn(grantees);
 
-			Response response = resource.getEngineProjectPermissions(requestFor(user), "e1");
+			Response response = resource.getEngineGranteePermissions(requestFor(user), "e1");
 
 			assertEquals(200, response.getStatus());
-			assertEquals(List.of(Map.of("subject", Map.of("id", "app1"))), body(response));
+			assertEquals(grantees, body(response));
 		}
 	}
 
 	@Test
-	void refusesListingTheAppsToSomeoneWhoCannotEditTheEngine() throws Exception {
+	void refusesListingTheGranteesToSomeoneWhoCannotEditTheEngine() throws Exception {
 		User user = signedIn("mallory");
+		String message = "Only this engine's editors and owners can see which apps and engines can use it";
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.getEngineProjectPermissions(user, "e1"))
-					.thenThrow(new IllegalAccessException("Only this engine's editors and owners can see which apps can use it"));
+			statics.engine.when(() -> SecurityEngineUtils.getEngineGranteePermissions(user, "e1"))
+					.thenThrow(new IllegalAccessException(message));
 
-			Response response = resource.getEngineProjectPermissions(requestFor(user), "e1");
+			Response response = resource.getEngineGranteePermissions(requestFor(user), "e1");
 
 			assertEquals(403, response.getStatus());
-			assertEquals("Only this engine's editors and owners can see which apps can use it", errorOf(response));
+			assertEquals(message, errorOf(response));
 		}
 	}
 
@@ -591,13 +612,13 @@ class EngineAuthorizationResourceTest {
 	void givesAnAppAPermissionOnAnEngineAndKeepsItsLimitWhenNoLimitIsSent() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.setEngineProjectPermission(requestFor(user),
-					form("engineId", "e1", "projectId", "app1", "permission", " edit "));
+			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "e1",
+					"granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission", " edit "));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.engine
-					.verify(() -> SecurityEngineUtils.setEngineProjectPermission(user, "app1", "e1", "EDIT", null));
+			statics.engine.verify(
+					() -> SecurityEngineUtils.setEngineGranteePermission(user, "app1", "PROJECT", "e1", "EDIT", null));
 			statics.limits.verifyNoInteractions();
 		}
 	}
@@ -609,38 +630,70 @@ class EngineAuthorizationResourceTest {
 		try (Statics statics = new Statics()) {
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
 
-			Response response = resource.setEngineProjectPermission(requestFor(user), form("engineId", "e1",
-					"projectId", "app1", "permission", "READ_ONLY", "endDate", "2027-01-01T00:00:00Z", "usageLimit",
-					"{}"));
+			Response response = resource.setEngineGranteePermission(requestFor(user),
+					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission",
+							"READ_ONLY", "endDate", "2027-01-01T00:00:00Z", "usageLimit", "{}"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.setEngineProjectPermission(user, "app1", "e1",
+			statics.engine.verify(() -> SecurityEngineUtils.setEngineGranteePermission(user, "app1", "PROJECT", "e1",
 					"READ_ONLY", "2027-01-01T00:00:00Z", limit));
+		}
+	}
+
+	@Test
+	void givesAnotherEngineAPermissionAndKeepsItsLimitWhenNoLimitIsSent() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "model1",
+					"granteeEngineId", "vectors1", "granteeEngineType", "VECTOR", "permission", "READ_ONLY"));
+
+			assertEquals(200, response.getStatus());
+			statics.engine.verify(() -> SecurityEngineUtils.setEngineGranteePermission(user, "vectors1", "VECTOR",
+					"model1", "READ_ONLY", null));
+			statics.limits.verifyNoInteractions();
+		}
+	}
+
+	@Test
+	void givesAnotherEngineAPermissionWithItsEngineLimitWhenALimitIsSent() throws Exception {
+		User user = signedIn("alice");
+		ModelUsageLimit limit = new ModelUsageLimit();
+		try (Statics statics = new Statics()) {
+			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
+
+			Response response = resource.setEngineGranteePermission(requestFor(user),
+					form("engineId", "model1", "granteeEngineId", "guard1", "granteeEngineType", "GUARDRAIL",
+							"permission", "READ_ONLY", "usageLimit", "{}"));
+
+			assertEquals(200, response.getStatus());
+			statics.engine.verify(() -> SecurityEngineUtils.setEngineGranteePermission(user, "guard1", "GUARDRAIL",
+					"model1", "READ_ONLY", null, limit));
 		}
 	}
 
 	@Test
 	void refusesSomeoneWhoIsNotAnOwnerGivingAnAppAPermissionWith403() throws Exception {
 		User user = signedIn("mallory");
+		String message = "Only this engine's owners can change which apps and engines can use it.";
 		try (Statics statics = new Statics()) {
-			statics.engine
-					.when(() -> SecurityEngineUtils.setEngineProjectPermission(user, "app1", "e1", "EDIT", null))
-					.thenThrow(new IllegalAccessException("Only this engine's owners can change which apps can use it."));
+			statics.engine.when(
+					() -> SecurityEngineUtils.setEngineGranteePermission(user, "app1", "PROJECT", "e1", "EDIT", null))
+					.thenThrow(new IllegalAccessException(message));
 
-			Response response = resource.setEngineProjectPermission(requestFor(user),
-					form("engineId", "e1", "projectId", "app1", "permission", "EDIT"));
+			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "e1",
+					"granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission", "EDIT"));
 
 			assertEquals(403, response.getStatus());
-			assertEquals("Only this engine's owners can change which apps can use it.", errorOf(response));
+			assertEquals(message, errorOf(response));
 		}
 	}
 
 	@Test
-	void refusesALevelThatIsNotOneForAnAppPermissionWith400() throws Exception {
+	void refusesALevelThatIsNotOneForAGranteePermissionWith400() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.setEngineProjectPermission(requestFor(user),
-					form("engineId", "e1", "projectId", "app1", "permission", "OWNR"));
+			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "e1",
+					"granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission", "OWNR"));
 
 			assertEquals(400, response.getStatus());
 			statics.engine.verifyNoInteractions();
@@ -651,27 +704,42 @@ class EngineAuthorizationResourceTest {
 	void takesAwayTheAccessOfAnAppToAnEngine() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.removeEngineProjectPermission(requestFor(user),
-					form("engineId", "e1", "projectId", "app1"));
+			Response response = resource.removeEngineGranteePermission(requestFor(user),
+					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT"));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.engine.verify(() -> SecurityEngineUtils.removeEngineProjectPermission(user, "app1", "e1"));
+			statics.engine
+					.verify(() -> SecurityEngineUtils.removeEngineGranteePermission(user, "app1", "PROJECT", "e1"));
 		}
 	}
 
 	@Test
-	void answersAnAppPermissionThatIsNotThereWith400AndItsMessage() throws Exception {
+	void takesAwayTheAccessOfAnotherEngineToAnEngine() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.removeEngineProjectPermission(user, "app1", "e1"))
-					.thenThrow(new IllegalArgumentException("This app does not currently have access to the engine."));
+			Response response = resource.removeEngineGranteePermission(requestFor(user),
+					form("engineId", "model1", "granteeEngineId", "vectors1", "granteeEngineType", "VECTOR"));
 
-			Response response = resource.removeEngineProjectPermission(requestFor(user),
-					form("engineId", "e1", "projectId", "app1"));
+			assertEquals(200, response.getStatus());
+			statics.engine.verify(
+					() -> SecurityEngineUtils.removeEngineGranteePermission(user, "vectors1", "VECTOR", "model1"));
+		}
+	}
+
+	@Test
+	void answersAGranteePermissionThatIsNotThereWith400AndItsMessage() throws Exception {
+		User user = signedIn("alice");
+		String message = "This app or engine does not currently have access to the engine.";
+		try (Statics statics = new Statics()) {
+			statics.engine.when(() -> SecurityEngineUtils.removeEngineGranteePermission(user, "app1", "PROJECT", "e1"))
+					.thenThrow(new IllegalArgumentException(message));
+
+			Response response = resource.removeEngineGranteePermission(requestFor(user),
+					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT"));
 
 			assertEquals(400, response.getStatus());
-			assertEquals("This app does not currently have access to the engine.", errorOf(response));
+			assertEquals(message, errorOf(response));
 		}
 	}
 
@@ -695,6 +763,7 @@ class EngineAuthorizationResourceTest {
 	private static HttpServletRequest requestFor(User user) {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 		HttpSession session = mock(HttpSession.class);
+		// ResourceUtility.respond logs the endpoint as the method and the path
 		when(request.getMethod()).thenReturn("POST");
 		when(request.getRequestURI()).thenReturn("/Monolith/api/auth/engine");
 		when(request.getSession(false)).thenReturn(session);
@@ -724,8 +793,10 @@ class EngineAuthorizationResourceTest {
 	 */
 	private static final class Statics implements AutoCloseable {
 
+		// WebUtility.getResponse records every error response through
+		// UserAuditTrailUtils, which is mocked so the refusals here record nothing
 		private final MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class);
-		private final MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+		private final MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
 		private final MockedStatic<SecurityAdminUtils> admin = Mockito.mockStatic(SecurityAdminUtils.class);
 		private final MockedStatic<SecurityEngineUtils> engine = Mockito.mockStatic(SecurityEngineUtils.class);
 		private final MockedStatic<SecurityModelUsageLimitUtils> limits = Mockito
@@ -741,7 +812,7 @@ class EngineAuthorizationResourceTest {
 			limits.close();
 			engine.close();
 			admin.close();
-			security.close();
+			settings.close();
 			audit.close();
 		}
 	}

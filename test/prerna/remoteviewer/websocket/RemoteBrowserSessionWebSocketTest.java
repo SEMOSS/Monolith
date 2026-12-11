@@ -55,6 +55,7 @@ import jakarta.websocket.EndpointConfig;
 import jakarta.websocket.RemoteEndpoint;
 import jakarta.websocket.Session;
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.remoteviewer.model.RemoteBrowserInputEvent;
 import prerna.remoteviewer.service.RemoteBrowserFrameSender;
@@ -79,6 +80,8 @@ class RemoteBrowserSessionWebSocketTest {
 		managerStatic.when(RemoteBrowserSessionManager::getInstance).thenReturn(manager);
 		browser = mock(RemoteBrowserSession.class);
 		when(browser.getUserId()).thenReturn("owner");
+		when(browser.getUserType()).thenReturn(AuthProvider.NATIVE.getLabel());
+		when(browser.isOwnedBy(any())).thenCallRealMethod();
 		when(browser.getViewportWidth()).thenReturn(800);
 		when(browser.getViewportHeight()).thenReturn(600);
 		queue = new LinkedBlockingQueue<>(1);
@@ -108,8 +111,13 @@ class RemoteBrowserSessionWebSocketTest {
 	}
 
 	private static User user(String id) {
+		return user(id, AuthProvider.NATIVE);
+	}
+
+	private static User user(String id, AuthProvider login) {
 		AccessToken token = new AccessToken();
 		token.setId(id);
+		token.setProvider(login);
 		User user = mock(User.class);
 		when(user.getPrimaryLoginToken()).thenReturn(token);
 		return user;
@@ -149,6 +157,14 @@ class RemoteBrowserSessionWebSocketTest {
 
 		assertEquals("Access denied", closedWith().getReasonPhrase());
 		verify(browser, never()).setRemoteBrowserFrameSender(any());
+		verify(browser, never()).setWsConnected(true);
+	}
+
+	@Test
+	void onOpenClosesASocketOfTheSameIdUnderAnotherLoginType() throws Exception {
+		endpoint.onOpen(socket, config(user("owner", AuthProvider.MICROSOFT)), "s1");
+
+		assertEquals("Access denied", closedWith().getReasonPhrase());
 		verify(browser, never()).setWsConnected(true);
 	}
 

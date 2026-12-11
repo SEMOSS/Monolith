@@ -39,7 +39,6 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -62,6 +61,9 @@ import prerna.auth.AuthProvider;
 import prerna.auth.PasswordRequirements;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
@@ -104,12 +106,16 @@ public class ServerConfigurationResource {
 			// checks even when users havent been instantiated.
 		}
 
+		// The first call builds the shared part of the answer into config; every
+		// call copies it and adds the values read for this request and user
 		if (config != null) {
 			return getConfiguration(request, user);
 		}
 
 		// make thread safe
 		synchronized (ServerConfigurationResource.class) {
+			// Checked again under the lock, so a thread that waited while another
+			// thread built the map does not build it a second time
 			if (config == null) {
 				loadConfig();
 			}
@@ -135,47 +141,85 @@ public class ServerConfigurationResource {
 		// security is always enabled...
 		loadConfig.put("security", true);
 		// admin only for project actions
-		loadConfig.put("adminOnlyProjectAdd", AbstractSecurityUtils.adminOnlyProjectAdd());
-		loadConfig.put("adminOnlyProjectDelete", AbstractSecurityUtils.adminOnlyProjectDelete());
-		loadConfig.put("adminOnlyProjectAddAccess", AbstractSecurityUtils.adminOnlyProjectAddAccess());
-		loadConfig.put("adminOnlyProjectSetPublic", AbstractSecurityUtils.adminOnlyProjectSetPublic());
-		loadConfig.put("adminOnlyProjectSetDiscoverable", AbstractSecurityUtils.adminOnlyProjectSetDiscoverable());
-		loadConfig.put("adminOnlyWorkspaceAdd", AbstractSecurityUtils.adminOnlyWorkspaceAdd());
-		loadConfig.put("adminOnlyWorkspaceDelete", AbstractSecurityUtils.adminOnlyWorkspaceDelete());
-		loadConfig.put("adminOnlyWorkspaceAddAccess", AbstractSecurityUtils.adminOnlyWorkspaceAddAccess());
-		loadConfig.put("adminOnlyWorkspaceSetPublic", AbstractSecurityUtils.adminOnlyWorkspaceSetPublic());
-		loadConfig.put("adminOnlyWorkspaceSetDiscoverable", AbstractSecurityUtils.adminOnlyWorkspaceSetDiscoverable());
-		loadConfig.put("adminOnlySkillAdd", AbstractSecurityUtils.adminOnlySkillAdd());
-		loadConfig.put("adminOnlySkillDelete", AbstractSecurityUtils.adminOnlySkillDelete());
-		loadConfig.put("adminOnlySkillAddAccess", AbstractSecurityUtils.adminOnlySkillAddAccess());
-		loadConfig.put("adminOnlySkillSetPublic", AbstractSecurityUtils.adminOnlySkillSetPublic());
-		loadConfig.put("adminOnlySkillSetDiscoverable", AbstractSecurityUtils.adminOnlySkillSetDiscoverable());
+		loadConfig.put("adminOnlyProjectAdd", CatalogAdminSettings.adminOnly(Resource.PROJECT, Operation.ADD));
+		loadConfig.put("adminOnlyProjectDelete", CatalogAdminSettings.adminOnly(Resource.PROJECT, Operation.DELETE));
+		loadConfig.put("adminOnlyProjectAddAccess",
+				CatalogAdminSettings.adminOnly(Resource.PROJECT, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyProjectSetPublic",
+				CatalogAdminSettings.adminOnly(Resource.PROJECT, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyProjectSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.PROJECT, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlyProjectExternalMcp", CatalogAdminSettings.adminOnlyExternalMcp());
+		loadConfig.put("adminOnlyWorkspaceAdd", CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.ADD));
+		loadConfig.put("adminOnlyWorkspaceDelete",
+				CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.DELETE));
+		loadConfig.put("adminOnlyWorkspaceAddAccess",
+				CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyWorkspaceSetPublic",
+				CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyWorkspaceSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlySkillAdd", CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.ADD));
+		loadConfig.put("adminOnlySkillDelete", CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.DELETE));
+		loadConfig.put("adminOnlySkillAddAccess", CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlySkillSetPublic", CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlySkillSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlyAutomationAdd", CatalogAdminSettings.adminOnly(Resource.AUTOMATION, Operation.ADD));
+		loadConfig.put("adminOnlyAutomationDelete",
+				CatalogAdminSettings.adminOnly(Resource.AUTOMATION, Operation.DELETE));
+		loadConfig.put("adminOnlyAutomationAddAccess",
+				CatalogAdminSettings.adminOnly(Resource.AUTOMATION, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyAutomationSetPublic",
+				CatalogAdminSettings.adminOnly(Resource.AUTOMATION, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyAutomationSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.AUTOMATION, Operation.SET_DISCOVERABLE));
 		// admin only for engine actions
-		loadConfig.put("adminOnlyDbAdd", AbstractSecurityUtils.adminOnlyDatabaseAdd());
-		loadConfig.put("adminOnlyDbDelete", AbstractSecurityUtils.adminOnlyDatabaseDelete());
-		loadConfig.put("adminOnlyDbAddAccess", AbstractSecurityUtils.adminOnlyDatabaseAddAccess());
-		loadConfig.put("adminOnlyDbSetPublic", AbstractSecurityUtils.adminOnlyDatabaseSetPublic());
-		loadConfig.put("adminOnlyDbSetDiscoverable", AbstractSecurityUtils.adminOnlyDatabaseSetDiscoverable());
-		loadConfig.put("adminOnlyModelAdd", AbstractSecurityUtils.adminOnlyModelAdd());
-		loadConfig.put("adminOnlyModelDelete", AbstractSecurityUtils.adminOnlyModelDelete());
-		loadConfig.put("adminOnlyModelAddAccess", AbstractSecurityUtils.adminOnlyModelAddAccess());
-		loadConfig.put("adminOnlyModelSetPublic", AbstractSecurityUtils.adminOnlyModelSetPublic());
-		loadConfig.put("adminOnlyModelSetDiscoverable", AbstractSecurityUtils.adminOnlyModelSetDiscoverable());
-		loadConfig.put("adminOnlyStorageAdd", AbstractSecurityUtils.adminOnlyStorageAdd());
-		loadConfig.put("adminOnlyStorageDelete", AbstractSecurityUtils.adminOnlyStorageDelete());
-		loadConfig.put("adminOnlyStorageAddAccess", AbstractSecurityUtils.adminOnlyStorageAddAccess());
-		loadConfig.put("adminOnlyStorageSetPublic", AbstractSecurityUtils.adminOnlyStorageSetPublic());
-		loadConfig.put("adminOnlyStorageSetDiscoverable", AbstractSecurityUtils.adminOnlyStorageSetDiscoverable());
-		loadConfig.put("adminOnlyVectorAdd", AbstractSecurityUtils.adminOnlyVectorAdd());
-		loadConfig.put("adminOnlyVectorDelete", AbstractSecurityUtils.adminOnlyVectorDelete());
-		loadConfig.put("adminOnlyVectorAddAccess", AbstractSecurityUtils.adminOnlyVectorAddAccess());
-		loadConfig.put("adminOnlyVectorSetPublic", AbstractSecurityUtils.adminOnlyVectorSetPublic());
-		loadConfig.put("adminOnlyVectorSetDiscoverable", AbstractSecurityUtils.adminOnlyVectorSetDiscoverable());
-		loadConfig.put("adminOnlyFunctionAdd", AbstractSecurityUtils.adminOnlyFunctionAdd());
-		loadConfig.put("adminOnlyFunctionDelete", AbstractSecurityUtils.adminOnlyFunctionDelete());
-		loadConfig.put("adminOnlyFunctionAddAccess", AbstractSecurityUtils.adminOnlyFunctionAddAccess());
-		loadConfig.put("adminOnlyFunctionSetPublic", AbstractSecurityUtils.adminOnlyFunctionSetPublic());
-		loadConfig.put("adminOnlyFunctionSetDiscoverable", AbstractSecurityUtils.adminOnlyFunctionSetDiscoverable());
+		loadConfig.put("adminOnlyDbAdd", CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD));
+		loadConfig.put("adminOnlyDbDelete", CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.DELETE));
+		loadConfig.put("adminOnlyDbAddAccess", CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyDbSetPublic", CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyDbSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlyModelAdd", CatalogAdminSettings.adminOnly(Resource.MODEL, Operation.ADD));
+		loadConfig.put("adminOnlyModelDelete", CatalogAdminSettings.adminOnly(Resource.MODEL, Operation.DELETE));
+		loadConfig.put("adminOnlyModelAddAccess", CatalogAdminSettings.adminOnly(Resource.MODEL, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyModelSetPublic", CatalogAdminSettings.adminOnly(Resource.MODEL, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyModelSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.MODEL, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlyStorageAdd", CatalogAdminSettings.adminOnly(Resource.STORAGE, Operation.ADD));
+		loadConfig.put("adminOnlyStorageDelete", CatalogAdminSettings.adminOnly(Resource.STORAGE, Operation.DELETE));
+		loadConfig.put("adminOnlyStorageAddAccess",
+				CatalogAdminSettings.adminOnly(Resource.STORAGE, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyStorageSetPublic",
+				CatalogAdminSettings.adminOnly(Resource.STORAGE, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyStorageSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.STORAGE, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlyVectorAdd", CatalogAdminSettings.adminOnly(Resource.VECTOR, Operation.ADD));
+		loadConfig.put("adminOnlyVectorDelete", CatalogAdminSettings.adminOnly(Resource.VECTOR, Operation.DELETE));
+		loadConfig.put("adminOnlyVectorAddAccess",
+				CatalogAdminSettings.adminOnly(Resource.VECTOR, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyVectorSetPublic",
+				CatalogAdminSettings.adminOnly(Resource.VECTOR, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyVectorSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.VECTOR, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlyFunctionAdd", CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD));
+		loadConfig.put("adminOnlyFunctionDelete", CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.DELETE));
+		loadConfig.put("adminOnlyFunctionAddAccess",
+				CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyFunctionSetPublic",
+				CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyFunctionSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.SET_DISCOVERABLE));
+		loadConfig.put("adminOnlyGuardrailAdd", CatalogAdminSettings.adminOnly(Resource.GUARDRAIL, Operation.ADD));
+		loadConfig.put("adminOnlyGuardrailDelete",
+				CatalogAdminSettings.adminOnly(Resource.GUARDRAIL, Operation.DELETE));
+		loadConfig.put("adminOnlyGuardrailAddAccess",
+				CatalogAdminSettings.adminOnly(Resource.GUARDRAIL, Operation.ADD_ACCESS));
+		loadConfig.put("adminOnlyGuardrailSetPublic",
+				CatalogAdminSettings.adminOnly(Resource.GUARDRAIL, Operation.SET_PUBLIC));
+		loadConfig.put("adminOnlyGuardrailSetDiscoverable",
+				CatalogAdminSettings.adminOnly(Resource.GUARDRAIL, Operation.SET_DISCOVERABLE));
 		// admin only for insight actions
 		loadConfig.put("adminOnlyInsightAddAccess", AbstractSecurityUtils.adminOnlyInsightAddAccess());
 		loadConfig.put("adminOnlyInsightSetPublic", AbstractSecurityUtils.adminOnlyInsightSetPublic());
@@ -244,8 +288,8 @@ public class ServerConfigurationResource {
 		loadConfig.put("showWelcomeBanner", showWelcomeBanner);
 
 		// send back the permission mapping
-		loadConfig.put("permissionMappingString", AccessPermissionEnum.flushEnumString());
-		loadConfig.put("permissionMappingInteger", AccessPermissionEnum.flushEnumInteger());
+		loadConfig.put("permissionMappingString", AccessPermissionEnum.idsByName());
+		loadConfig.put("permissionMappingInteger", AccessPermissionEnum.namesById());
 
 		// some initial pipeline / widget-menu filtering
 		loadConfig.put("pipelineLandingFilter", Utility.getApplicationPipelineLandingFilter());
@@ -257,12 +301,16 @@ public class ServerConfigurationResource {
 		loadConfig.put("adminOnlyNonAprrovedFlag", Utility.getAdminOnlyNonApprovedFlag());
 
 		loadConfig.put("applicationUrl", Utility.getApplicationUrl());
+		// The map is published only once it is full, so another thread that reads
+		// the volatile field never sees a half built map
 		ServerConfigurationResource.config = loadConfig;
 	}
 
 	private static Map<String, Object> getConfiguration(@Context HttpServletRequest request, User user) {
 		HttpSession session = request.getSession();
 
+		// A copy of the shared values, so what this request adds never reaches the
+		// map other requests read
 		Map<String, Object> myConfiguration = new HashMap<>();
 		myConfiguration.putAll(config);
 		// session timeout
@@ -311,6 +359,8 @@ public class ServerConfigurationResource {
 		// themes
 		myConfiguration.put("theme", AdminThemeUtils.getActiveAdminTheme());
 		// add if we are using csrf
+		// The CSRF filter sets this attribute on the session of each request it
+		// checks; a session without it reads as false
 		myConfiguration.put("csrf", Boolean.parseBoolean(session.getAttribute("csrf") + ""));
 		// add metakey options
 		myConfiguration.put("databaseMetaKeys", SecurityEngineUtils.getMetakeyOptions(null));
@@ -329,7 +379,7 @@ public class ServerConfigurationResource {
 	@GET
 	@Path("/")
 	@Produces("application/json")
-	@Operation(operationId = "config", summary = "Read the server configuration", description = "Returns platform settings, login providers and, when signed in, the session's logins.")
+	@io.swagger.v3.oas.annotations.Operation(operationId = "config", summary = "Read the server configuration", description = "Returns platform settings, login providers and, when signed in, the session's logins.")
 	@ApiResponse(responseCode = "200", description = "The server configuration", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ServerConfig.class)))
 	public Response getServerConfig(@Context HttpServletRequest request, @Context HttpServletResponse response,
 			@Context FilterChain filterChain) {
@@ -346,6 +396,8 @@ public class ServerConfigurationResource {
 			WebUtility.dropSessionWithoutUser(request, newCookies);
 		}
 
+		// Cache-Control private keeps shared caches such as proxies from storing
+		// an answer that holds this session's logins
 		return WebUtility.getResponseNoCache(config, 200, newCookies.toArray(new NewCookie[] {}));
 	}
 

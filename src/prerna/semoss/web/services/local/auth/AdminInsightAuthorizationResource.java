@@ -34,6 +34,7 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.gson.Gson;
 
@@ -138,6 +139,9 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Get the project users and their permissions
 	 * 
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the grants of every login of the id are read.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -149,6 +153,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
+		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -164,7 +169,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		return WebUtility.getResponse(adminUtils.getAllUserInsightAccess(projectId, userId), 200);
+		return WebUtility.getResponse(adminUtils.getAllUserInsightAccess(projectId, userId, userType), 200);
 	}
 
 	/**
@@ -263,6 +268,9 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Add a user to an insight
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -275,6 +283,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
@@ -294,7 +303,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 
 		try {
 			String level = AccessPermissionEnum.require(permission);
-			adminUtils.addInsightUser(newUserId, projectId, insightId, level, user, endDate);
+			adminUtils.addInsightUser(newUserId, newUserType, projectId, insightId, level, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to add insight user permission.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -314,6 +323,9 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Give permission to user for all insights in a project
 	 * 
+	 * The person is {@code userId}, with their login type as {@code userType}; with
+	 * no type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -326,6 +338,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
+		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		try {
 			user = ResourceUtility.getUser(request);
@@ -340,7 +353,8 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.grantAllProjectInsights(projectId, userId, AccessPermissionEnum.require(permission), user);
+			adminUtils.grantAllProjectInsights(projectId, userId, userType, AccessPermissionEnum.require(permission),
+					user);
 		} catch (Exception e) {
 			classLogger.error("Failed to grant all project insights.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -454,6 +468,9 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Edit user permission for an insight
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -467,6 +484,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
@@ -487,7 +505,8 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 
 		try {
 			String level = AccessPermissionEnum.require(newPermission);
-			adminUtils.editInsightUserPermission(existingUserId, projectId, insightId, level, user, endDate);
+			adminUtils.editInsightUserPermission(existingUserId, existingUserType, projectId, insightId, level, user,
+					endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to update insight user permission.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -601,6 +620,9 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Remove user permission for an insight
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -614,6 +636,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 
@@ -631,7 +654,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.removeInsightUser(existingUserId, projectId, insightId);
+			adminUtils.removeInsightUser(existingUserId, existingUserType, projectId, insightId);
 		} catch (Exception e) {
 			classLogger.error("Failed to remove insight user permission.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -786,6 +809,10 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Remove user permissions for an insight, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -810,10 +837,9 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
 			return WebUtility.getResponse(errorMap, 401);
 		}
-		Gson gson = new Gson();
-		List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
 		try {
-			adminUtils.removeInsightUsers(ids, projectId, insightId);
+			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
+			adminUtils.removeInsightUsers(logins, projectId, insightId);
 		} catch (Exception e) {
 			classLogger.error("Failed to remove insight user permissions.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();

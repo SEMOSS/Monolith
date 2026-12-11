@@ -31,6 +31,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import com.google.gson.Gson;
 
 import jakarta.annotation.security.PermitAll;
@@ -45,7 +47,8 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelUsageLimitUtils;
@@ -94,6 +97,8 @@ public class EngineAuthorizationResource {
 		List<String> types = WebUtility.inputSanitizer(engineTypes);
 		List<String> keys = WebUtility.inputSanitizer(metaKeys);
 		return ResourceUtility.respond(request, "list the engines they can access", user -> {
+			// MyEnginesReactor runs directly, not through a pixel: a throwaway
+			// insight carries the user, and each filter sent becomes one of its inputs
 			MyEnginesReactor reactor = new MyEnginesReactor();
 			reactor.In();
 			Insight temp = new Insight();
@@ -259,7 +264,8 @@ public class EngineAuthorizationResource {
 		String engine = WebUtility.inputSanitizer(engineId);
 		String action = "read their permission on engine " + engine;
 		return ResourceUtility.respond(request, action, user -> {
-			String permission = SecurityEngineUtils.getActualUserEnginePermission(user, engine);
+			AccessPermissionEnum level = SecurityEngineUtils.getCurrentUserEngineLevel(user, engine);
+			String permission = level == null ? null : level.getPermission();
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityEngineUtils.engineIsDiscoverable(engine)) {
@@ -294,6 +300,8 @@ public class EngineAuthorizationResource {
 		String member = WebUtility.inputSQLSanitizer(userId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		String level = WebUtility.inputSanitizer(permission);
+		// One search serves both: the search term wins over userId, and either one
+		// matches a user's id, name, username or email
 		String searchParam = term != null ? term : member;
 		return ResourceUtility.respond(request, "list the users of engine " + engine, user -> {
 			List<Map<String, Object>> members = SecurityEngineUtils.getEngineUsers(user, engine, searchParam, level,
@@ -311,6 +319,9 @@ public class EngineAuthorizationResource {
 	 * (JSON, empty for no limit defined); without it the person gets no limit. Only
 	 * the model's owners give a limit.
 	 *
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -321,17 +332,22 @@ public class EngineAuthorizationResource {
 	public Response addEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request, "add user " + newUserId + " to engine " + engineId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_GRANTED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			// SecurityEngineUtils leaves the admin-only add setting to its endpoints,
+			// so it is checked here, by the engine's type; the user's own level on
+			// the engine is checked when the change is saved
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			String level = AccessPermissionEnum.require(permission);
-			SecurityEngineUtils.addEngineUser(user, newUserId, engineId, level, endDate,
+			SecurityEngineUtils.addEngineUser(user, newUserId, newUserType, engineId, level, endDate,
 					SecurityModelUsageLimitUtils.readJson(usageLimit));
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -355,7 +371,8 @@ public class EngineAuthorizationResource {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "add users to engine " + engineId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_GRANTED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// adding user permissions in bulk
@@ -380,6 +397,9 @@ public class EngineAuthorizationResource {
 	 * such as a change of level only, leaves the limit as it is. Only the model's
 	 * owners change a limit.
 	 *
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -390,15 +410,18 @@ public class EngineAuthorizationResource {
 	public Response editEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = WebUtility.inputSQLSanitizer(form.getFirst("type"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = null; // form.getFirst("endDate");
 
+		// Whether the field was sent at all picks the save: an empty value removes
+		// the limit, and a form without the field keeps it
 		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request, "edit user " + existingUserId + " on engine " + engineId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_MODIFIED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			String level = AccessPermissionEnum.require(newPermission);
@@ -434,7 +457,8 @@ public class EngineAuthorizationResource {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "edit user permissions on engine " + engineId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_MODIFIED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
@@ -448,6 +472,9 @@ public class EngineAuthorizationResource {
 	/**
 	 * Remove user permission for an engine
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -458,14 +485,16 @@ public class EngineAuthorizationResource {
 	public Response removeEngineUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String action = "remove user " + existingUserId + " from engine " + engineId;
 		return ResourceUtility.respond(request, action,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_REVOKED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityEngineUtils.removeEngineUser(user, existingUserId, engineId);
+			SecurityEngineUtils.removeEngineUser(user, existingUserId, existingUserType, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -475,6 +504,10 @@ public class EngineAuthorizationResource {
 	/**
 	 * Remove user permissions for an engine, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -487,12 +520,12 @@ public class EngineAuthorizationResource {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "remove users from engine " + engineId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_REVOKED", "ENGINE", engineId), user -> {
-			List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
-			ids = WebUtility.inputSQLSanitizer(ids);
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityEngineUtils.removeEngineUsers(user, ids, engineId);
+			SecurityEngineUtils.removeEngineUsers(user, logins, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -500,59 +533,66 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Lists the apps an engine gives a permission to. An app's custom reactors use
-	 * the permission in place of the signed in user's own. Anyone who can view the
-	 * engine lists them.
+	 * Lists the apps and engines an engine gives a permission to. An app's custom
+	 * reactors, or another engine's own code, use the permission in place of the
+	 * signed in user's own. The engine's editors and owners list them.
 	 *
 	 * @param request  the request, whose session holds the user
 	 * @param engineId the engine
-	 * @return one entry for each app, with its id and name, its level and end date
-	 *         and, on a model, its App Limit; 403 for a user who cannot view the
-	 *         engine
+	 * @return one entry for each app or engine, with its id, catalog type
+	 *         ({@code PROJECT} for an app) and name, its level and end date and, on
+	 *         a model, its App Limit or Engine Limit; 403 for a user who cannot
+	 *         edit the engine
 	 */
 	@GET
 	@Produces("application/json")
-	@Path("getEngineProjectPermissions")
-	public Response getEngineProjectPermissions(@Context HttpServletRequest request,
+	@Path("getEngineGranteePermissions")
+	public Response getEngineGranteePermissions(@Context HttpServletRequest request,
 			@QueryParam("engineId") String engineId) {
 		String id = WebUtility.inputSanitizer(engineId);
-		return ResourceUtility.respond(request, "list the apps engine " + id + " gives a permission to",
-				user -> SecurityEngineUtils.getEngineProjectPermissions(user, id));
+		return ResourceUtility.respond(request, "list the apps and engines engine " + id + " gives a permission to",
+				user -> SecurityEngineUtils.getEngineGranteePermissions(user, id));
 	}
 
 	/**
-	 * Gives an app a permission on an engine, or changes the one it has, so the
-	 * app's custom reactors can use the engine for people who have no access to
-	 * it. Only the engine's owners can. On a model the App Limit is sent as
-	 * {@code usageLimit} (JSON, empty for no limit defined); without it the app
-	 * keeps the limit it has.
+	 * Gives an app or another engine a permission on an engine, or changes the one
+	 * it has, so the app's custom reactors or the other engine's own code can use
+	 * the engine for people who have no access to it. Only the engine's owners can.
+	 * On a model the App Limit or Engine Limit is sent as {@code usageLimit} (JSON,
+	 * empty for no limit defined); without it the grantee keeps the limit it has.
 	 *
 	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId}, {@code projectId}, {@code permission}
-	 *                (READ_ONLY or EDIT), and optionally {@code endDate} and
-	 *                {@code usageLimit}
+	 * @param form    {@code engineId}, {@code granteeEngineId},
+	 *                {@code granteeEngineType} (the grantee's catalog type,
+	 *                {@code PROJECT} for an app), {@code permission} (READ_ONLY or
+	 *                EDIT), and optionally {@code endDate} and {@code usageLimit}
 	 * @return 200 when the permission is saved, 400 with the reason when it cannot
 	 *         be, and 403 for a user who is not an owner of the engine
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("setEngineProjectPermission")
-	public Response setEngineProjectPermission(@Context HttpServletRequest request,
+	@Path("setEngineGranteePermission")
+	public Response setEngineGranteePermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
 		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 		boolean givesUsageLimit = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
-		String action = "give app " + projectId + " " + permission + " access to engine " + engineId;
+		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to engine "
+				+ engineId;
 		return ResourceUtility.respond(request, action, user -> {
+			// The owner check and the admin-only add setting are both applied when
+			// SecurityEngineUtils saves the change
 			String level = AccessPermissionEnum.require(permission);
 			if (givesUsageLimit) {
-				SecurityEngineUtils.setEngineProjectPermission(user, projectId, engineId, level, endDate,
-						SecurityModelUsageLimitUtils.readJson(usageLimit));
+				SecurityEngineUtils.setEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId,
+						level, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
 			} else {
-				SecurityEngineUtils.setEngineProjectPermission(user, projectId, engineId, level, endDate);
+				SecurityEngineUtils.setEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId,
+						level, endDate);
 			}
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -561,24 +601,28 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Takes away the permission an engine gives an app. Only the engine's owners
-	 * can. On a model the app's App Limit goes with it.
+	 * Takes away the permission an engine gives an app or another engine. Only the
+	 * engine's owners can. On a model the grantee's App Limit or Engine Limit goes
+	 * with it.
 	 *
 	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId} and {@code projectId}
+	 * @param form    {@code engineId}, {@code granteeEngineId} and
+	 *                {@code granteeEngineType}
 	 * @return 200 when the permission is taken away, 400 with the reason when it
 	 *         cannot be, and 403 for a user who is not an owner of the engine
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("removeEngineProjectPermission")
-	public Response removeEngineProjectPermission(@Context HttpServletRequest request,
+	@Path("removeEngineGranteePermission")
+	public Response removeEngineGranteePermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String action = "take away the access of app " + projectId + " to engine " + engineId;
+		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
+		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
+		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to engine "
+				+ engineId;
 		return ResourceUtility.respond(request, action, user -> {
-			SecurityEngineUtils.removeEngineProjectPermission(user, projectId, engineId);
+			SecurityEngineUtils.removeEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -601,7 +645,8 @@ public class EngineAuthorizationResource {
 		String action = "make engine " + engineId + (isPublic ? " public" : " private");
 		return ResourceUtility.respond(request, action,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_MODIFIED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.SET_PUBLIC)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			SecurityEngineUtils.setEngineGlobal(user, engineId, isPublic);
@@ -626,7 +671,7 @@ public class EngineAuthorizationResource {
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
 		String action = "make engine " + engineId + (isDiscoverable ? " discoverable" : " not discoverable");
 		return ResourceUtility.respond(request, action, user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineSetDiscoverable(engineId)
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.SET_DISCOVERABLE)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
@@ -719,7 +764,8 @@ public class EngineAuthorizationResource {
 		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respond(request, "approve access requests for engine " + engineId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_GRANTED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// adding user permissions and updating user access requests in bulk
@@ -747,7 +793,8 @@ public class EngineAuthorizationResource {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "deny access requests for engine " + engineId,
 				new ResourceUtility.SecurityAuditEvent("ACCESS_REQUEST_DENIED", "ENGINE", engineId), user -> {
-			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// updating user access requests in bulk

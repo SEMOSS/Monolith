@@ -32,6 +32,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import com.google.gson.Gson;
 
 import jakarta.annotation.security.PermitAll;
@@ -46,6 +48,8 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -76,6 +80,7 @@ public class InsightAuthorizationResource {
 		String offsetValue = WebUtility.inputSanitizer(offset);
 		String limitValue = WebUtility.inputSanitizer(limit);
 		return ResourceUtility.respond(request, "search their insights", user -> {
+			// A blank project id searches the insights of every project
 			List<String> projectFilter = null;
 			if (project != null && !project.trim().isEmpty()) {
 				projectFilter = new ArrayList<>();
@@ -164,6 +169,9 @@ public class InsightAuthorizationResource {
 	/**
 	 * Add a user to an insight
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -173,6 +181,7 @@ public class InsightAuthorizationResource {
 	@Path("addInsightUserPermission")
 	public Response addInsightUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
@@ -180,18 +189,21 @@ public class InsightAuthorizationResource {
 		return ResourceUtility.respond(request,
 				"add user " + newUserId + " to insight " + insightId + " of project " + projectId, user -> {
 					boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
+					// One admin-only add setting covers every insight; the user's own
+					// level on the insight is checked when the change is saved
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !isAdmin) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
 					String level = AccessPermissionEnum.require(permission);
 					// a person with no access to the project also gets Read-Only access to it,
 					// which the project's own admin-only add setting governs
-					if (!isAdmin && AbstractSecurityUtils.adminOnlyProjectAddAccess(projectId)
-							&& SecurityProjectUtils.getUserProjectPermission(newUserId, projectId) == null) {
+					if (!isAdmin && CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
+							&& SecurityProjectUtils.getUserProjectPermission(newUserId, newUserType,
+									projectId) == null) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
-					SecurityInsightUtils.addInsightUserWithProjectAccess(user, newUserId, projectId, insightId, level,
-							endDate);
+					SecurityInsightUtils.addInsightUserWithProjectAccess(user, newUserId, newUserType, projectId,
+							insightId, level, endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -202,6 +214,9 @@ public class InsightAuthorizationResource {
 	/**
 	 * Edit user permission for an insight
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -212,6 +227,7 @@ public class InsightAuthorizationResource {
 	public Response editInsightUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
@@ -222,8 +238,8 @@ public class InsightAuthorizationResource {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
-					SecurityInsightUtils.editInsightUserPermission(user, existingUserId, projectId, insightId,
-							AccessPermissionEnum.require(newPermission), endDate);
+					SecurityInsightUtils.editInsightUserPermission(user, existingUserId, existingUserType, projectId,
+							insightId, AccessPermissionEnum.require(newPermission), endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -266,6 +282,9 @@ public class InsightAuthorizationResource {
 	/**
 	 * Remove user permission for an insight
 	 * 
+	 * The person is {@code id}, with their login type as {@code type}; with no
+	 * type, the id's sole login is used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -276,6 +295,7 @@ public class InsightAuthorizationResource {
 	public Response removeInsightUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
+		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		return ResourceUtility.respond(request,
@@ -283,7 +303,8 @@ public class InsightAuthorizationResource {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
-					SecurityInsightUtils.removeInsightUser(user, existingUserId, projectId, insightId);
+					SecurityInsightUtils.removeInsightUser(user, existingUserId, existingUserType, projectId,
+							insightId);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -308,6 +329,9 @@ public class InsightAuthorizationResource {
 		String visibility = isPublic ? "public" : "private";
 		return ResourceUtility.respond(request,
 				"make insight " + insightId + " of project " + projectId + " " + visibility, user -> {
+					// The admin-only setting covers making an insight public only; for
+					// either change, setInsightGlobalWithinProject checks that the user
+					// owns the insight
 					if (isPublic && AbstractSecurityUtils.adminOnlyInsightSetPublic()
 							&& !SecurityAdminUtils.userIsAdmin(user)) {
 						throw new IllegalAccessException("Only an admin can set an insight as public");
@@ -441,6 +465,10 @@ public class InsightAuthorizationResource {
 	/**
 	 * Remove user permissions for insight, in bulk
 	 * 
+	 * {@code ids} lists the people, each a user id or an object with an {@code id}
+	 * and a {@code type}, their login type; with no type, the id's sole login is
+	 * used.
+	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -455,14 +483,13 @@ public class InsightAuthorizationResource {
 		return ResourceUtility.respond(request, "remove users from insight " + insightId + " of project " + projectId,
 				new ResourceUtility.SecurityAuditEvent("PERMISSION_REVOKED", "INSIGHT", insightId),
 				user -> {
-					List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
-					ids = WebUtility.inputSanitizer(ids);
+					List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
 
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
 
-					SecurityInsightUtils.removeInsightUsers(user, ids, projectId, insightId);
+					SecurityInsightUtils.removeInsightUsers(user, logins, projectId, insightId);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);

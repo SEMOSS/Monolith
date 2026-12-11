@@ -30,6 +30,7 @@ package prerna.semoss.web.services.local.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -154,15 +156,18 @@ class AdminInsightAuthorizationResourceTest {
 
 	@FunctionalInterface
 	interface LevelWrite {
-		Response call(AdminInsightAuthorizationResource resource, HttpServletRequest request,
-				String level) throws Exception;
+		Response call(AdminInsightAuthorizationResource resource, HttpServletRequest request, String level)
+				throws Exception;
 	}
 
 	private static Named<LevelWrite> write(String name, LevelWrite call) {
 		return Named.of(name, call);
 	}
 
-	/** A bulk request with one valid row and one with the level, so no row may be saved */
+	/**
+	 * A bulk request with one valid row and one with the level, so no row may be
+	 * saved
+	 */
 	private static String rows(String level) {
 		return "[{\"userid\":\"u1\",\"type\":\"NATIVE\",\"permission\":\"EDIT\"},{\"userid\":\"u2\","
 				+ "\"type\":\"NATIVE\",\"permission\":" + (level == null ? "null" : "\"" + level + "\"") + "}]";
@@ -170,26 +175,33 @@ class AdminInsightAuthorizationResourceTest {
 
 	static Stream<Arguments> unknownLevels() {
 		List<Named<LevelWrite>> writes = List.of(
-				write("addInsightUserPermission", (r, q, l) -> r.addInsightUserPermission(q,
-						form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", l))),
-				write("grantAllProjectInsights", (r, q, l) -> r.grantAllProjectInsights(q,
-						form("projectId", "p1", "userId", "u1", "permission", l))),
-				write("grantNewUsersInsightAccess", (r, q, l) -> r.grantNewUsersInsightAccess(q,
-						form("projectId", "p1", "insightId", "i1", "permission", l))),
-				write("addAllUsers", (r, q, l) -> r.addAllUsers(q,
-						form("projectId", "p1", "insightId", "i1", "permission", l))),
-				write("editInsightUserPermission", (r, q, l) -> r.editInsightUserPermission(q,
-						form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", l))),
-				write("editInsightUserPermissions", (r, q, l) -> r.editInsightUserPermissions(q,
-						form("projectId", "p1", "insightId", "i1", "userpermissions", rows(l)))),
-				write("updateInsightUserPermissions", (r, q, l) -> r.updateAppUserPermissions(q,
-						form("projectId", "p1", "insightId", "i1", "permission", l))),
-				write("addInsightUserPermissions", (r, q, l) -> r.addInsightUserPermissions(q,
-						form("projectId", "p1", "insightId", "i1", "userpermissions", rows(l)))),
+				write("addInsightUserPermission",
+						(r, q, l) -> r.addInsightUserPermission(q,
+								form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", l))),
+				write("grantAllProjectInsights",
+						(r, q, l) -> r.grantAllProjectInsights(q,
+								form("projectId", "p1", "userId", "u1", "permission", l))),
+				write("grantNewUsersInsightAccess",
+						(r, q, l) -> r.grantNewUsersInsightAccess(q,
+								form("projectId", "p1", "insightId", "i1", "permission", l))),
+				write("addAllUsers",
+						(r, q, l) -> r.addAllUsers(q, form("projectId", "p1", "insightId", "i1", "permission", l))),
+				write("editInsightUserPermission",
+						(r, q, l) -> r.editInsightUserPermission(q,
+								form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", l))),
+				write("editInsightUserPermissions",
+						(r, q, l) -> r.editInsightUserPermissions(q,
+								form("projectId", "p1", "insightId", "i1", "userpermissions", rows(l)))),
+				write("updateInsightUserPermissions",
+						(r, q, l) -> r.updateAppUserPermissions(q,
+								form("projectId", "p1", "insightId", "i1", "permission", l))),
+				write("addInsightUserPermissions",
+						(r, q, l) -> r.addInsightUserPermissions(q,
+								form("projectId", "p1", "insightId", "i1", "userpermissions", rows(l)))),
 				write("approveInsightUserAccessRequest", (r, q, l) -> r.approveInsightUserAccessRequest(q,
 						form("projectId", "p1", "insightId", "i1", "requests", rows(l)))));
-		return writes.stream().flatMap(write -> Stream.of(null, "", "OWNR", "7", "admin")
-				.map(level -> Arguments.of(write, level)));
+		return writes.stream()
+				.flatMap(write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level)));
 	}
 
 	@ParameterizedTest
@@ -208,18 +220,19 @@ class AdminInsightAuthorizationResourceTest {
 	@Test
 	void savesALevelSentInAnyCaseUnderItsName() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			Response response = new AdminInsightAuthorizationResource().editInsightUserPermission(f.request, form("id",
-					"u1", "projectId", "p1", "insightId", "i1", "permission", " owner "));
+			Response response = new AdminInsightAuthorizationResource().editInsightUserPermission(f.request,
+					form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", " owner "));
 
 			assertEquals(200, response.getStatus());
-			verify(f.utils).editInsightUserPermission("u1", "p1", "i1", "OWNER", f.user, null);
+			verify(f.utils).editInsightUserPermission("u1", null, "p1", "i1", "OWNER", f.user, null);
 		}
 	}
 
 	static Stream<Named<Endpoint>> endpoints() {
 		return Stream.of(endpoint("getInsights", (r, q) -> r.getInsights(q, "p1", null, 0, 0)),
 				endpoint("getProjectInsights", (r, q) -> r.getProjectInsights(q, "p1", null)),
-				endpoint("getAllProjectInsightUsers", (r, q) -> r.getAllProjectInsightUsers(q, form("projectId", "p1"))),
+				endpoint("getAllProjectInsightUsers",
+						(r, q) -> r.getAllProjectInsightUsers(q, form("projectId", "p1"))),
 				endpoint("deleteProjectInsights",
 						(r, q) -> r.deleteProjectInsights(q, form("projectId", "p1", "insightId", "[\"i1\"]"))),
 				endpoint("getInsightUsers", (r, q) -> r.getInsightUsers(q, "p1", "i1", null, null, 0, 0)),
@@ -233,8 +246,7 @@ class AdminInsightAuthorizationResourceTest {
 						(r, q) -> r.editInsightUserPermissions(q, form("projectId", "p1"))),
 				endpoint("updateInsightUserPermissions",
 						(r, q) -> r.updateAppUserPermissions(q, form("projectId", "p1"))),
-				endpoint("removeInsightUserPermission",
-						(r, q) -> r.removeInsightUserPermission(q, form("id", "u1"))),
+				endpoint("removeInsightUserPermission", (r, q) -> r.removeInsightUserPermission(q, form("id", "u1"))),
 				endpoint("setInsightGlobal", (r, q) -> r.setInsightGlobal(q, form("projectId", "p1"))),
 				endpoint("getInsightUsersNoCredentials",
 						(r, q) -> r.getInsightUsersNoCredentials(q, "p1", "i1", null, 0, 0)),
@@ -279,12 +291,11 @@ class AdminInsightAuthorizationResourceTest {
 			when(f.utils.getAllUserInsights(f.user, List.of("p1"), "sales", 10, 5))
 					.thenReturn(List.of(Map.of("app_insight_id", "i1")));
 
-			Response response = new AdminInsightAuthorizationResource().getInsights(f.request, " p1 ", "sales", 10,
-					5);
+			Response response = new AdminInsightAuthorizationResource().getInsights(f.request, " p1 ", "sales", 10, 5);
 
 			assertEquals(200, response.getStatus());
-			assertEquals("i1", body(response).getAsJsonArray().get(0).getAsJsonObject().get("app_insight_id")
-					.getAsString());
+			assertEquals("i1",
+					body(response).getAsJsonArray().get(0).getAsJsonObject().get("app_insight_id").getAsString());
 		}
 	}
 
@@ -311,13 +322,13 @@ class AdminInsightAuthorizationResourceTest {
 	@Test
 	void listsTheInsightAccessOfAUserInAProject() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			when(f.utils.getAllUserInsightAccess("p1", "u1")).thenReturn(List.of(Map.of("insight_id", "i1")));
+			when(f.utils.getAllUserInsightAccess("p1", "u1", null)).thenReturn(List.of(Map.of("insight_id", "i1")));
 
 			Response response = new AdminInsightAuthorizationResource().getAllProjectInsightUsers(f.request,
 					form("projectId", "p1", "userId", "u1"));
 
-			assertEquals("i1", body(response).getAsJsonArray().get(0).getAsJsonObject().get("insight_id")
-					.getAsString());
+			assertEquals("i1",
+					body(response).getAsJsonArray().get(0).getAsJsonObject().get("insight_id").getAsString());
 		}
 	}
 
@@ -327,7 +338,7 @@ class AdminInsightAuthorizationResourceTest {
 			new AdminInsightAuthorizationResource().getAllProjectInsightUsers(f.request,
 					form("projectId", "p1' OR '1'='1", "userId", "u1"));
 
-			verify(f.utils).getAllUserInsightAccess("p1'' OR ''1''=''1", "u1");
+			verify(f.utils).getAllUserInsightAccess("p1'' OR ''1''=''1", "u1", null);
 		}
 	}
 
@@ -364,7 +375,7 @@ class AdminInsightAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", "EDIT"));
 
 			assertSuccess(response);
-			verify(f.utils).addInsightUser("u1", "p1", "i1", "EDIT", f.user, null);
+			verify(f.utils).addInsightUser("u1", null, "p1", "i1", "EDIT", f.user, null);
 		}
 	}
 
@@ -372,7 +383,7 @@ class AdminInsightAuthorizationResourceTest {
 	void answersAFailedAddWith400AndItsMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			doThrow(new IllegalArgumentException("This user already has access to this insight.")).when(f.utils)
-					.addInsightUser(any(), any(), any(), any(), any(), any());
+					.addInsightUser(any(), isNull(), any(), any(), any(), any(), any());
 
 			Response response = new AdminInsightAuthorizationResource().addInsightUserPermission(f.request,
 					form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", "EDIT"));
@@ -389,7 +400,7 @@ class AdminInsightAuthorizationResourceTest {
 					form("projectId", "p1", "userId", "u1", "permission", "READ_ONLY"));
 
 			assertSuccess(response);
-			verify(f.utils).grantAllProjectInsights("p1", "u1", "READ_ONLY", f.user);
+			verify(f.utils).grantAllProjectInsights("p1", "u1", null, "READ_ONLY", f.user);
 		}
 	}
 
@@ -422,7 +433,7 @@ class AdminInsightAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", "OWNER"));
 
 			assertSuccess(response);
-			verify(f.utils).editInsightUserPermission("u1", "p1", "i1", "OWNER", f.user, null);
+			verify(f.utils).editInsightUserPermission("u1", null, "p1", "i1", "OWNER", f.user, null);
 		}
 	}
 
@@ -434,8 +445,8 @@ class AdminInsightAuthorizationResourceTest {
 							"[{\"userid\":\"u1\",\"permission\":\"EDIT\"}]"));
 
 			assertSuccess(response);
-			verify(f.utils).editInsightUserPermissions("p1", "i1", List.of(Map.of("userid", "u1", "permission", "EDIT")),
-					f.user, null);
+			verify(f.utils).editInsightUserPermissions("p1", "i1",
+					List.of(Map.of("userid", "u1", "permission", "EDIT")), f.user, null);
 		}
 	}
 
@@ -457,7 +468,7 @@ class AdminInsightAuthorizationResourceTest {
 					form("id", "u1", "projectId", "p1", "insightId", "i1"));
 
 			assertSuccess(response);
-			verify(f.utils).removeInsightUser("u1", "p1", "i1");
+			verify(f.utils).removeInsightUser("u1", null, "p1", "i1");
 		}
 	}
 
@@ -468,7 +479,8 @@ class AdminInsightAuthorizationResourceTest {
 					form("projectId", "p1", "insightId", "i1", "ids", "[\"u1\",\"u2\"]"));
 
 			assertSuccess(response);
-			verify(f.utils).removeInsightUsers(List.of("u1", "u2"), "p1", "i1");
+			verify(f.utils).removeInsightUsers(List.of(Pair.with("u1", (String) null), Pair.with("u2", (String) null)),
+					"p1", "i1");
 		}
 	}
 

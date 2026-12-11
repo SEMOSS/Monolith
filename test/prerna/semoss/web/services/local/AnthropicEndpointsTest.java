@@ -53,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,9 +73,11 @@ import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.model.ModelPixelInvoker;
 import prerna.engine.impl.model.Room;
@@ -94,6 +97,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 class AnthropicEndpointsTest {
 
@@ -183,6 +187,91 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
+	void persistsAndRestoresInteractionsWithoutExposingPrivateStateOnTheWire() throws Exception {
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
+		when(engine.keepInputOutput()).thenReturn(true);
+		when(engine.keepsConversationHistory()).thenReturn(true);
+		Map<String, Object> state = Map.of("version", 1, "model", "gemini-4-carbon", "steps",
+				List.of(Map.of("type", "thought", "signature", "private-opaque-state")));
+		AskStringModelEngineResponse answer = new AskStringModelEngineResponse("Answer", 10, 5);
+		answer.setMetadata(Map.of("google_interactions", state));
+		answerSynchronouslyWith(answer);
+		Response first = new AnthropicEndpoints().createMessage(request(messageBody(null)), servletResponse);
+		assertEquals(200, first.getStatus());
+		assertFalse(json(first).toString().contains("private-opaque-state"));
+		assertTrue(Files.exists(roomFolder.resolve("google_interactions.jsonl")));
+		answerSynchronouslyWith(new AskStringModelEngineResponse("Next", 10, 5));
+		Response next = new AnthropicEndpoints()
+				.createMessage(request("{\"model\":\"engine-1\",\"insight_id\":\"insight-1\","
+						+ "\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"},{\"role\":\"assistant\",\"content\":\"Answer\"},"
+						+ "{\"role\":\"user\",\"content\":\"Next\"}]}"), servletResponse);
+		assertEquals(200, next.getStatus());
+		List<Map<String, Object>> prompt = ValueUtils
+				.toStringKeyMaps(sentToModel.get().get(AbstractModelEngine.FULL_PROMPT));
+		assertTrue(prompt.get(1).containsKey("google_interactions"));
+	}
+
+	@Test
+	void privateStreamFrameIsPersistedBeforeCompletionAndNeverForwarded() throws Exception {
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
+		when(engine.keepInputOutput()).thenReturn(true);
+		when(engine.keepsConversationHistory()).thenReturn(true);
+		when(runner.getPixelJobStatus()).thenReturn(PixelJobStatus.IN_PROGRESS);
+		Map<String, Object> state = Map.of("version", 1, "model", "gemini-4-carbon", "steps",
+				List.of(Map.of("type", "thought", "signature", "stream-private")));
+		when(manager.getStreamOut(JOB)).thenReturn(List.of(chunk("content", Map.of("content", "Answer")),
+				chunk("google_interactions",
+						Map.of("google_interactions", state, "assistant",
+								Map.of("role", "assistant", "content", "Answer"))),
+				chunk("content", Map.of("finish_reason", "stop"))));
+		Response response = new AnthropicEndpoints().createMessage(request(messageBody("\"stream\":true")),
+				servletResponse);
+		String wire = entity(response);
+		assertFalse(wire.contains("stream-private"));
+		assertFalse(wire.contains("google_interactions"));
+		assertTrue(wire.contains("message_stop"));
+		assertTrue(Files.readString(roomFolder.resolve("google_interactions.jsonl")).contains("stream-private"));
+	}
+
+	@Test
+	void disabledRetentionPreventsInteractionsSidecarWrites() throws Exception {
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
+		AskStringModelEngineResponse answer = new AskStringModelEngineResponse("Answer", 10, 5);
+		answer.setMetadata(Map.of("google_interactions", Map.of("version", 1, "model", "gemini", "steps", List.of())));
+		answerSynchronouslyWith(answer);
+		Response response = new AnthropicEndpoints().createMessage(request(messageBody(null)), servletResponse);
+		assertEquals(500, response.getStatus());
+		assertFalse(Files.exists(roomFolder.resolve("google_interactions.jsonl")));
+		assertEquals(false, sentToModel.get().get("google_interactions_replay_available"));
+	}
+
+	@Test
+	void nonVertexEnginesNeverGetTheInteractionsFlagOrRestoreTheSidecar() throws Exception {
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.VERTEX);
+		when(engine.keepInputOutput()).thenReturn(true);
+		when(engine.keepsConversationHistory()).thenReturn(true);
+		AskStringModelEngineResponse answer = new AskStringModelEngineResponse("Answer", 10, 5);
+		answer.setMetadata(Map.of("google_interactions", Map.of("version", 1, "model", "gemini-4-carbon", "steps",
+				List.of(Map.of("type", "thought", "signature", "private-opaque-state")))));
+		answerSynchronouslyWith(answer);
+		assertEquals(200,
+				new AnthropicEndpoints().createMessage(request(messageBody(null)), servletResponse).getStatus());
+		String sidecar = Files.readString(roomFolder.resolve("google_interactions.jsonl"));
+
+		when(engine.getModelType()).thenReturn(ModelTypeEnum.ANTHROPIC);
+		answerSynchronouslyWith(new AskStringModelEngineResponse("Next", 10, 5));
+		Response next = new AnthropicEndpoints()
+				.createMessage(request("{\"model\":\"engine-1\",\"insight_id\":\"insight-1\","
+						+ "\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"},{\"role\":\"assistant\",\"content\":\"Answer\"},"
+						+ "{\"role\":\"user\",\"content\":\"Next\"}]}"), servletResponse);
+		assertEquals(200, next.getStatus());
+		assertFalse(sentToModel.get().containsKey("google_interactions_replay_available"));
+		List<?> prompt = (List<?>) sentToModel.get().get(AbstractModelEngine.FULL_PROMPT);
+		assertFalse(((Map<?, ?>) prompt.get(1)).containsKey("google_interactions"));
+		assertEquals(sidecar, Files.readString(roomFolder.resolve("google_interactions.jsonl")));
+	}
+
+	@Test
 	void rejectsARequestWithoutASignedInUserWith401() throws Exception {
 		HttpServletRequest request = mock(HttpServletRequest.class);
 
@@ -250,7 +339,6 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void answersANonStreamingMessageAndSendsTheWholeConversationToTheModel() throws Exception {
 		AskStringModelEngineResponse reply = new AskStringModelEngineResponse("Bonjour", 20, 4);
 		reply.setMessageId("msg_1");
@@ -272,11 +360,12 @@ class AnthropicEndpointsTest {
 		assertEquals(20, body.getAsJsonObject("usage").get("input_tokens").getAsInt());
 
 		Map<String, Object> dataMap = sentToModel.get();
-		List<Map<String, Object>> prompt = (List<Map<String, Object>>) dataMap.get(AbstractModelEngine.FULL_PROMPT);
-		assertEquals(List.of(Map.of("role", "system", "content", "Be French"), Map.of("role", "user", "content", "Hello")),
+		List<Map<String, Object>> prompt = ValueUtils.toStringKeyMaps(dataMap.get(AbstractModelEngine.FULL_PROMPT));
+		assertEquals(
+				List.of(Map.of("role", "system", "content", "Be French"), Map.of("role", "user", "content", "Hello")),
 				prompt);
 		assertEquals(true, dataMap.get("append_full_prompt"));
-		List<Map<String, Object>> tools = (List<Map<String, Object>>) dataMap.get("tools");
+		List<Map<String, Object>> tools = ValueUtils.toStringKeyMaps(dataMap.get("tools"));
 		assertEquals("t", tools.get(0).get("name"));
 		assertEquals(Map.of("type", "object"), tools.get(0).get("inputSchema"));
 		assertEquals(1024L, dataMap.get("max_tokens"));
@@ -289,21 +378,20 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void clampsAThinkingBudgetAboveTheCeilingOrBelowZero() throws Exception {
 		answerSynchronouslyWith(new AskStringModelEngineResponse("ok", null, null));
 
-		new AnthropicEndpoints().createMessage(request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":64000}")),
-				servletResponse);
-		assertEquals(16384, ((Map<String, Object>) sentToModel.get().get("thinking")).get("budget_tokens"));
+		new AnthropicEndpoints().createMessage(
+				request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":64000}")), servletResponse);
+		assertEquals(16384, ValueUtils.toStringKeyMap(sentToModel.get().get("thinking")).get("budget_tokens"));
 
-		new AnthropicEndpoints().createMessage(request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":-1}")),
-				servletResponse);
-		assertEquals(16384, ((Map<String, Object>) sentToModel.get().get("thinking")).get("budget_tokens"));
+		new AnthropicEndpoints().createMessage(
+				request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":-1}")), servletResponse);
+		assertEquals(16384, ValueUtils.toStringKeyMap(sentToModel.get().get("thinking")).get("budget_tokens"));
 
-		new AnthropicEndpoints().createMessage(request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048}")),
-				servletResponse);
-		Map<String, Object> kept = (Map<String, Object>) sentToModel.get().get("thinking");
+		new AnthropicEndpoints().createMessage(
+				request(messageBody("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048}")), servletResponse);
+		Map<String, Object> kept = ValueUtils.toStringKeyMap(sentToModel.get().get("thinking"));
 		assertEquals(2048L, kept.get("budget_tokens"));
 		assertEquals("enabled", kept.get("type"));
 	}
@@ -383,12 +471,15 @@ class AnthropicEndpointsTest {
 		AccessToken token = mock(AccessToken.class);
 		when(token.getId()).thenReturn("user-1");
 		when(user.getPrimaryLoginToken()).thenReturn(token);
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 		Room existing = mock(Room.class);
 		when(existing.getInsight()).thenReturn(insight);
-		inferenceLogs.when(() -> ModelInferenceLogsUtils.getRoomById("room-1", "user-1")).thenReturn(existing);
+		inferenceLogs.when(() -> ModelInferenceLogsUtils.getRoomById("room-1", Pair.with("user-1", "NATIVE")))
+				.thenReturn(existing);
 
-		Response response = new AnthropicEndpoints().createMessage(
-				request("{\"model\":\"engine-1\",\"room_id\":\"room-1\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}"),
+		Response response = new AnthropicEndpoints().createMessage(request(
+				"{\"model\":\"engine-1\",\"room_id\":\"room-1\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}"),
 				servletResponse);
 
 		assertEquals(200, response.getStatus());
@@ -397,7 +488,6 @@ class AnthropicEndpointsTest {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void replaysStoredThoughtSignaturesOntoTheirToolCalls() throws Exception {
 		ThoughtSignatureSidecar.append(roomFolder.toString(), "toolu_1", "sig-1");
 		answerSynchronouslyWith(new AskStringModelEngineResponse("ok", null, null));
@@ -407,9 +497,9 @@ class AnthropicEndpointsTest {
 				+ "\"name\":\"t\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\","
 				+ "\"tool_use_id\":\"toolu_1\",\"content\":\"done\"}]}]}"), servletResponse);
 
-		List<Map<String, Object>> prompt = (List<Map<String, Object>>) sentToModel.get()
-				.get(AbstractModelEngine.FULL_PROMPT);
-		Map<String, Object> toolCall = ((List<Map<String, Object>>) prompt.get(0).get("tool_calls")).get(0);
+		List<Map<String, Object>> prompt = ValueUtils
+				.toStringKeyMaps(sentToModel.get().get(AbstractModelEngine.FULL_PROMPT));
+		Map<String, Object> toolCall = ValueUtils.toStringKeyMaps(prompt.get(0).get("tool_calls")).get(0);
 		assertEquals("sig-1", toolCall.get("thought_signature"));
 		assertEquals(Map.of("role", "tool", "tool_call_id", "toolu_1", "content", "done"), prompt.get(1));
 	}
@@ -468,13 +558,14 @@ class AnthropicEndpointsTest {
 		JsonObject firstTool = events.get(4).data.getAsJsonObject("content_block");
 		assertEquals("tool_use", firstTool.get("type").getAsString());
 		assertEquals("get_weather", firstTool.get("name").getAsString());
-		assertEquals("tool_use", events.get(events.size() - 2).data.getAsJsonObject("delta").get("stop_reason")
-				.getAsString());
+		assertEquals("tool_use",
+				events.get(events.size() - 2).data.getAsJsonObject("delta").get("stop_reason").getAsString());
 	}
 
 	@Test
 	void opensNoInsightForARejectedRequest() throws Exception {
-		Response response = new AnthropicEndpoints().createMessage(request("{\"model\":\"engine-1\"}"), servletResponse);
+		Response response = new AnthropicEndpoints().createMessage(request("{\"model\":\"engine-1\"}"),
+				servletResponse);
 
 		assertEquals(400, response.getStatus());
 		verify(store, never()).put(any(Insight.class));
@@ -543,8 +634,9 @@ class AnthropicEndpointsTest {
 			List<Event> events = events(entity(
 					new AnthropicEndpoints().createMessage(request(messageBody("\"stream\":true")), servletResponse)));
 
-			assertEquals("tool_use", events.get(events.size() - 2).data.getAsJsonObject("delta").get("stop_reason")
-					.getAsString(), finish);
+			assertEquals("tool_use",
+					events.get(events.size() - 2).data.getAsJsonObject("delta").get("stop_reason").getAsString(),
+					finish);
 		}
 	}
 
@@ -560,16 +652,17 @@ class AnthropicEndpointsTest {
 			List<Event> events = events(entity(
 					new AnthropicEndpoints().createMessage(request(messageBody("\"stream\":true")), servletResponse)));
 
-			assertEquals(reason.getValue(), events.get(events.size() - 2).data.getAsJsonObject("delta")
-					.get("stop_reason").getAsString(), reason.getKey());
+			assertEquals(reason.getValue(),
+					events.get(events.size() - 2).data.getAsJsonObject("delta").get("stop_reason").getAsString(),
+					reason.getKey());
 		}
 	}
 
 	@Test
 	void sendsPingsWhileTheModelHasNothingNew() throws Exception {
 		when(runner.getPixelJobStatus()).thenReturn(PixelJobStatus.IN_PROGRESS);
-		when(manager.getStreamOut(JOB)).thenReturn(null, List.of(chunk("content", Map.of("content", "x")),
-				chunk("content", Map.of("finish_reason", "length"))));
+		when(manager.getStreamOut(JOB)).thenReturn(null,
+				List.of(chunk("content", Map.of("content", "x")), chunk("content", Map.of("finish_reason", "length"))));
 
 		List<Event> events = events(entity(
 				new AnthropicEndpoints().createMessage(request(messageBody("\"stream\":true")), servletResponse)));
@@ -585,7 +678,8 @@ class AnthropicEndpointsTest {
 		when(runner.getPixelJobStatus()).thenReturn(PixelJobStatus.IN_PROGRESS);
 		when(manager.getStreamOut(JOB)).thenReturn(List.of(chunk("thinking", Map.of("thinking", "Let me see")),
 				chunk("thinking", Map.of("thinking", "...")), chunk("content", Map.of("content", "Answer")),
-				chunk("thinking", Map.of("thinking", "late, dropped")), chunk("content", Map.of("finish_reason", "stop"))));
+				chunk("thinking", Map.of("thinking", "late, dropped")),
+				chunk("content", Map.of("finish_reason", "stop"))));
 
 		List<Event> events = events(entity(
 				new AnthropicEndpoints().createMessage(request(messageBody("\"stream\":true")), servletResponse)));
@@ -608,8 +702,9 @@ class AnthropicEndpointsTest {
 		when(runner.getPixelJobStatus()).thenReturn(PixelJobStatus.IN_PROGRESS);
 		Map<String, Object> first = toolDelta("toolu_9", "get_weather", "{\"city\":");
 		first.put("thought_signature", "c2ln");
-		when(manager.getStreamOut(JOB)).thenReturn(List.of(chunk("tool", first),
-				chunk("tool", toolDelta(null, null, "\"Oslo\"}")), chunk("tool", Map.of("finish_reason", "tool_calls"))));
+		when(manager.getStreamOut(JOB))
+				.thenReturn(List.of(chunk("tool", first), chunk("tool", toolDelta(null, null, "\"Oslo\"}")),
+						chunk("tool", Map.of("finish_reason", "tool_calls"))));
 
 		List<Event> events = events(entity(
 				new AnthropicEndpoints().createMessage(request(messageBody("\"stream\":true")), servletResponse)));

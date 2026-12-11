@@ -44,7 +44,7 @@ import prerna.auth.User;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.web.conf.util.SSOUtil;
-import prerna.web.services.util.WebUtility;
+import prerna.web.services.util.RedirectUtility;
 
 /**
  * Handles the IdP-initiated login entry point.
@@ -98,9 +98,10 @@ public class IdpSSOServlet extends HttpServlet {
 		String redirect = request.getParameter("redirect");
 		boolean hasRedirect = (redirect != null && !(redirect = redirect.trim()).isEmpty());
 		if (hasRedirect) {
-			try {
-				WebUtility.checkIfValidDomain(redirect);
-			} catch (IllegalArgumentException | IllegalStateException e) {
+			// one policy: relative, this origin, the configured UI, redirect_allowed_origins or WHITE_LIST_DOMAINS
+			// only the checked value is used from here on
+			redirect = RedirectUtility.allowedReturnUrl(request, redirect);
+			if (redirect == null) {
 				response.sendError(HttpServletResponse.SC_FORBIDDEN, " Provided redirect is unauthorized");
 				return;
 			}

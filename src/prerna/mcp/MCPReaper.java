@@ -70,12 +70,15 @@ import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPErrorCode;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.PixelRunner;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.comm.PixelJobManager;
 import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.sablecc2.comm.PixelJobStatus;
 import prerna.sablecc2.om.execptions.SemossMCPException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
+import prerna.security.SessionIds;
+import prerna.util.Utility;
 import prerna.web.services.util.WebUtility;
 
 public class MCPReaper implements Runnable {
@@ -327,7 +330,7 @@ public class MCPReaper implements Runnable {
 			// something already wrote on this connection, nothing left to say
 			return;
 		}
-		classLogger.debug("Acknowledging notification with 202 for session {}", this.sessionId);
+		classLogger.debug("Acknowledging notification with 202 for session {}", SessionIds.hash(this.sessionId));
 		this.response.setStatus(HttpServletResponse.SC_ACCEPTED);
 		this.response.setContentLength(0);
 	}
@@ -611,7 +614,7 @@ public class MCPReaper implements Runnable {
 					"Invalid params - 'arguments' must be an object");
 		}
 		String pixel = "RunMCPTool(project='" + projectId + "'" + ", function='" + callName + "'" + ", paramValues=["
-				+ arguments + "]);";
+				+ PixelUtility.toPixelJson(arguments) + "]);";
 
 		classLogger.info("Making call to {}", callName);
 		try {
@@ -773,7 +776,7 @@ public class MCPReaper implements Runnable {
 					}
 
 					for (String imagePath : imagePaths) {
-						Path resolvedPath = MCPUtility.resolveContainedMcpFile(insight.getInsightFolder(), imagePath);
+						Path resolvedPath = Utility.resolveContainedFile(insight.getInsightFolder(), imagePath);
 						String format = MessageInputMedia.extractFormat(resolvedPath.getFileName().toString());
 						String mimeType = MessageInputMedia.guessMimeType(resolvedPath.toString(), format);
 						if (mimeType == null || !mimeType.startsWith("image/")) {

@@ -170,7 +170,7 @@ public class RemoteBrowserSessionController {
 		}
 
 		RemoteBrowserSession session = opt.get();
-		if (!session.getUserId().equals(user.getPrimaryLoginToken().getId())) {
+		if (!session.isOwnedBy(user)) {
 			return buildError(Response.Status.FORBIDDEN, "Access denied");
 		}
 
@@ -202,7 +202,7 @@ public class RemoteBrowserSessionController {
 		}
 
 		RemoteBrowserSession session = opt.get();
-		if (!session.getUserId().equals(user.getPrimaryLoginToken().getId())) {
+		if (!session.isOwnedBy(user)) {
 			return buildError(Response.Status.FORBIDDEN, "Access denied");
 		}
 
@@ -251,7 +251,7 @@ public class RemoteBrowserSessionController {
 		}
 
 		RemoteBrowserSession session = opt.get();
-		if (!session.getUserId().equals(user.getPrimaryLoginToken().getId())) {
+		if (!session.isOwnedBy(user)) {
 			return buildError(Response.Status.FORBIDDEN, "Access denied");
 		}
 
@@ -333,7 +333,7 @@ public class RemoteBrowserSessionController {
 		}
 
 		RemoteBrowserSession session = opt.get();
-		if (!session.getUserId().equals(user.getPrimaryLoginToken().getId())) {
+		if (!session.isOwnedBy(user)) {
 			return buildError(Response.Status.FORBIDDEN, "Access denied");
 		}
 
