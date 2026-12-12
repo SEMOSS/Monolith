@@ -69,6 +69,7 @@ import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityUpdateUtils;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
@@ -76,6 +77,7 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.semoss.web.services.local.UserResource;
 import prerna.util.Constants;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 class CACFilterTest {
@@ -252,8 +254,12 @@ class CACFilterTest {
 
 		try (MockedStatic<UserResource> users = mockStatic(UserResource.class);
 				MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<SystemEngineRegistry> registry = mockStatic(SystemEngineRegistry.class);
+				MockedStatic<SecurityEngineUtils> engines = mockStatic(SecurityEngineUtils.class);
 				MockedStatic<WrapperManager> managers = mockStatic(WrapperManager.class)) {
-			utility.when(() -> Utility.getDatabase(Constants.SECURITY_DB)).thenReturn(securityDb);
+			registry.when(SystemEngineRegistry::getSecurityDb).thenReturn(securityDb);
+			// the optional form builder database is not registered
+			engines.when(() -> SecurityEngineUtils.engineExists(anyString())).thenReturn(false);
 			managers.when(WrapperManager::getInstance).thenReturn(manager);
 			filter.doFilter(request, mock(HttpServletResponse.class), mock(FilterChain.class));
 		}
@@ -268,6 +274,35 @@ class CACFilterTest {
 					+ " WHERE USERID='o''brien@mail.mil' AND TYPE='CAC'");
 		}
 		verify(wrapper).close();
+	}
+
+	@Test
+	void doesNotLoadTheOptionalFormBuilderDatabaseWhenItIsNotRegistered() throws Exception {
+		CACFilter filter = filter(Map.of());
+		X509Certificate cert = cert(CAC_SUBJECT, List.of(List.of(1, "doe@mail.mil")));
+		HttpServletRequest request = request(null, cert);
+		IRDBMSEngine securityDb = mock(IRDBMSEngine.class);
+		IRawSelectWrapper wrapper = mock(IRawSelectWrapper.class);
+		when(wrapper.hasNext()).thenReturn(true);
+		WrapperManager manager = mock(WrapperManager.class);
+		when(manager.getRawWrapper(any(IDatabaseEngine.class), anyString())).thenReturn(wrapper);
+
+		try (MockedStatic<UserResource> users = mockStatic(UserResource.class);
+				MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<SystemEngineRegistry> registry = mockStatic(SystemEngineRegistry.class);
+				MockedStatic<SecurityEngineUtils> engines = mockStatic(SecurityEngineUtils.class);
+				MockedStatic<WrapperManager> managers = mockStatic(WrapperManager.class)) {
+			registry.when(SystemEngineRegistry::getSecurityDb).thenReturn(securityDb);
+			engines.when(() -> SecurityEngineUtils.engineExists(anyString())).thenReturn(false);
+			managers.when(WrapperManager::getInstance).thenReturn(manager);
+			filter.doFilter(request, mock(HttpServletResponse.class), mock(FilterChain.class));
+
+			// asking Utility for an unregistered engine makes cluster mode try a cloud pull and throw (HTTP 500)
+			utility.verify(() -> Utility.getDatabase(anyString()), never());
+		}
+
+		// the security database part still ran
+		verify(securityDb).insertData("UPDATE SMSS_USER SET ID='1234567890' WHERE ID='doe@mail.mil' AND TYPE='CAC'");
 	}
 
 	@Test
