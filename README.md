@@ -85,13 +85,21 @@ The expected layout is:
 ```text
 workspace/
 ├── Semoss/
+├── semoss-artifacts/        (optional)
 └── Monolith/
     └── local-docker-testing/
 ```
 
-The [build script](local-docker-testing/createLocalDockerScript.sh) installs Semoss and Monolith with Maven, skips test execution, stages the JavaScript runtime assets, and builds `local-monolith` using the [Dockerfile](local-docker-testing/Dockerfile). Run it from `local-docker-testing/` because its paths are relative to that directory.
+The [build script](local-docker-testing/createLocalDockerScript.sh) installs Semoss and Monolith with Maven, skips test execution, stages the JavaScript runtime assets and your local `Semoss/py` and `semoss-artifacts` folders, and builds `local-monolith` using the [Dockerfile](local-docker-testing/Dockerfile). Run it from `local-docker-testing/` because its paths are relative to that directory.
 
-The image layers your local WAR and staged JavaScript assets onto a published SEMOSS base that supplies the UI and other runtime assets. Changes to Python, R, other home-directory assets, or semoss-ui need their corresponding packaging or development workflow as well.
+The image layers your local WAR, the staged JavaScript assets, and your local `Semoss/py` and `semoss-artifacts` onto a published SEMOSS base that supplies the UI and other runtime assets. `Semoss/py` is copied with the same exclusions the semosshome build uses. A local `semoss-artifacts` supplies the startup scripts and the `x/` templates (`web.xml`, `RDF_Map.prop`, `social.properties`, `log4j2.xml`). Changes to R, the Python packages installed in the image, other home-directory assets, semoss-ui, or the files semoss-artifacts applies while the base image is built (`dockerBuilder_scripts`, the chroot template) need their corresponding packaging or development workflow as well.
+
+Each local folder is used when it exists. To keep the base image's copy instead, comment out its line in the build script:
+
+```bash
+LOCAL_PY=../Semoss/py
+LOCAL_ARTIFACTS=../semoss-artifacts
+```
 
 The script invokes Trivy after the image is built and writes `results.txt`. Although its message describes scanning as optional, the invocation is unconditional: a missing Trivy executable makes the script exit with an error after the image build. Use `docker image inspect local-monolith` to check whether the image was created.
 

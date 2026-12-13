@@ -64,7 +64,7 @@ import prerna.web.services.util.WebUtility;
  * <ol>
  * <li>{@code IdpSSOServlet} calls this class to resolve IdP metadata and build
  * the IdP redirect URL.</li>
- * <li>{@code SPSSOServlet} calls this class before creating an SP-initiated
+ * <li>{@code SpSSOServlet} calls this class before creating an SP-initiated
  * AuthnRequest.</li>
  * <li>{@code SamlVerifierServlet} calls this class before validating an IdP
  * callback assertion.</li>
