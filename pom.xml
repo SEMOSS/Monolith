@@ -45,8 +45,8 @@
 		<jakarta.websocket.version>2.2.0</jakarta.websocket.version>
 		<!-- swagger-core, for the OpenAPI document scripts/generate-api writes. Keep
 		     equal to swagger.version in Semoss/pom.xml, which carries the annotations. -->
-		<swagger.version>2.2.30</swagger.version>
-		<swagger.parser.version>2.1.30</swagger.parser.version>
+		<swagger.version>2.2.56</swagger.version>
+		<swagger.parser.version>2.1.49</swagger.parser.version>
 		<junit.version>6.0.0</junit.version>
 		<mockito.version>5.18.0</mockito.version>
 		<byte.buddy.version>1.17.6</byte.buddy.version>
@@ -173,14 +173,14 @@
 							<target>
 								<mkdir dir="${project.build.outputDirectory}/META-INF/maven/${project.groupId}/${project.artifactId}"/>
 								<tstamp>
-									<format property="build.timestamp.utc" pattern="yyyy-MM-dd HH:mm:ss z" timezone="UTC" />
+									<format property="build.timestamp.utc" pattern="yyyy-MM-dd HH:mm:ss z" timezone="UTC"/>
 								</tstamp>
 								<propertyfile file="${project.build.outputDirectory}/META-INF/maven/${project.groupId}/${project.artifactId}/pom.properties">
-									<entry key="groupId" value="${project.groupId}" />
-									<entry key="artifactId" value="${project.artifactId}" />
-									<entry key="version" value="${project.version}" />
-									<entry key="ci.version" value="${project.version}" />
-									<entry key="build.date" value="${build.timestamp.utc}" />
+									<entry key="groupId" value="${project.groupId}"/>
+									<entry key="artifactId" value="${project.artifactId}"/>
+									<entry key="version" value="${project.version}"/>
+									<entry key="ci.version" value="${project.version}"/>
+									<entry key="build.date" value="${build.timestamp.utc}"/>
 								</propertyfile>
 							</target>
 						</configuration>
@@ -195,10 +195,7 @@
 						<configuration>
 							<target>
 								<mkdir dir="${project.build.outputDirectory}/META-INF/org/apache/logging/log4j/core/config/plugins"/>
-								<copy file="../Semoss/src/main/resources/META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat"
-			                          todir="${project.build.outputDirectory}/META-INF/org/apache/logging/log4j/core/config/plugins"
-			                          overwrite="true"
-			                          failonerror="false"/>
+								<copy file="../Semoss/src/main/resources/META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat" todir="${project.build.outputDirectory}/META-INF/org/apache/logging/log4j/core/config/plugins" overwrite="true" failonerror="false"/>
 							</target>
 						</configuration>
 					</execution>
