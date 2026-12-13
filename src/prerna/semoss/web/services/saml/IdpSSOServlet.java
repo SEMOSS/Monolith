@@ -43,6 +43,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.web.conf.NoUserExistsFilter;
 import prerna.web.conf.util.SSOUtil;
 import prerna.web.services.util.RedirectUtility;
 
@@ -50,8 +51,10 @@ import prerna.web.services.util.RedirectUtility;
  * Handles the IdP-initiated login entry point.
  *
  * <p>
- * This servlet is typically reached from the SAML login page/filter flow when
- * we want the Identity Provider (IdP) to start authentication immediately. Its
+ * It answers at {@link #PATH}, where {@code IdpSamlFilter} sends everyone who
+ * is not signed in. {@code /samlLogin/} is a deprecated address for it, which
+ * still answers and logs a warning that names {@link #PATH}. It is used when
+ * the Identity Provider (IdP) should start authentication immediately. Its
  * responsibility is to:
  *
  * <ol>
@@ -66,11 +69,16 @@ import prerna.web.services.util.RedirectUtility;
  * After the user authenticates at the IdP, the IdP posts the SAML response back
  * to {@code SamlVerifierServlet}, which completes local login/session creation.
  */
-@WebServlet("/IdpSSOServlet")
+@WebServlet({ IdpSSOServlet.PATH, "/samlLogin/*" })
 public class IdpSSOServlet extends HttpServlet {
 
 	private static final long serialVersionUID = 1L;
 	private static final Logger classLogger = LogManager.getLogger(IdpSSOServlet.class);
+
+	/**
+	 * Where the servlet answers, within the application.
+	 */
+	public static final String PATH = "/IdpSSOServlet";
 
 	public IdpSSOServlet() {
 		super();
@@ -83,8 +91,7 @@ public class IdpSSOServlet extends HttpServlet {
 	 * Connection to the other SAML classes:
 	 *
 	 * <ol>
-	 * <li>{@code SSOFilter} sends unauthenticated users to the SAML login
-	 * page.</li>
+	 * <li>{@code IdpSamlFilter} sends unauthenticated users here.</li>
 	 * <li>This servlet reads SSO metadata through {@link SSOUtil} and redirects to
 	 * the IdP.</li>
 	 * <li>{@code SamlVerifierServlet} receives and verifies the IdP callback
@@ -94,11 +101,25 @@ public class IdpSSOServlet extends HttpServlet {
 	@Override
 	protected void doGet(HttpServletRequest request, HttpServletResponse response)
 			throws ServletException, IOException {
+		// /samlLogin/ is a deprecated address for this servlet that still answers
+		if (!PATH.equals(request.getServletPath())) {
+			classLogger.warn("Requests to {} are deprecated: use {} in links and loginPath settings",
+					request.getServletPath(), PATH);
+		}
+
+		// NoUserExistsFilter covers /api/* only, so a SAML login checks for
+		// the first admin itself before it signs anyone in
+		if (NoUserExistsFilter.needsInitialAdmin()) {
+			response.sendRedirect(NoUserExistsFilter.getAdminSetupUrl());
+			return;
+		}
+
 		// if a redirect is given, validate it
 		String redirect = request.getParameter("redirect");
 		boolean hasRedirect = (redirect != null && !(redirect = redirect.trim()).isEmpty());
 		if (hasRedirect) {
-			// one policy: relative, this origin, the configured UI, redirect_allowed_origins or WHITE_LIST_DOMAINS
+			// one policy: relative, this origin, the configured
+			// UI, redirect_allowed_origins or WHITE_LIST_DOMAINS
 			// only the checked value is used from here on
 			redirect = RedirectUtility.allowedReturnUrl(request, redirect);
 			if (redirect == null) {

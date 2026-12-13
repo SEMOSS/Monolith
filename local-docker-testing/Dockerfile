@@ -21,6 +21,32 @@ RUN cd $TOMCAT_HOME/webapps && \
     chown -R default:root $TOMCAT_HOME/webapps/Monolith
 
 # ---------------------------------------------------------------------------
+# Local Semoss/py and semoss-artifacts, staged by createLocalDockerScript.sh
+# into target/docker-py and target/docker-artifacts. A folder staged empty
+# (not found, or its line commented out in the script) keeps the base image's
+# copy. A local semoss-artifacts brings its startup scripts, and its x/ files
+# replace the ones the base image copied in when it was built.
+COPY --chown=default:root target/docker-py /tmp/local-py
+COPY --chown=default:root target/docker-artifacts /tmp/local-artifacts
+RUN set -eux; \
+	if [ -n "$(ls -A /tmp/local-py)" ]; then \
+		rm -rf /opt/semosshome/py; \
+		mv /tmp/local-py /opt/semosshome/py; \
+	fi; \
+	if [ -n "$(ls -A /tmp/local-artifacts)" ]; then \
+		if [ -f /opt/semoss-artifacts/ver.txt ]; then cp /opt/semoss-artifacts/ver.txt /tmp/local-artifacts/; fi; \
+		rm -rf /opt/semoss-artifacts; \
+		mv /tmp/local-artifacts /opt/semoss-artifacts; \
+		chmod 777 /opt/semoss-artifacts/artifacts/scripts/*.sh; \
+		cp /opt/semoss-artifacts/x/web.xml $TOMCAT_HOME/webapps/Monolith/WEB-INF/web.xml; \
+		cp /opt/semoss-artifacts/x/RDF_Map.prop /opt/semoss-artifacts/x/social.properties \
+			/opt/semoss-artifacts/x/log4j2.xml /opt/semosshome/; \
+		chown -R default:root /opt/semoss-artifacts $TOMCAT_HOME/webapps/Monolith/WEB-INF/web.xml \
+			/opt/semosshome/RDF_Map.prop /opt/semosshome/social.properties /opt/semosshome/log4j2.xml; \
+	fi; \
+	rm -rf /tmp/local-py /tmp/local-artifacts
+
+# ---------------------------------------------------------------------------
 # Node.js runtime for the agent-only ExecuteNodeCode execution environment.
 # Mirrors the layer in Semoss/docker/Dockerfile.* finals; needed here until
 # the published semoss-dev base carries node + /opt/semosshome/js itself.
