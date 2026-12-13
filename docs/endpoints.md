@@ -274,6 +274,6 @@ The startup filter and service restrict this setup path once the security databa
 
 ## Other web mappings
 
-Direct servlet mappings, static assets, and WebSockets are outside these six REST applications. For example, [SamlVerifierServlet](../src/prerna/semoss/web/services/saml/SamlVerifierServlet.java) is mapped at `/Monolith/saml/config/fedletapplication`. Consult [web.xml](../WebContent/WEB-INF/web.xml) and the relevant WebSocket implementation for those contracts.
+Direct servlet mappings, static assets, and WebSockets are outside these six REST applications. For example, a SAML identity provider sends sign-ins to [SamlVerifierServlet](../src/prerna/semoss/web/services/saml/SamlVerifierServlet.java) at `/Monolith/saml/config/fedletapplication` and sign-outs to [SamlLogoutServlet](../src/prerna/semoss/web/services/saml/SamlLogoutServlet.java) at `/Monolith/saml/logout`. Consult [web.xml](../WebContent/WEB-INF/web.xml), the servlets' `@WebServlet` annotations, and the relevant WebSocket implementation for those contracts.
 
 When testing route changes in the local Docker image, verify the effective descriptor: the [local build workflow](../README.md#quick-start-with-docker) preserves `web.xml` from the base image. See the [core integration guide](https://github.com/SEMOSS/Semoss/blob/dev/docs/integrations/monolith_interaction.md) for request execution and agent boundaries.

@@ -74,12 +74,14 @@ import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.Utility;
 import prerna.web.conf.AdminStartupFilter;
+import prerna.web.conf.NoUserExistsFilter;
 import prerna.web.conf.util.SSOUtil;
 
 class SamlVerifierServletTest {
 
 	private static final String ISSUER = "https://idp.example.com/openam";
 	private static final String LOGIN_REDIRECT = "https://semoss.example.com/SemossWeb/";
+	private static final String NAME_ID_XML = "<saml:NameID>transient-1</saml:NameID>";
 
 	@TempDir
 	Path temp;
@@ -105,7 +107,41 @@ class SamlVerifierServletTest {
 			statics.users.verify(() -> UserResource.addAccessToken(any(AccessToken.class), eq(req), eq(true)));
 			verify(statics.util).configureSSO(req, resp);
 			verify(resp).sendRedirect("https://semoss.example.com/SemossWeb/");
-			statics.startup.verify(() -> AdminStartupFilter.setSuccessfulRedirectUrl("https://semoss.example.com/SemossWeb/"));
+			statics.startup
+					.verify(() -> AdminStartupFilter.setSuccessfulRedirectUrl("https://semoss.example.com/SemossWeb/"));
+		}
+	}
+
+	@Test
+	void keepsHowTheIdentityProviderKnowsTheLogin() throws Exception {
+		try (Statics statics = new Statics(temp, mapping())) {
+			statics.respond(assertion(attribute("uid", "u-1")), null);
+			HttpSession session = mock(HttpSession.class);
+
+			servlet(Map.of()).verifySamlOutput(request(session), mock(HttpServletResponse.class));
+
+			ArgumentCaptor<Object> login = ArgumentCaptor.forClass(Object.class);
+			verify(session).setAttribute(eq("SAML_LOGIN"), login.capture());
+			assertEquals(new SamlLogin(ISSUER, NAME_ID_XML, "idp-session-1"), login.getValue());
+		}
+	}
+
+	@Test
+	void signsNobodyInUntilThereIsAnInitialAdmin() throws Exception {
+		try (Statics statics = new Statics(temp, mapping());
+				MockedStatic<NoUserExistsFilter> admin = mockStatic(NoUserExistsFilter.class)) {
+			admin.when(NoUserExistsFilter::getAdminSetupUrl).thenReturn("https://semoss.example.com/setAdmin/");
+			statics.respond(assertion(attribute("uid", "u-1")), null);
+
+			admin.when(NoUserExistsFilter::needsInitialAdmin).thenReturn(true);
+			HttpServletResponse early = mock(HttpServletResponse.class);
+			servlet(Map.of()).doPost(request(mock(HttpSession.class)), early);
+			verify(early).sendRedirect("https://semoss.example.com/setAdmin/");
+			statics.users.verifyNoInteractions();
+
+			admin.when(NoUserExistsFilter::needsInitialAdmin).thenReturn(false);
+			servlet(Map.of()).doPost(request(mock(HttpSession.class)), mock(HttpServletResponse.class));
+			assertEquals("u-1", statics.signedIn().getId());
 		}
 	}
 
@@ -165,7 +201,8 @@ class SamlVerifierServletTest {
 			String relay = "https://semoss.example.com/SemossWeb/?sendRedirectForValidationNow=true";
 			statics.respond(assertion(attribute("uid", "u-1")), relay);
 			HttpServletResponse resp = mock(HttpServletResponse.class);
-			// the relay state is only followed to an allowed destination, here this request's origin
+			// the relay state is only followed to an allowed
+			// destination, here this request's origin
 			HttpServletRequest req = request(mock(HttpSession.class));
 			when(req.getScheme()).thenReturn("https");
 			when(req.getServerName()).thenReturn("semoss.example.com");
@@ -271,8 +308,8 @@ class SamlVerifierServletTest {
 	}
 
 	/**
-	 * An attribute as the federation library parses it out of the assertion's
-	 * XML, so each value is the raw AttributeValue element.
+	 * An attribute as the federation library parses it out of the assertion's XML,
+	 * so each value is the raw AttributeValue element.
 	 */
 	private static Attribute attribute(String name, String... values) throws SAML2Exception {
 		StringBuilder xml = new StringBuilder(
@@ -325,7 +362,8 @@ class SamlVerifierServletTest {
 			String federationLog = temp.resolve("Federation").toString();
 			utility = mockStatic(Utility.class,
 					invocation -> invocation.getMethod().getName().equals("getDIHelperProperty")
-							? (Constants.SAML_FEDERATION_LOG_PATH.equals(invocation.getArgument(0)) ? federationLog : null)
+							? (Constants.SAML_FEDERATION_LOG_PATH.equals(invocation.getArgument(0)) ? federationLog
+									: null)
 							: invocation.callRealMethod());
 			sso.when(SSOUtil::getInstance).thenReturn(util);
 			SocialPropertiesUtil properties = mock(SocialPropertiesUtil.class);
@@ -334,14 +372,16 @@ class SamlVerifierServletTest {
 			social.when(SocialPropertiesUtil::getInstance).thenReturn(properties);
 		}
 
-		private void respond(Assertion assertion, String relayState) {
+		private void respond(Assertion assertion, String relayState) throws SAML2Exception {
 			NameID nameId = mock(NameID.class);
 			when(nameId.getValue()).thenReturn("transient-1");
+			when(nameId.toXMLString(true, true)).thenReturn(NAME_ID_XML);
 			Map<String, Object> verified = new HashMap<>();
 			verified.put(SAML2Constants.ASSERTION, assertion);
 			verified.put(SAML2Constants.NAMEID, nameId);
 			verified.put(SAML2Constants.IDPENTITYID, ISSUER);
 			verified.put(SAML2Constants.RELAY_STATE, relayState);
+			verified.put(SAML2Constants.SESSION_INDEX, "idp-session-1");
 			acs.when(() -> SPACSUtils.processResponseForFedlet(any(), any(), any())).thenReturn(verified);
 		}
 

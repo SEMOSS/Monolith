@@ -62,9 +62,12 @@ import com.sun.identity.saml2.profile.SPSSOFederate;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
+import prerna.web.conf.NoUserExistsFilter;
 import prerna.web.conf.util.SSOUtil;
+import prerna.web.services.util.RedirectUtility;
 
-class SPSSOServletTest {
+class SpSSOServletTest {
 
 	private static final String SP = "/sp";
 	private static final String IDP = "https://idp.example.com/openam";
@@ -75,12 +78,63 @@ class SPSSOServletTest {
 			HttpServletRequest req = request(Map.of());
 			HttpServletResponse resp = mock(HttpServletResponse.class);
 
-			new SPSSOServlet().doGet(req, resp);
+			new SpSSOServlet().doGet(req, resp);
 
 			verify(statics.util).configureSSO(req, resp);
 			Map<String, List<String>> params = statics.authnRequest(req, resp, SP, IDP);
-			assertEquals(List.of(SAML2Constants.NAMEID_TRANSIENT_FORMAT), params.get(SAML2Constants.NAMEID_POLICY_FORMAT));
+			assertEquals(List.of(SAML2Constants.NAMEID_TRANSIENT_FORMAT),
+					params.get(SAML2Constants.NAMEID_POLICY_FORMAT));
 			assertEquals(List.of(SAML2Constants.HTTP_POST), params.get(SAML2Constants.BINDING));
+		}
+	}
+
+	@Test
+	void remembersThePageTheUserReturnsTo() throws Exception {
+		try (Statics statics = new Statics(List.of(SP), List.of(IDP));
+				MockedStatic<RedirectUtility> redirects = mockStatic(RedirectUtility.class)) {
+			String page = "https://semoss.example.com/SemossWeb/#/app/a?b=1";
+			HttpSession session = mock(HttpSession.class);
+			HttpServletRequest req = request(Map.of("redirect", " " + page + " "));
+			when(req.getSession()).thenReturn(session);
+			HttpServletResponse resp = mock(HttpServletResponse.class);
+			redirects.when(() -> RedirectUtility.allowedReturnUrl(req, page)).thenReturn(page);
+
+			new SpSSOServlet().doGet(req, resp);
+
+			verify(session).setAttribute(SSOUtil.SAML_REDIRECT_KEY, page);
+			statics.authnRequest(req, resp, SP, IDP);
+		}
+	}
+
+	@Test
+	void forgetsAPageTheUserMayNotReturnTo() throws Exception {
+		try (Statics statics = new Statics(List.of(SP), List.of(IDP));
+				MockedStatic<RedirectUtility> redirects = mockStatic(RedirectUtility.class)) {
+			HttpSession session = mock(HttpSession.class);
+			HttpServletRequest req = request(Map.of("redirect", "https://evil.example.org/"));
+			when(req.getSession()).thenReturn(session);
+			HttpServletResponse resp = mock(HttpServletResponse.class);
+
+			new SpSSOServlet().doGet(req, resp);
+
+			// the sign in goes on, to the application's own page
+			verify(session).setAttribute(SSOUtil.SAML_REDIRECT_KEY, null);
+			statics.authnRequest(req, resp, SP, IDP);
+		}
+	}
+
+	@Test
+	void setsTheInitialAdminUpBeforeAnyoneSignsIn() throws Exception {
+		try (Statics statics = new Statics(List.of(SP), List.of(IDP))) {
+			statics.admin.when(NoUserExistsFilter::needsInitialAdmin).thenReturn(true);
+			statics.admin.when(NoUserExistsFilter::getAdminSetupUrl).thenReturn("https://semoss.example.com/setAdmin/");
+			HttpServletRequest req = request(Map.of());
+			HttpServletResponse resp = mock(HttpServletResponse.class);
+
+			new SpSSOServlet().doGet(req, resp);
+
+			verify(resp).sendRedirect("https://semoss.example.com/setAdmin/");
+			statics.federate.verifyNoInteractions();
 		}
 	}
 
@@ -94,21 +148,23 @@ class SPSSOServletTest {
 			HttpServletRequest req = request(Map.of());
 			HttpServletResponse resp = mock(HttpServletResponse.class);
 
-			new SPSSOServlet().initiateSSO(req, resp);
+			new SpSSOServlet().initiateSSO(req, resp);
 
 			Map<String, List<String>> params = statics.authnRequest(req, resp, SP, IDP);
 			assertEquals(List.of(SAML2Constants.HTTP_REDIRECT), params.get(SAML2Constants.BINDING));
-			assertEquals(List.of(SAML2Constants.NAMEID_TRANSIENT_FORMAT), params.get(SAML2Constants.NAMEID_POLICY_FORMAT));
+			assertEquals(List.of(SAML2Constants.NAMEID_TRANSIENT_FORMAT),
+					params.get(SAML2Constants.NAMEID_POLICY_FORMAT));
 		}
 	}
 
 	@Test
 	void usesTheSpAndIdpTheCallerNamed() throws Exception {
 		try (Statics statics = new Statics(List.of(), List.of())) {
-			HttpServletRequest req = request(Map.of("metaAlias", "/other-sp", "idpEntityID", "https://idp2.example.com"));
+			HttpServletRequest req = request(
+					Map.of("metaAlias", "/other-sp", "idpEntityID", "https://idp2.example.com"));
 			HttpServletResponse resp = mock(HttpServletResponse.class);
 
-			new SPSSOServlet().initiateSSO(req, resp);
+			new SpSSOServlet().initiateSSO(req, resp);
 
 			statics.authnRequest(req, resp, "/other-sp", "https://idp2.example.com");
 			assertEquals(0, statics.managers.constructed().size(), "no metadata is looked up");
@@ -121,9 +177,10 @@ class SPSSOServletTest {
 			HttpServletRequest req = request(Map.of());
 			HttpServletResponse resp = mock(HttpServletResponse.class);
 
-			new SPSSOServlet().initiateSSO(req, resp);
+			new SpSSOServlet().initiateSSO(req, resp);
 
-			statics.saml.verify(() -> SAMLUtils.sendError(eq(req), eq(resp), eq(400), eq("nullSPEntityID"), anyString()));
+			statics.saml
+					.verify(() -> SAMLUtils.sendError(eq(req), eq(resp), eq(400), eq("nullSPEntityID"), anyString()));
 			statics.federate.verifyNoInteractions();
 		}
 	}
@@ -135,7 +192,7 @@ class SPSSOServletTest {
 				HttpServletRequest req = request(Map.of());
 				HttpServletResponse resp = mock(HttpServletResponse.class);
 
-				new SPSSOServlet().initiateSSO(req, resp);
+				new SpSSOServlet().initiateSSO(req, resp);
 
 				String reason = idps.isEmpty() ? "idpNotFound" : "nullIDPEntityID";
 				statics.saml.verify(() -> SAMLUtils.sendError(eq(req), eq(resp), eq(400), eq(reason), anyString()));
@@ -150,11 +207,12 @@ class SPSSOServletTest {
 				MockedStatic<SAML2SDKUtils> ids = mockStatic(SAML2SDKUtils.class)) {
 			statics.utils.when(() -> SAML2Utils.getReaderURL(SP)).thenReturn("https://reader.example.com/read");
 			ids.when(SAML2SDKUtils::generateID).thenReturn("req-1");
-			statics.utils.when(() -> SAML2Utils.getRedirectURL(eq("https://reader.example.com/read"), eq("req-1"), any()))
+			statics.utils
+					.when(() -> SAML2Utils.getRedirectURL(eq("https://reader.example.com/read"), eq("req-1"), any()))
 					.thenReturn("https://reader.example.com/read?requestID=req-1");
 			HttpServletResponse discovery = mock(HttpServletResponse.class);
 
-			new SPSSOServlet().initiateSSO(request(Map.of()), discovery);
+			new SpSSOServlet().initiateSSO(request(Map.of()), discovery);
 
 			verify(discovery).sendRedirect("https://reader.example.com/read?requestID=req-1");
 			statics.federate.verifyNoInteractions();
@@ -162,7 +220,7 @@ class SPSSOServletTest {
 			HttpServletRequest resumed = request(Map.of("requestID", "req-1"));
 			statics.utils.when(() -> SAML2Utils.getPreferredIDP(resumed)).thenReturn(IDP);
 			HttpServletResponse resp = mock(HttpServletResponse.class);
-			new SPSSOServlet().initiateSSO(resumed, resp);
+			new SpSSOServlet().initiateSSO(resumed, resp);
 
 			Map<String, List<String>> params = statics.authnRequest(resumed, resp, SP, IDP);
 			assertEquals(SP, ((Map<?, ?>) params).get("metaAlias"));
@@ -176,7 +234,7 @@ class SPSSOServletTest {
 			HttpServletRequest req = request(Map.of("requestID", "never-issued"));
 			HttpServletResponse resp = mock(HttpServletResponse.class);
 
-			new SPSSOServlet().initiateSSO(req, resp);
+			new SpSSOServlet().initiateSSO(req, resp);
 
 			statics.saml.verify(
 					() -> SAMLUtils.sendError(eq(req), eq(resp), eq(400), eq("requestProcessingError"), anyString()));
@@ -187,12 +245,13 @@ class SPSSOServletTest {
 	@Test
 	void reportsAnAuthnRequestTheLibraryCannotBuild() throws Exception {
 		try (Statics statics = new Statics(List.of(SP), List.of(IDP))) {
-			statics.federate.when(() -> SPSSOFederate.initiateAuthnRequest(any(), any(), anyString(), anyString(), any(),
-					any())).thenThrow(new SAML2Exception("no signing key"));
+			statics.federate.when(
+					() -> SPSSOFederate.initiateAuthnRequest(any(), any(), anyString(), anyString(), any(), any()))
+					.thenThrow(new SAML2Exception("no signing key"));
 			HttpServletRequest req = request(Map.of());
 			HttpServletResponse resp = mock(HttpServletResponse.class);
 
-			new SPSSOServlet().initiateSSO(req, resp);
+			new SpSSOServlet().initiateSSO(req, resp);
 
 			ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
 			statics.saml.verify(() -> SAMLUtils.sendError(eq(req), eq(resp), eq(400), eq("requestProcessingError"),
@@ -214,6 +273,7 @@ class SPSSOServletTest {
 	private static final class Statics implements AutoCloseable {
 
 		private final SSOUtil util = mock(SSOUtil.class);
+		private final MockedStatic<NoUserExistsFilter> admin = mockStatic(NoUserExistsFilter.class);
 		private final MockedStatic<SSOUtil> sso = mockStatic(SSOUtil.class);
 		private final MockedStatic<SAML2Utils> utils = mockStatic(SAML2Utils.class);
 		private final MockedStatic<SPSSOFederate> federate = mockStatic(SPSSOFederate.class);
@@ -246,6 +306,7 @@ class SPSSOServletTest {
 			federate.close();
 			utils.close();
 			sso.close();
+			admin.close();
 		}
 	}
 }

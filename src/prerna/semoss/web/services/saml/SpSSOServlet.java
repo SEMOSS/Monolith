@@ -32,6 +32,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import com.sun.identity.saml.common.SAMLUtils;
 import com.sun.identity.saml2.common.SAML2Constants;
 import com.sun.identity.saml2.common.SAML2Exception;
@@ -45,7 +48,9 @@ import jakarta.servlet.annotation.WebServlet;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import prerna.web.conf.NoUserExistsFilter;
 import prerna.web.conf.util.SSOUtil;
+import prerna.web.services.util.RedirectUtility;
 
 /**
  * Handles Service Provider (SP)-initiated SAML authentication.
@@ -54,6 +59,12 @@ import prerna.web.conf.util.SSOUtil;
  * This servlet starts SSO from this application (the SP) toward an IdP. It
  * prepares request parameters, chooses a target IdP, and delegates request
  * construction/signing to the OpenAM federation library.
+ *
+ * <p>
+ * It answers at {@link #PATH}, where {@code SpSamlFilter} sends everyone who is
+ * not signed in. {@code /SPSSOServlet} and {@code /samlSPLogin/} are deprecated
+ * addresses for it, which still answer and log a warning that names
+ * {@link #PATH}.
  *
  * <p>
  * How it connects to the rest of the SAML flow:
@@ -66,12 +77,18 @@ import prerna.web.conf.util.SSOUtil;
  * creation.</li>
  * </ol>
  */
-@WebServlet("/SPSSOServlet")
-public class SPSSOServlet extends HttpServlet {
+@WebServlet({ SpSSOServlet.PATH, "/SPSSOServlet", "/samlSPLogin/*" })
+public class SpSSOServlet extends HttpServlet {
 
 	private static final long serialVersionUID = 1L;
+	private static final Logger classLogger = LogManager.getLogger(SpSSOServlet.class);
 
-	public SPSSOServlet() {
+	/**
+	 * Where the servlet answers, within the application.
+	 */
+	public static final String PATH = "/SpSSOServlet";
+
+	public SpSSOServlet() {
 		super();
 	}
 
@@ -79,11 +96,37 @@ public class SPSSOServlet extends HttpServlet {
 	 * Entry point for SP-initiated login.
 	 *
 	 * <p>
-	 * Ensures SSO config exists and then starts AuthnRequest creation/dispatch.
+	 * Ensures SSO config exists and then starts AuthnRequest creation/dispatch. The
+	 * {@code redirect} parameter names the page the user returns to once they are
+	 * signed in, when it is one a login may return to. Otherwise the user returns
+	 * to the application's own page.
 	 */
 	@Override
 	protected void doGet(HttpServletRequest request, HttpServletResponse response)
 			throws ServletException, IOException {
+		// /SPSSOServlet and /samlSPLogin/ are deprecated addresses for this
+		// servlet that still answer
+		if (!PATH.equals(request.getServletPath())) {
+			classLogger.warn("Requests to {} are deprecated: use {} in links and loginPath settings",
+					request.getServletPath(), PATH);
+		}
+
+		// NoUserExistsFilter covers /api/* only, so a SAML login checks for
+		// the first admin itself before it signs anyone in
+		if (NoUserExistsFilter.needsInitialAdmin()) {
+			response.sendRedirect(NoUserExistsFilter.getAdminSetupUrl());
+			return;
+		}
+		// the page to return to once signed in, which SamlVerifierServlet
+		// reads from the session. An address a login may not return to is
+		// stored as null, which removes an earlier one, and the user then
+		// returns to the application's own page
+		String redirect = request.getParameter("redirect");
+		if (redirect != null && !redirect.isBlank()) {
+			request.getSession().setAttribute(SSOUtil.SAML_REDIRECT_KEY,
+					RedirectUtility.allowedReturnUrl(request, redirect.trim()));
+		}
+
 		SSOUtil util = SSOUtil.getInstance();
 		// Reads metadata and caches core values needed by the OpenAM flow.
 		util.configureSSO(request, response);
