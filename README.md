@@ -171,7 +171,7 @@ Monolith produces `target/monolith-<version>.war`. The current build targets Jav
 
 ### Dependency and profile details
 
-Monolith depends on `org.semoss:semoss:${ci.version}:shaded-dependencies`. The `ci.version` property must match in both POMs. Installing Semoss locally first supplies that dependency for Monolith.
+Monolith depends on `org.semoss:semoss:${ci.version}`. The `ci.version` property must match in both POMs. Installing Semoss locally first supplies that dependency for Monolith.
 
 | Profile | Purpose |
 | --- | --- |

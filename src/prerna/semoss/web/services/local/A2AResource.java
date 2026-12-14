@@ -800,7 +800,7 @@ public class A2AResource {
 		if ("FAILED".equals(status)) {
 			return TaskState.TASK_STATE_FAILED;
 		}
-		return TaskState.UNRECOGNIZED;
+		return TaskState.TASK_STATE_UNSPECIFIED;
 	}
 
 	private static OffsetDateTime toOffsetDateTime(Object value) {
