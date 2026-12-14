@@ -31,11 +31,14 @@
 		<url>https://github.com/SEMOSS/Monolith</url>
 	</scm>
 	<properties>
-		<ci.version>0.0.1-SNAPSHOT</ci.version>
+		<!-- Monolith's version and the Semoss version it builds against and imports as a BOM.
+		     Keep equal to vars.VERSION-SNAPSHOT: dependency scanners read this committed value,
+		     and the dev workflow fails when the two differ. CI passes -Dci.version on every
+		     Maven call; the local-semoss profile sets 0.0.1-SNAPSHOT on machines with a local
+		     Semoss install. -->
+		<ci.version>6.1.0-SNAPSHOT</ci.version>
 		<project.build.sourceEncoding>cp1252</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>cp1252</project.reporting.outputEncoding>
-		<maven.build.timestamp.format>yyyy-MM-dd HH:mm:ss</maven.build.timestamp.format>
-		<build.date>${maven.build.timestamp}</build.date>
 		<!-- Shared by the dev and deploy profiles, which configure the same plugin. Stay on
 		     3.4.x: 3.5 also applies the deploy profile's packagingExcludes to the exploded
 		     webapp, which leaves the WEB-INF/lib the libraries tarballs read empty. -->
@@ -209,6 +212,21 @@
 		</plugins>
 	</build>
 	<profiles>
+		<!-- Active on machines where Semoss was built with mvn install, so local builds use
+		     that install and produce monolith-0.0.1-SNAPSHOT for the Semoss script_dev tools.
+		     A file outside the repository activates it, so dependency scanners and CI runners
+		     never do. -->
+		<profile>
+			<id>local-semoss</id>
+			<activation>
+				<file>
+					<exists>${user.home}/.m2/repository/org/semoss/semoss/0.0.1-SNAPSHOT/semoss-0.0.1-SNAPSHOT.pom</exists>
+				</file>
+			</activation>
+			<properties>
+				<ci.version>0.0.1-SNAPSHOT</ci.version>
+			</properties>
+		</profile>
 		<!-- Used by scripts/generate-api: builds into its own directory, so classes an IDE
 		     leaves in target/classes (such as copies of Semoss classes) can never shadow the
 		     Semoss jar the OpenAPI document is read from. -->
