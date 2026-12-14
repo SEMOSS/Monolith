@@ -401,16 +401,17 @@
 			</build>
 		</profile>
 		<profile>
-			<!-- Build the war for a FIPS 140-3 deployment: keep the BouncyCastle jars
-			     out of WEB-INF/lib so the container's copies on the system classloader
-			     (${JAVA_HOME}/lib/fips) are the only ones present.
-			     These are declared directly rather than relying on semoss's scope,
-			     because transitive scope is read from the published semoss pom (which
-			     resolves bc.fips.scope to compile) and only a direct declaration
-			     overrides it.
+			<!-- Build a war for the local FIPS 140-3 image (local-docker-testing/Dockerfile.fips):
+			     keep the BouncyCastle jars out of WEB-INF/lib so the container's copies on
+			     the system classloader (${JAVA_HOME}/lib/fips) are the only ones present.
+			     The four jars arrive transitively at compile scope: bcpkix-fips from
+			     semoss, which brings bc-fips and bcutil-fips, and bctls-fips from
+			     opendj-core through the SAML library. Declaring them here at provided
+			     scope overrides that transitive scope.
 			     Note dev is activeByDefault, and Maven drops activeByDefault as soon
-			     as any other profile is named, so pass it alongside: -P dev,fips
-			     locally or -P deploy,fips for a release build.
+			     as any other profile is named, so pass it alongside: -P dev,fips.
+			     Release and snapshot builds use -P deploy, which produces both
+			     libraries tarballs.
 			     The versions come from dependencyManagement. -->
 			<id>fips</id>
 			<dependencies>
@@ -424,9 +425,10 @@
 					<artifactId>bcpkix-fips</artifactId>
 					<scope>provided</scope>
 				</dependency>
-				<!-- Not referenced at compile time - the JSSE provider is loaded from
-				     java.security at runtime. Declared so dependency scanners and the
-				     module inventory see it. -->
+				<!-- Not referenced at compile time: the container's java.security.fips
+				     names the JSSE provider at runtime. opendj-core (via the SAML library)
+				     brings it at compile scope, so it is declared here at provided scope
+				     to keep it out of WEB-INF/lib. -->
 				<dependency>
 					<groupId>org.bouncycastle</groupId>
 					<artifactId>bctls-fips</artifactId>
@@ -436,37 +438,6 @@
 					<groupId>org.bouncycastle</groupId>
 					<artifactId>bcutil-fips</artifactId>
 					<scope>provided</scope>
-				</dependency>
-				<!-- sshj pulls the non-FIPS bcprov/bcpkix/bcutil-jdk18on at runtime
-				     scope. Those would land in WEB-INF/lib beside the container's
-				     bc-fips on the system classloader, with both owning the
-				     org.bouncycastle.* namespace across two classloaders.
-				     Re-declared here only so the exclusion applies - a direct
-				     declaration at depth 1 overrides the transitive one from semoss.
-				     sshj itself stays at compile scope, so it is still packaged and
-				     SFTPStorageEngine still loads.
-				     This exclusion controls packaging, not SSH algorithm negotiation.
-				     SFTPStorageEngine.createSshConfig() explicitly restricts algorithms
-				     when the runtime requests FIPS and requires BCFIPS in approved-only
-				     mode. Standard mode retains SSHJ defaults. See
-				     Semoss/docker/SSHJ-FIPS.md for the inventory and policy exclusions.
-				     Password authentication still processes the server's public key.
-				     The wildcard also excludes future org.bouncycastle artifacts
-				     introduced through this SSHJ dependency. The slf4j exclusion
-				     matches the sshj declaration in Semoss/pom.xml. -->
-				<dependency>
-					<groupId>com.hierynomus</groupId>
-					<artifactId>sshj</artifactId>
-					<exclusions>
-						<exclusion>
-							<groupId>org.bouncycastle</groupId>
-							<artifactId>*</artifactId>
-						</exclusion>
-						<exclusion>
-							<groupId>org.slf4j</groupId>
-							<artifactId>*</artifactId>
-						</exclusion>
-					</exclusions>
 				</dependency>
 			</dependencies>
 		</profile>
@@ -573,16 +544,20 @@
 		    </exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.websocket/jakarta.websocket-api -->
+		<!-- Tomcat provides both WebSocket API jars and always loads its own copies of
+		     their packages, so the war does not ship them -->
 		<dependency>
 		    <groupId>jakarta.websocket</groupId>
 		    <artifactId>jakarta.websocket-api</artifactId>
 		    <version>${jakarta.websocket.version}</version>
+		    <scope>provided</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.websocket/jakarta.websocket-client-api -->
 		<dependency>
 		    <groupId>jakarta.websocket</groupId>
 		    <artifactId>jakarta.websocket-client-api</artifactId>
 		    <version>${jakarta.websocket.version}</version>
+		    <scope>provided</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.activation/jakarta.activation-api -->
 		<dependency>

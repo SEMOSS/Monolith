@@ -23,7 +23,7 @@ echo "Build process completed successfully!"
 
 cd local-docker-testing
 
-# Optional: pass --push to publish, or set IMAGE_TAG to retag first
+# Optional: pass --push to publish; set IMAGE_TAG to push under another tag (default local-monolith-fips)
 if [ "$1" = "--push" ]; then
     docker tag local-monolith-fips "${IMAGE_TAG:-local-monolith-fips}"
     docker push "${IMAGE_TAG:-local-monolith-fips}"
