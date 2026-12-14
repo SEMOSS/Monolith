@@ -122,9 +122,11 @@ jobs:
       - name: Clear Maven repository
         run: rm -rf .m2/repository/org/semoss
 
+      # ci.version is also passed on the command line: Maven resolves the semoss BOM
+      # import at ${ci.version} while it reads the pom, before set-property runs
       - name: Deploy with Maven
         run: |
-            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }}-SNAPSHOT -DgenerateBackupPoms=false
+            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }}-SNAPSHOT -DgenerateBackupPoms=false -Dci.version=${{ vars.VERSION }}-SNAPSHOT
             /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS deploy -P deploy -Dmaven.test.skip=${{ vars.SKIP_TESTS }}
 
       - name: Verify the FIPS libraries tarball
@@ -191,9 +193,11 @@ jobs:
       - name: Clear Maven repository
         run: rm -rf .m2/repository/org/semoss
 
+      # ci.version is also passed on the command line: Maven resolves the semoss BOM
+      # import at ${ci.version} while it reads the pom, before set-property runs
       - name: Release with Maven
         run: |
-            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }} -DgenerateBackupPoms=false
+            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }} -DgenerateBackupPoms=false -Dci.version=${{ vars.VERSION }}
             /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS deploy -P deploy -Dmaven.test.skip=${{ vars.SKIP_TESTS }}
 
       - name: Verify the FIPS libraries tarball
