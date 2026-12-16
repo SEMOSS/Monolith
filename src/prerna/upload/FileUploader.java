@@ -71,6 +71,7 @@ import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine;
 import prerna.io.connector.antivirus.VirusScannerUtils;
 import prerna.io.connector.antivirus.VirusScanningException;
@@ -429,6 +430,7 @@ public class FileUploader extends AbstractUploader {
 			}
 		}
 
+		requireRoom(engine, fileItems);
 		List<Map<String, String>> retData = processFileItems(fileItems, filePath, fePath);
 		if (pushEngine) {
 			if (engine instanceof IProject) {
@@ -760,6 +762,7 @@ public class FileUploader extends AbstractUploader {
 			}
 		}
 
+		requireRoom(engine, fileItems);
 		List<Map<String, String>> retData = processFileItems(fileItems, filePath, fePath);
 
 		// Track uploaded files in git for all engine types
@@ -796,6 +799,14 @@ public class FileUploader extends AbstractUploader {
 			ClusterUtil.pushEngineFolder(engine, filePath);
 		}
 		return retData;
+	}
+
+	// a Digital Twin's files are capped (WorkTwinFiles.requireRoom); any other project, and every engine, has no cap
+	private static void requireRoom(IEngine engine, List<DiskFileItem> fileItems) {
+		if (engine instanceof IProject) {
+			WorkTwinFiles.requireRoom((IProject) engine, fileItems.stream()
+					.filter(item -> "file".equals(item.getFieldName())).mapToLong(DiskFileItem::getSize).sum());
+		}
 	}
 
 	/**
