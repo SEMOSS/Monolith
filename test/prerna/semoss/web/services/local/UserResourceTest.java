@@ -93,6 +93,7 @@ import prerna.auth.utils.SecurityNativeUserUtils;
 import prerna.auth.utils.SecurityUpdateUtils;
 import prerna.auth.utils.SecurityUserUtils;
 import prerna.io.connector.GenericTokenFiller;
+import prerna.semoss.web.services.saml.SamlSingleLogout;
 import prerna.usertracking.AuditErrorCode;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
@@ -272,7 +273,7 @@ class UserResourceTest {
 		Response result = new UserResource().logout("ALL", true, request, response);
 
 		assertEquals(200, result.getStatus());
-		assertEquals(true, json(result).get("success"));
+		assertEquals(Map.of("success", true), json(result));
 		assertEquals(true, session.getAttribute(UserSessionLoader.IS_USER_LOGOUT));
 		verify(session).invalidate();
 		verify(response, never()).sendError(anyInt(), anyString());
@@ -291,9 +292,51 @@ class UserResourceTest {
 			assertEquals(true, json(result).get("success"));
 		}
 		assertTrue(user.getLogins().isEmpty());
+		// logging out never creates an asset project the login did not use
+		assertTrue(user.getAssetEngineMap().isEmpty());
 		verify(response).setHeader("redirect", "https://sso.example.com/out");
 		verify(response).sendError(302, "Need to redirect to https://sso.example.com/out");
 		verify(request.getSession(false)).invalidate();
+	}
+
+	@Test
+	void logoutNamesTheCustomLogoutUrlWhenAskedNotToRedirect() throws Exception {
+		HttpServletResponse response = mock(HttpServletResponse.class);
+		try (MockedStatic<DBLoader> loader = mockStatic(DBLoader.class)) {
+			loader.when(DBLoader::getCustomLogoutUrl).thenReturn("https://sso.example.com/out");
+			loader.when(DBLoader::getSessionIdKey).thenReturn("JSESSIONID");
+
+			Response result = new UserResource().logout("ALL", true,
+					signedIn(user(AuthProvider.NATIVE, "jdoe", "Jane")), response);
+
+			assertEquals("https://sso.example.com/out", json(result).get("redirectUrl"));
+		}
+		verify(response, never()).setHeader(eq("redirect"), anyString());
+		verify(response, never()).sendError(anyInt(), anyString());
+	}
+
+	@Test
+	void logoutOfASamlLoginEndsAtTheIdentityProvider() throws Exception {
+		String idpLogout = "https://idp.example.com/logout?SAMLRequest=abc";
+		HttpServletRequest request = signedIn(user(AuthProvider.SAML, "jdoe", "Jane"));
+		HttpSession session = request.getSession(false);
+		HttpServletResponse response = mock(HttpServletResponse.class);
+		try (MockedStatic<DBLoader> loader = mockStatic(DBLoader.class);
+				MockedStatic<SamlSingleLogout> saml = mockStatic(SamlSingleLogout.class)) {
+			loader.when(DBLoader::getCustomLogoutUrl).thenReturn("https://sso.example.com/out");
+			loader.when(DBLoader::getSessionIdKey).thenReturn("JSESSIONID");
+			saml.when(() -> SamlSingleLogout.getIdentityProviderLogoutUrl(session, request, response))
+					.thenAnswer(inv -> {
+						// the request is built from the session, so the session is still there
+						verify(session, never()).invalidate();
+						return idpLogout;
+					});
+
+			Response result = new UserResource().logout("ALL", true, request, response);
+
+			assertEquals(idpLogout, json(result).get("redirectUrl"));
+		}
+		verify(session).invalidate();
 	}
 
 	@Test
@@ -306,11 +349,30 @@ class UserResourceTest {
 			Response result = new UserResource().logout("github", true, request, mock(HttpServletResponse.class));
 
 			assertEquals(true, json(result).get("success"));
+			assertFalse(json(result).containsKey("redirectUrl"));
 			assertEquals(List.of(AuthProvider.NATIVE), user.getLogins());
 			assertSame(user, session.getAttribute(Constants.SESSION_USER));
 			assertNotNull(session.getAttribute(Constants.USER_ASSET_IDS));
 			verify(session, never()).invalidate();
+			// the login never opened its asset project, so there is nothing to back up
+			assertTrue(sync.constructed().isEmpty());
 		}
+	}
+
+	@Test
+	void logoutOfOneOfTwoProvidersBacksUpThatLoginsAssetProject() throws Exception {
+		User user = user(AuthProvider.NATIVE, "jdoe", "Jane");
+		user.setAccessToken(token(AuthProvider.GITHUB, "gh-1", "Jane"));
+		user.getAssetEngineMap().put(AuthProvider.GITHUB, "gh-assets");
+		HttpServletRequest request = signedIn(user);
+		try (MockedConstruction<SyncUserAssetsThread> sync = mockConstruction(SyncUserAssetsThread.class,
+				(mock, context) -> assertEquals(List.of("gh-assets"), context.arguments()))) {
+			new UserResource().logout("github", true, request, mock(HttpServletResponse.class));
+
+			assertEquals(1, sync.constructed().size());
+		}
+		// the session end backs it up again, and logging back in finds it
+		assertEquals("gh-assets", user.getAssetEngineMap().get(AuthProvider.GITHUB));
 	}
 
 	@Test

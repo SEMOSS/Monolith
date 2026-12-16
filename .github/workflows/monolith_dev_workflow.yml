@@ -14,10 +14,8 @@ env:
   MAVEN_OPTS: "-Dmaven.repo.local=.m2/repository -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=WARN -Dorg.slf4j.simpleLogger.showDateTime=true -Djava.awt.headless=true"
   MAVEN_CLI_OPTS: "-s ./settings.xml --batch-mode"
   IMAGE: "registry.gitlab.com/finestructure/pipeline-trigger:2.9.0"
-  MAVEN_REPO_TOKEN: ${{ vars.MAVEN_REPO_TOKEN }}
-  MAVEN_REPO_TOKEN_PASS: ${{ vars.MAVEN_REPO_TOKEN_PASS }}
-  MAVEN_CENTRAL_PORTAL_REPO_USERNAME: ${{ vars.MAVEN_CENTRAL_PORTAL_REPO_USERNAME }}
-  MAVEN_CENTRAL_PORTAL_REPO_PASSWORD: ${{ vars.MAVEN_CENTRAL_PORTAL_REPO_PASSWORD }}
+  MAVEN_CENTRAL_PORTAL_REPO_USERNAME: ${{ secrets.MAVEN_CENTRAL_PORTAL_REPO_USERNAME }}
+  MAVEN_CENTRAL_PORTAL_REPO_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PORTAL_REPO_PASSWORD }}
   GPG_PASS_PHRASE: ${{ secrets.GPG_PASS_PHRASE }}
   MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASS_PHRASE }}
   RELEASE: ${{ vars.RELEASE }}
@@ -57,6 +55,16 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # Dependency scanners read the committed ci.version without running this workflow,
+      # so the pom names the version CI builds
+      - name: Check the committed ci.version
+        run: |
+          expected="<ci.version>${{ vars.VERSION }}-SNAPSHOT</ci.version>"
+          if ! grep -qF "$expected" pom.xml; then
+            echo "::error file=pom.xml::Set ci.version in pom.xml to ${{ vars.VERSION }}-SNAPSHOT to match vars.VERSION"
+            exit 1
+          fi
 
       # - name: Set up JDK 8
       #   uses: actions/setup-java@v4
@@ -124,10 +132,14 @@ jobs:
       - name: Clear Maven repository
         run: rm -rf .m2/repository/org/semoss
 
+      # Every Maven call passes ci.version: Maven resolves the semoss BOM import at
+      # ${ci.version} while it reads the pom, before set-property runs, and the command
+      # line value outranks the pom's local-semoss profile. set-property writes the
+      # version into the deployed pom.
       - name: Deploy with Maven
         run: |
-            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }}-SNAPSHOT -DgenerateBackupPoms=false
-            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS deploy -P deploy -Dmaven.test.skip=${{ vars.SKIP_TESTS }}
+            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }}-SNAPSHOT -DgenerateBackupPoms=false -Dci.version=${{ vars.VERSION }}-SNAPSHOT
+            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS deploy -P deploy -Dmaven.test.skip=${{ vars.SKIP_TESTS }} -Dci.version=${{ vars.VERSION }}-SNAPSHOT
 
       - name: Verify the FIPS libraries tarball
         shell: bash
@@ -193,10 +205,14 @@ jobs:
       - name: Clear Maven repository
         run: rm -rf .m2/repository/org/semoss
 
+      # Every Maven call passes ci.version: Maven resolves the semoss BOM import at
+      # ${ci.version} while it reads the pom, before set-property runs, and the command
+      # line value outranks the pom's local-semoss profile. set-property writes the
+      # version into the deployed pom.
       - name: Release with Maven
         run: |
-            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }} -DgenerateBackupPoms=false
-            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS deploy -P deploy -Dmaven.test.skip=${{ vars.SKIP_TESTS }}
+            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS versions:set-property -Dproperty=ci.version -DnewVersion=${{ vars.VERSION }} -DgenerateBackupPoms=false -Dci.version=${{ vars.VERSION }}
+            /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS deploy -P deploy -Dmaven.test.skip=${{ vars.SKIP_TESTS }} -Dci.version=${{ vars.VERSION }}
 
       - name: Verify the FIPS libraries tarball
         shell: bash

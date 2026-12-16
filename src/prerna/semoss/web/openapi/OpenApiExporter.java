@@ -350,9 +350,9 @@ public final class OpenApiExporter {
 	static List<Class<?>> findReactors(List<String> packages) throws ClassNotFoundException {
 		List<Class<?>> reactors = new ArrayList<>();
 		ClassLoader loader = OpenApiExporter.class.getClassLoader();
-		try (ScanResult scan = new ClassGraph().enableClassInfo().acceptPackages(packages.toArray(new String[0]))
-				.scan()) {
-			for (ClassInfo info : scan.getClassesImplementing(IReactor.class.getName())) {
+		try (ScanResult scan = new ClassGraph().enableClasspath().enableClassInfo()
+				.acceptPackages(packages.toArray(new String[0])).scan()) {
+			for (ClassInfo info : scan.getAllClassesImplementing(IReactor.class.getName())) {
 				if (info.isAbstract() || info.isInterface()) {
 					continue;
 				}
