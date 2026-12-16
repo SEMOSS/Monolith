@@ -618,8 +618,11 @@ class FileUploaderTest {
 		IProject assetProject = mock(IProject.class);
 		when(assetProject.getEngineId()).thenReturn("asset-1");
 		when(assetProject.getEngineName()).thenReturn("Asset");
+		when(assetProject.getProjectId()).thenReturn("asset-1");
 		when(user.getAssetProject()).thenReturn(assetProject);
-		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class)) {
+		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class);
+				MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class)) {
+			projects.when(() -> SecurityProjectUtils.isDigitalTwin("asset-1")).thenReturn(false);
 			assets.when(() -> AssetUtility.getUserAssetFolder("Asset", "asset-1")).thenReturn(assetFolder.toString());
 
 			List<Map<String, String>> saved = files(
