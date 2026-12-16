@@ -27,6 +27,9 @@
  *******************************************************************************/
 package prerna.web.conf;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -87,6 +90,37 @@ class NoUserExistsFilterTest {
 			managers.when(WrapperManager::getInstance).thenReturn(manager);
 			utility.when(Utility::getApplicationUrl).thenReturn(APP_URL);
 			new NoUserExistsFilter().doFilter(request, response, chain);
+		}
+	}
+
+	private boolean needsInitialAdmin() {
+		try (MockedStatic<SystemEngineRegistry> registry = mockStatic(SystemEngineRegistry.class);
+				MockedStatic<WrapperManager> managers = mockStatic(WrapperManager.class)) {
+			registry.when(SystemEngineRegistry::getSecurityDb).thenReturn(mock(IRDBMSEngine.class));
+			managers.when(WrapperManager::getInstance).thenReturn(manager);
+			return NoUserExistsFilter.needsInitialAdmin();
+		}
+	}
+
+	@Test
+	void needsAnInitialAdminUntilThereIsAUser() throws Exception {
+		assumeTrue(System.getenv("SMSS_INITIAL_ADMIN") == null);
+		when(wrapper.hasNext()).thenReturn(false, true);
+
+		assertTrue(needsInitialAdmin());
+		assertFalse(needsInitialAdmin());
+		assertFalse(needsInitialAdmin());
+
+		// the answer is kept once there is a user
+		verify(manager, times(2)).getRawWrapper(any(IDatabaseEngine.class), any(SelectQueryStruct.class));
+	}
+
+	@Test
+	void setsTheInitialAdminUpInTheApplication() {
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
+			utility.when(Utility::getApplicationUrl).thenReturn(APP_URL);
+
+			assertEquals(APP_URL + "/setAdmin/", NoUserExistsFilter.getAdminSetupUrl());
 		}
 	}
 
