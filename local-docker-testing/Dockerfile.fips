@@ -23,6 +23,6 @@ RUN cd $TOMCAT_HOME/webapps && \
 # The base supplies BouncyCastle, so the war must not. Two copies across two
 # classloaders break key handling.
 RUN if [ ! -d "$JAVA_HOME/lib/fips" ]; then echo "ERROR: base is not a -fips image"; exit 1; fi; \
-    if ls $TOMCAT_HOME/webapps/Monolith/WEB-INF/lib/bc*.jar >/dev/null 2>&1; then echo "ERROR: BouncyCastle in the war, build with -P dev,fips"; exit 1; fi
+    if ls $TOMCAT_HOME/webapps/Monolith/WEB-INF/lib/bc*.jar >/dev/null 2>&1; then echo "ERROR: BouncyCastle in the war, build with -P fips"; exit 1; fi
 
 USER 1001

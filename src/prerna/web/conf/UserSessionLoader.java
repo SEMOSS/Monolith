@@ -42,6 +42,7 @@ import com.microsoft.playwright.BrowserContext;
 import jakarta.servlet.annotation.WebListener;
 import jakarta.servlet.http.HttpSession;
 import jakarta.servlet.http.HttpSessionEvent;
+import jakarta.servlet.http.HttpSessionIdListener;
 import jakarta.servlet.http.HttpSessionListener;
 import prerna.auth.SyncUserAssetsThread;
 import prerna.auth.User;
@@ -55,6 +56,7 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.LocalUserStore;
 import prerna.reactor.playwright.PlaywrightSession;
+import prerna.security.SessionIds;
 import prerna.semoss.web.services.local.A2AResource;
 import prerna.semoss.web.services.local.MCPResource;
 import prerna.usertracking.UserAuditTrailUtils;
@@ -67,7 +69,7 @@ import prerna.util.insight.InsightUtility;
 import prerna.util.openshell.OpenShellUserSandboxes;
 
 @WebListener
-public class UserSessionLoader implements HttpSessionListener {
+public class UserSessionLoader implements HttpSessionListener, HttpSessionIdListener {
 
 	/** How far short of its timeout an idle session still counts as timed out. */
 	private static final long SESSION_EXPIRY_SLACK_MS = 5000L;
@@ -81,13 +83,35 @@ public class UserSessionLoader implements HttpSessionListener {
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
 	/**
-	 * No-op session creation hook.
+	 * Gives a new session the hash that stands for its id in the access log.
 	 *
 	 * @param sessionEvent the servlet session event
 	 */
 	@Override
 	public void sessionCreated(HttpSessionEvent sessionEvent) {
-		// nothing to do
+		setHashForAccessLog(sessionEvent.getSession());
+	}
+
+	/**
+	 * Replaces the hash when the session gets a new id, as it does at sign in.
+	 *
+	 * @param sessionEvent the servlet session event
+	 * @param oldSessionId the id the session had
+	 */
+	@Override
+	public void sessionIdChanged(HttpSessionEvent sessionEvent, String oldSessionId) {
+		setHashForAccessLog(sessionEvent.getSession());
+	}
+
+	/**
+	 * Stores the hash of a session's id where the access log reads it. It is the
+	 * same hash the application logs and the audit tables have, so the lines of one
+	 * session can be found in all of them.
+	 *
+	 * @param session the session
+	 */
+	private static void setHashForAccessLog(HttpSession session) {
+		session.setAttribute(Constants.SESSION_HASH_LOG, SessionIds.hash(session.getId()));
 	}
 
 	/**
