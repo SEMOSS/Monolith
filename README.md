@@ -85,13 +85,21 @@ The expected layout is:
 ```text
 workspace/
 ├── Semoss/
+├── semoss-artifacts/        (optional)
 └── Monolith/
     └── local-docker-testing/
 ```
 
-The [build script](local-docker-testing/createLocalDockerScript.sh) installs Semoss and Monolith with Maven, skips test execution, stages the JavaScript runtime assets, and builds `local-monolith` using the [Dockerfile](local-docker-testing/Dockerfile). Run it from `local-docker-testing/` because its paths are relative to that directory.
+The [build script](local-docker-testing/createLocalDockerScript.sh) installs Semoss and Monolith with Maven, skips test execution, stages the JavaScript runtime assets and your local `Semoss/py` and `semoss-artifacts` folders, and builds `local-monolith` using the [Dockerfile](local-docker-testing/Dockerfile). Run it from `local-docker-testing/` because its paths are relative to that directory.
 
-The image layers your local WAR and staged JavaScript assets onto a published SEMOSS base that supplies the UI and other runtime assets. Changes to Python, R, other home-directory assets, or semoss-ui need their corresponding packaging or development workflow as well.
+The image layers your local WAR, the staged JavaScript assets, and your local `Semoss/py` and `semoss-artifacts` onto a published SEMOSS base that supplies the UI and other runtime assets. `Semoss/py` is copied with the same exclusions the semosshome build uses. A local `semoss-artifacts` supplies the startup scripts and the `x/` templates (`web.xml`, `RDF_Map.prop`, `social.properties`, `log4j2.xml`). Changes to R, the Python packages installed in the image, other home-directory assets, semoss-ui, or the files semoss-artifacts applies while the base image is built (`dockerBuilder_scripts`, the chroot template) need their corresponding packaging or development workflow as well.
+
+Each local folder is used when it exists. To keep the base image's copy instead, comment out its line in the build script:
+
+```bash
+LOCAL_PY=../Semoss/py
+LOCAL_ARTIFACTS=../semoss-artifacts
+```
 
 The script invokes Trivy after the image is built and writes `results.txt`. Although its message describes scanning as optional, the invocation is unconditional: a missing Trivy executable makes the script exit with an error after the image build. Use `docker image inspect local-monolith` to check whether the image was created.
 
@@ -163,10 +171,11 @@ Monolith produces `target/monolith-<version>.war`. The current build targets Jav
 
 ### Dependency and profile details
 
-Monolith depends on `org.semoss:semoss:${ci.version}:shaded-dependencies`. The `ci.version` property must match in both POMs. Installing Semoss locally first supplies that dependency for Monolith.
+Monolith depends on `org.semoss:semoss:${ci.version}` and imports the same Semoss POM as a BOM for its dependency versions. The committed `ci.version` is the version CI builds, so dependency scanners that read [pom.xml](pom.xml) resolve the published Semoss. Installing Semoss locally (`mvn install` in `Semoss/`) puts `semoss-0.0.1-SNAPSHOT` in `~/.m2/repository`, which activates the `local-semoss` profile: local builds then use that install and produce `monolith-0.0.1-SNAPSHOT.war`.
 
 | Profile | Purpose |
 | --- | --- |
+| `local-semoss` (active when `~/.m2/repository` holds a local Semoss `0.0.1-SNAPSHOT` install) | Builds against the local Semoss install at `0.0.1-SNAPSHOT` |
 | `dev` — active by default | Builds the web application with its dependencies for development |
 | `deploy` | Produces release packaging, separate library archives, and signed artifacts |
 | `fips` | Adjusts cryptographic dependencies for a container-supplied provider; the local FIPS script uses `-P dev,fips` |
@@ -290,7 +299,8 @@ The local [Dockerfile](local-docker-testing/Dockerfile) preserves `web.xml` from
 | Symptom | What to check |
 | --- | --- |
 | `cd ../../Semoss` fails in the build script | Keep `Semoss/` and `Monolith/` as siblings and invoke the script from `Monolith/local-docker-testing/`. |
-| Maven cannot resolve the SEMOSS dependency | Install Semoss first and confirm the `ci.version` values match. |
+| Maven cannot resolve the SEMOSS dependency | Install Semoss first (`mvn install` in `Semoss/`) so the `local-semoss` profile activates; `mvn help:active-profiles` lists it. |
+| A local build produces `monolith-<CI version>.war` instead of `monolith-0.0.1-SNAPSHOT.war` | Maven's local repository lives outside `~/.m2/repository`, so `local-semoss` stays off; pass `-Dci.version=0.0.1-SNAPSHOT`. |
 | Compilation reports an unsupported release or Java version | Check that `mvn -version` uses JDK 21. |
 | Compose cannot find or tries to pull `local-monolith` | Build the image in the same Docker daemon/context used by Compose and avoid `--pull always`. |
 | The script fails with `trivy: command not found` | Install Trivy to complete scanning; the image may already exist because scanning follows the Docker build. |
