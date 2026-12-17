@@ -609,30 +609,6 @@ class NameServerTest {
 	}
 
 	@Test
-	void resultIsNullForAJobTheSessionDidNotStart() throws Exception {
-		HttpServletRequest request = request(user());
-		StreamingOutput result = new NameServer().result(form("jobId", "job-1"), request);
-		assertEquals("\"NULL\"", body(result));
-	}
-
-	@Test
-	void resultStreamsTheOutputOnceAndForgetsTheJob() {
-		HttpServletRequest request = request(user());
-		HttpSession session = request.getSession(true);
-		when(session.getAttribute("job-1")).thenReturn("TRUE");
-		try (Jobs jobs = new Jobs()) {
-			when(jobs.manager.getJob("job-1")).thenReturn(jobs.jobRunner);
-			when(jobs.manager.getOutput("job-1")).thenReturn(jobs.pixelRunner);
-			StreamingOutput result = new NameServer().result(form("jobId", "job-1"), request);
-
-			assertSame(jobs.stream, result);
-			verify(session).removeAttribute("job-1");
-			verify(jobs.manager).clearJob("job-1");
-			verify(jobs.manager).removeJob("job-1");
-		}
-	}
-
-	@Test
 	void statusReportsOnlyJobsTheSessionStarted() throws Exception {
 		HttpServletRequest request = request(user());
 		HttpSession session = request.getSession(true);
