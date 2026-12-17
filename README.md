@@ -173,12 +173,13 @@ Monolith produces `target/monolith-<version>.war`. The current build targets Jav
 
 Monolith depends on `org.semoss:semoss:${ci.version}` and imports the same Semoss POM as a BOM for its dependency versions. The committed `ci.version` is the version CI builds, so dependency scanners that read [pom.xml](pom.xml) resolve the published Semoss. Installing Semoss locally (`mvn install` in `Semoss/`) puts `semoss-0.0.1-SNAPSHOT` in `~/.m2/repository`, which activates the `local-semoss` profile: local builds then use that install and produce `monolith-0.0.1-SNAPSHOT.war`.
 
+Every build packages the web application from `WebContent` with its dependencies. These profiles adjust it:
+
 | Profile | Purpose |
 | --- | --- |
 | `local-semoss` (active when `~/.m2/repository` holds a local Semoss `0.0.1-SNAPSHOT` install) | Builds against the local Semoss install at `0.0.1-SNAPSHOT` |
-| `dev` — active by default | Builds the web application with its dependencies for development |
 | `deploy` | Produces release packaging, separate library archives, and signed artifacts |
-| `fips` | Adjusts cryptographic dependencies for a container-supplied provider; the local FIPS script uses `-P dev,fips` |
+| `fips` | Adjusts cryptographic dependencies for a container-supplied provider; the local FIPS script uses it |
 
 A WAR build is one part of a working installation. Running it also requires the SEMOSS home directory, configuration, system databases, runtime dependencies, and frontend assets. The Docker workflows provide that assembled environment.
 
