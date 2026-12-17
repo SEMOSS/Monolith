@@ -46,6 +46,7 @@ import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletContextEvent;
 import jakarta.servlet.ServletContextListener;
 import jakarta.servlet.SessionCookieConfig;
+import jakarta.servlet.SessionTrackingMode;
 import prerna.auth.utils.ExpiredAccessRemoval;
 import prerna.cluster.util.ClusterUtil;
 import prerna.ds.node.NodeUtils;
@@ -180,6 +181,10 @@ public class DBLoader implements ServletContextListener {
 			context.setInitParameter(Constants.CUSTOM_LOGOUT_URL, trimmedUrl);
 			DBLoader.customLogoutUrl = trimmedUrl;
 		}
+
+		// the session id only travels in its cookie. Tomcat can also add it to an
+		// address, which the access log and the browser history keep
+		context.setSessionTrackingModes(Set.of(SessionTrackingMode.COOKIE));
 
 		// get the session id key
 		if (context.getSessionCookieConfig() != null) {

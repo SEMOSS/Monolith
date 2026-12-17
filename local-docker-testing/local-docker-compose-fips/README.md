@@ -25,7 +25,7 @@ These run `image: local-monolith-fips`, which is **not** the image
 ./createLocalFipsDockerScript.sh
 ```
 
-That builds Monolith with `-P dev,fips` (BouncyCastle excluded from `WEB-INF/lib`),
+That builds Monolith with `-P fips` (BouncyCastle excluded from `WEB-INF/lib`),
 then [../Dockerfile.fips](../Dockerfile.fips) puts that war on the `-fips` base
 image, which already supplies the validated provider, and fails the build if the
 base has no `$JAVA_HOME/lib/fips` or the war carries any `bc*.jar`. As with the
