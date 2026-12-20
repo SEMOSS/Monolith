@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -926,10 +927,18 @@ class NameServerTest {
 		assertEquals("Could not find the insight id", json(response).get(Constants.ERROR_MESSAGE));
 	}
 
+	/**
+	 * An open insight of the caller, in the caller's session, that has the given
+	 * export file under the given key.
+	 */
 	private Insight insightWithExport(String key, String path) {
 		Insight insight = mock(Insight.class);
 		String id = UUID.randomUUID().toString();
 		when(insight.getInsightId()).thenReturn(id);
+		// Insight.belongsTo reads the insight's own user, which setUser sets
+		doCallRealMethod().when(insight).setUser(any());
+		doCallRealMethod().when(insight).belongsTo(any());
+		insight.setUser(user());
 		InsightStore.getInstance().put(insight);
 		InsightStore.getInstance().addToSessionHash(sessionId, id);
 		storedInsights.add(id);
