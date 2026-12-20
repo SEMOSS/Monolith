@@ -88,7 +88,6 @@ import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
 import prerna.notifications.NotificationDbUtils;
 import prerna.om.Insight;
-import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectRemoteMCP;
@@ -1135,7 +1134,8 @@ public class ProjectResource {
 			}
 		}
 		// now we have the insight id.. execute
-		Insight insight = InsightStore.getInstance().get(insightId);
+		Insight insight = ResourceUtility.getCallerInsight(insightId,
+				(User) session.getAttribute(Constants.SESSION_USER));
 		if (insight == null) {
 			return WebUtility.getBinarySO("No such insight");
 		}
@@ -1293,7 +1293,8 @@ public class ProjectResource {
 						projectId, insightId, e);
 			}
 		}
-		Insight insight = InsightStore.getInstance().get(insightId);
+		Insight insight = ResourceUtility.getCallerInsight(insightId,
+				(User) session.getAttribute(Constants.SESSION_USER));
 		if (insight == null) {
 			return WebUtility.getSO("No such insight");
 		}
@@ -1395,9 +1396,7 @@ public class ProjectResource {
 
 		// With a project id the saved insight is opened in a new insight on every
 		// call, as in runJdbcSqlAsJson
-		if (!projectId.equalsIgnoreCase("session")) // && InsightStore.getInstance().get(insightId) == null) // see if
-													// you can open the insight
-		{
+		if (!projectId.equalsIgnoreCase("session")) {
 			NameServer server = resourceContext.getResource(NameServer.class);
 			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
 			Map<String, String> paramMap = new HashMap<String, String>();
@@ -1426,7 +1425,8 @@ public class ProjectResource {
 			}
 		}
 
-		Insight insight = InsightStore.getInstance().get(insightId);
+		Insight insight = ResourceUtility.getCallerInsight(insightId,
+				(User) session.getAttribute(Constants.SESSION_USER));
 		if (insight == null) {
 			return WebUtility.getSO("No such insight");
 		}

@@ -91,7 +91,10 @@ public class InsightWebsocket {
 			return;
 		}
 		if (insightId.equalsIgnoreCase("new")) {
+			// the new insight is the user's, so its id works on every endpoint the
+			// user calls
 			Insight in = new Insight();
+			in.setUser(user);
 			InsightStore.getInstance().put(in);
 			InsightStore.getInstance().addToSessionHash(httpSessionId, in.getInsightId());
 			insightId = in.getInsightId();
@@ -238,8 +241,8 @@ public class InsightWebsocket {
 	}
 
 	/**
-	 * Checks that the socket's user may read a room, the same way the room's
-	 * pixels do, before its transcript is streamed.
+	 * Checks that the socket's user may read a room, the same way the room's pixels
+	 * do, before its transcript is streamed.
 	 *
 	 * @param session the socket
 	 * @param roomId  the room to watch
