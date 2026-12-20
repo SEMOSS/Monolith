@@ -84,6 +84,7 @@ import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.reactor.IReactor;
 import prerna.reactor.ReactorFactory;
+import prerna.reactor.agent.AgentCancelHook;
 import prerna.reactor.agent.mcp.MCPErrorCode;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.run.AgentRunService;
@@ -91,18 +92,32 @@ import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
 import prerna.sablecc2.PixelUtility;
+import prerna.sablecc2.comm.JobStreamEnvelopes;
 import prerna.sablecc2.comm.PixelJobManager;
+import prerna.sablecc2.comm.PixelJobManager.InterruptResult;
 import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.sablecc2.comm.PixelJobStatus;
 import prerna.sablecc2.om.execptions.SemossMCPException;
 import prerna.security.SecretRedactor;
-import prerna.semoss.web.services.remote.CentralNameServer;
+import prerna.tcp.client.SocketClient;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.gson.GsonUtility;
 import prerna.web.services.util.WebUtility;
 
+/**
+ * Serves the {@code /engine} endpoints. Most of them run pixel for the signed
+ * in user: {@code /runPixel}, {@code /runPython} and {@code /runReactorMCP}
+ * answer with the output of the run, and {@code /runPixelAsync} starts a job
+ * whose status, messages and result the job endpoints serve to the session that
+ * started it. The class also sends files an insight exported, answers with an
+ * insight's pipeline, and serves the engine and insight search endpoints.
+ * <p>
+ * An endpoint that takes an insight id serves only the caller's own open
+ * insight ({@link ResourceUtility#getCallerInsight}), from any session, and
+ * answers another person's insight as one that is not open.
+ */
 @Path("/engine")
 @PermitAll
 public class NameServer {
@@ -113,21 +128,28 @@ public class NameServer {
 	private static final String INSIGHT_NOT_FOUND = "INSIGHT_NOT_FOUND";
 	private static final String EXPRESSION_NOT_FOUND = "EXPRESSION_NOT_FOUND";
 
-	////////////////////////////////////////////////////////////////////////////////
-
+	/**
+	 * Sends a file the caller's insight exported, as an attachment.
+	 *
+	 * @param request   the request, whose session holds the signed in user
+	 * @param insightId the id of the caller's open insight that exported the file
+	 * @param fileKey   the key the insight gave the file when it exported it
+	 * @return the file, or a 400 error when the insight is not the caller's open
+	 *         insight or the key names no exported file
+	 */
 	@GET
 	@Path("/downloadFile")
 	@Produces(MediaType.APPLICATION_OCTET_STREAM)
-	public Response downloadFile(@QueryParam("insightId") String insightId, @QueryParam("fileKey") String fileKey) {
-		// for "security"
-		// require the person to have both the insight id
-		// and the file id
-		// in order to download the file
-
+	public Response downloadFile(@Context HttpServletRequest request, @QueryParam("insightId") String insightId,
+			@QueryParam("fileKey") String fileKey) {
+		// the file is sent only for an insight the caller may use and the key of a
+		// file it exported
 		insightId = WebUtility.inputSanitizer(insightId);
 		fileKey = WebUtility.inputSQLSanitizer(fileKey);
 
-		Insight insight = InsightStore.getInstance().get(insightId);
+		HttpSession session = request.getSession(false);
+		User user = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
+		Insight insight = ResourceUtility.getCallerInsight(insightId, user);
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not find the insight id");
@@ -144,10 +166,8 @@ public class NameServer {
 			}
 
 			String exportName = FilenameUtils.getName(filePath);
-			return Response.status(200).entity(exportFile)
-					.header("Content-Disposition",
-							WebUtility.responseHeaderValue("attachment; filename=\"" + exportName + "\""))
-					.build();
+			return Response.status(200).entity(exportFile).header("Content-Disposition",
+					WebUtility.responseHeaderValue("attachment; filename=\"" + exportName + "\"")).build();
 		} catch (Exception e) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
@@ -155,38 +175,40 @@ public class NameServer {
 		}
 	}
 
-	///////////////////////////////////////////////
-	///////////////////////////////////////////////
-	///////////////////////////////////////////////
-
+	/**
+	 * Runs a pixel expression for the signed in user and answers with its output
+	 * once the run finishes.
+	 * <p>
+	 * Body fields, as JSON or form-urlencoded:
+	 * <ul>
+	 * <li>{@code expression} (required) - the pixel to run; a missing closing
+	 * {@code ;} is added</li>
+	 * <li>{@code insightId} (optional) - the caller's open insight to run in; a new
+	 * insight is made when it is missing, empty, {@code "undefined"} or
+	 * {@code "new"}</li>
+	 * <li>{@code tz} (optional) - the user's IANA time zone; a missing or unknown
+	 * one uses the application time zone</li>
+	 * </ul>
+	 * The insight joins the caller's session and has the caller as its user. A run
+	 * the scheduler sends runs the insight in scheduler mode, and when a load
+	 * balancer cookie name is configured, the request's route goes with the job.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @return the pixel output; a 401 error, ending the session, when no user is
+	 *         signed in; a 400 error when the body cannot be read, the expression
+	 *         is missing ({@code EXPRESSION_NOT_FOUND}) or the insight is not the
+	 *         caller's open insight ({@code INSIGHT_NOT_FOUND})
+	 */
 	@POST
 	@Path("/runPixel")
 	@Consumes({ "application/x-www-form-urlencoded", "application/json" })
 	@Produces("application/json;charset=utf-8")
 	public Response runPixelSync(@Context HttpServletRequest request) {
-		// I need to do a couple of things here
-		// I need to get the basic blocking queue as a singleton
-		// create a thread
-		// set the insight and pixels into the thread
-		// and then let it lose
-
-		// I need a couple of different statistics for this user and panel
-		// is user (initially I had he, but then diversity) listening for
-		// stdout, stderr or both
-		// what is the level of log the user wants and the panel wants
-
-		// other than that -
-		// there is a jobID status Hash - this can eventually be zookeeper
-		// Then there is a jobID to message if the user has turned on the stdout, then
-		// it has a stack of messages
-		// once the job is done, the stack is also cleared
-
 		HttpSession session = request.getSession(false);
 		String sessionId = null;
 		String routeId = null;
 		User user = null;
 		Insight insight = null;
-		boolean dropLogging = true;
 
 		if (session != null) {
 			sessionId = session.getId();
@@ -223,7 +245,6 @@ public class NameServer {
 		String insightId = null;
 		String expression = null;
 		String strTz = null;
-		String logStr = null;
 
 		String contentType = request.getContentType();
 		if (contentType != null && contentType.toLowerCase().contains("application/json")) {
@@ -250,9 +271,6 @@ public class NameServer {
 						: null;
 				strTz = jsonObject.has("tz") && !jsonObject.get("tz").isJsonNull() ? jsonObject.get("tz").getAsString()
 						: null;
-				logStr = jsonObject.has("dropLogging") && !jsonObject.get("dropLogging").isJsonNull()
-						? jsonObject.get("dropLogging").getAsString()
-						: null;
 
 				// Sanitize the extracted values
 				if (insightId != null) {
@@ -260,9 +278,6 @@ public class NameServer {
 				}
 				if (strTz != null) {
 					strTz = WebUtility.inputSQLSanitizer(strTz);
-				}
-				if (logStr != null) {
-					logStr = WebUtility.inputSQLSanitizer(logStr);
 				}
 			} catch (IOException e) {
 				classLogger.error("Error reading JSON request body", e);
@@ -280,7 +295,6 @@ public class NameServer {
 			insightId = WebUtility.inputSanitizer(request.getParameter("insightId"));
 			expression = request.getParameter("expression");
 			strTz = WebUtility.inputSQLSanitizer(request.getParameter("tz"));
-			logStr = WebUtility.inputSQLSanitizer(request.getParameter("dropLogging"));
 		}
 
 		if (expression == null || (expression = expression.trim()).isEmpty()) {
@@ -302,10 +316,8 @@ public class NameServer {
 			InsightStore.getInstance().put(insight);
 			insightId = insight.getInsightId();
 		} else {
-			// or just get it from the store
-			// the session id needs to be checked
-			// you better have a valid id... or else... O_O
-			insight = InsightStore.getInstance().get(insightId);
+			// or an open insight the caller may use
+			insight = ResourceUtility.getCallerInsight(insightId, user);
 			if (insight == null) {
 				Map<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE, "Could not find the insight id");
@@ -340,33 +352,25 @@ public class NameServer {
 			insight.setSchedulerMode(schedulerMode);
 		}
 
-		// are we running runPixel in runPixel on the same insight?
-		if (logStr != null) {
-			dropLogging = Boolean.parseBoolean(logStr);
-		}
-
-		return runPixelJob(user, insight, expression, insightId, sessionId, routeId, dropLogging);
+		return runPixelJob(insight, expression, insightId, sessionId, routeId);
 	}
 
 	/**
-	 * Convenience wrapper around {@link #runPixelSync(HttpServletRequest)} that
-	 * accepts raw Python source in a {@code code} field and dispatches it as the
-	 * pixel expression {@code Py(code="...")}. Saves callers from having to
-	 * handcraft pixel syntax (and from escaping quotes/backslashes/newlines) just
-	 * to run a snippet of Python.
+	 * Runs Python code for the signed in user and answers with its output once the
+	 * run finishes. The code runs as the pixel {@code Py(code="...")}, with its
+	 * quotes, backslashes and newlines escaped by {@link Gson#toJson(Object)}, so a
+	 * caller sends plain Python and no pixel syntax.
 	 * <p>
-	 * Body fields (JSON or form-urlencoded):
+	 * Body fields, as JSON or form-urlencoded:
 	 * <ul>
-	 * <li>{@code code} (required) - the Python source to execute</li>
-	 * <li>{@code insightId} (optional) - existing insight to run within; a new
-	 * transient insight is created if missing/{@code "new"}</li>
-	 * <li>{@code tz} (optional) - IANA timezone for the user</li>
-	 * <li>{@code dropLogging} (optional) - same as
-	 * {@link #runPixelSync(HttpServletRequest)}</li>
+	 * <li>{@code code} (required) - the Python source to run</li>
+	 * <li>{@code insightId} and {@code tz} (optional) - as
+	 * {@link #runPixelSync(HttpServletRequest)} takes them</li>
 	 * </ul>
-	 * The Python code is passed through {@link Gson#toJson(Object)} so any embedded
-	 * quotes, backslashes, and newlines are safely escaped into the pixel
-	 * expression.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @return the output, or the errors {@link #runPixelSync(HttpServletRequest)}
+	 *         answers, with a missing {@code code} as {@code EXPRESSION_NOT_FOUND}
 	 */
 	@POST
 	@Path("/runPython")
@@ -378,7 +382,6 @@ public class NameServer {
 		String routeId = null;
 		User user = null;
 		Insight insight = null;
-		boolean dropLogging = true;
 
 		if (session != null) {
 			sessionId = session.getId();
@@ -415,7 +418,6 @@ public class NameServer {
 		String insightId = null;
 		String code = null;
 		String strTz = null;
-		String logStr = null;
 
 		String contentType = request.getContentType();
 		if (contentType != null && contentType.toLowerCase().contains("application/json")) {
@@ -439,18 +441,12 @@ public class NameServer {
 						: null;
 				strTz = jsonObject.has("tz") && !jsonObject.get("tz").isJsonNull() ? jsonObject.get("tz").getAsString()
 						: null;
-				logStr = jsonObject.has("dropLogging") && !jsonObject.get("dropLogging").isJsonNull()
-						? jsonObject.get("dropLogging").getAsString()
-						: null;
 
 				if (insightId != null) {
 					insightId = WebUtility.inputSanitizer(insightId);
 				}
 				if (strTz != null) {
 					strTz = WebUtility.inputSQLSanitizer(strTz);
-				}
-				if (logStr != null) {
-					logStr = WebUtility.inputSQLSanitizer(logStr);
 				}
 			} catch (IOException e) {
 				classLogger.error("Error reading JSON request body for /runPython", e);
@@ -467,7 +463,6 @@ public class NameServer {
 			insightId = WebUtility.inputSanitizer(request.getParameter("insightId"));
 			code = request.getParameter("code");
 			strTz = WebUtility.inputSQLSanitizer(request.getParameter("tz"));
-			logStr = WebUtility.inputSQLSanitizer(request.getParameter("dropLogging"));
 		}
 
 		if (code == null || code.trim().isEmpty()) {
@@ -489,7 +484,7 @@ public class NameServer {
 			InsightStore.getInstance().put(insight);
 			insightId = insight.getInsightId();
 		} else {
-			insight = InsightStore.getInstance().get(insightId);
+			insight = ResourceUtility.getCallerInsight(insightId, user);
 			if (insight == null) {
 				Map<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE, "Could not find the insight id");
@@ -523,13 +518,29 @@ public class NameServer {
 			insight.setSchedulerMode(schedulerMode);
 		}
 
-		if (logStr != null) {
-			dropLogging = Boolean.parseBoolean(logStr);
-		}
-
-		return runPixelJob(user, insight, expression, insightId, sessionId, routeId, dropLogging);
+		return runPixelJob(insight, expression, insightId, sessionId, routeId);
 	}
 
+	/**
+	 * Runs one reactor as an MCP tool call for the signed in user and answers in
+	 * JSON-RPC 2.0. The body is a {@code tools/call} request: {@code params.name}
+	 * names the reactor, and {@code params.arguments} holds its inputs, which
+	 * become the reactor's pixel through its tool input schema.
+	 * {@code _meta.insightId} names the caller's open insight to run in, and a new
+	 * insight is made when it is missing, empty, {@code "undefined"} or
+	 * {@code "new"}; {@code _meta.tz} sets the user's time zone.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @return a {@code result} whose {@code content} holds the reactor output as
+	 *         one text item; a JSON-RPC error with
+	 *         {@link MCPErrorCode#RESOURCE_ACCESS_DENIED} and status 401 when no
+	 *         user is signed in, {@link MCPErrorCode#PARSE_ERROR} and status 400
+	 *         when the body is not JSON, or the tool's error code, else
+	 *         {@link MCPErrorCode#TOOL_EXECUTION_FAILED}, and status 400 when the
+	 *         reactor fails, its message redacted of secrets; a 400
+	 *         {@code INSIGHT_NOT_FOUND} error when the insight is not the caller's
+	 *         open insight
+	 */
 	@POST
 	@Path("/runReactorMCP")
 	@Consumes({ "application/json" })
@@ -539,8 +550,7 @@ public class NameServer {
 		 * Simpler way of running pixel reactor { "jsonrpc": "2.0", "id":
 		 * "unique-request-id", "method": "tools/call", "params": { "name":
 		 * "reactorName", "arguments": { "param1": "value1", "param2": "value2" } },
-		 * "_meta":{ "insightId":"insightId", "tz":"timezone",
-		 * "dropLogging":"dropLogging", "contextProjectId":"projectId" } }
+		 * "_meta":{ "insightId":"insightId", "tz":"timezone" } }
 		 */
 
 		JSONObject response = new JSONObject();
@@ -647,10 +657,8 @@ public class NameServer {
 			InsightStore.getInstance().put(insight);
 			insightId = insight.getInsightId();
 		} else {
-			// or just get it from the store
-			// the session id needs to be checked
-			// you better have a valid id... or else... O_O
-			insight = InsightStore.getInstance().get(insightId);
+			// or an open insight the caller may use
+			insight = ResourceUtility.getCallerInsight(insightId, user);
 			if (insight == null) {
 				Map<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE, "Could not find the insight id");
@@ -750,6 +758,16 @@ public class NameServer {
 		}
 	}
 
+	/**
+	 * Answers with the pipeline of the caller's open insight, named by the form
+	 * field {@code insightId}: its recipe as pipeline metadata, built by
+	 * {@link PixelUtility#generatePipeline(Insight)}.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @return the pipeline; a 401 error when no user is signed in; a 400 error when
+	 *         the insight is not the caller's open insight
+	 *         ({@code INSIGHT_NOT_FOUND}) or the pipeline cannot be built
+	 */
 	@POST
 	@Path("/getPipeline")
 	@Produces("application/json;charset=utf-8")
@@ -771,7 +789,7 @@ public class NameServer {
 		}
 
 		String insightId = WebUtility.inputSanitizer(request.getParameter("insightId"));
-		Insight insight = InsightStore.getInstance().get(insightId);
+		Insight insight = ResourceUtility.getCallerInsight(insightId, user);
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not find the insight id");
@@ -794,18 +812,21 @@ public class NameServer {
 	}
 
 	/**
-	 * 
-	 * @param user
-	 * @param insight
-	 * @param expression
-	 * @param insightId
-	 * @param sessionId
-	 * @param routeId
-	 * @param dropLogging
-	 * @return
+	 * Runs a pixel expression as a job on the insight, waits for it to finish and
+	 * answers with its output. The job id is the insight id. When the run ends the
+	 * job is marked complete, and the job and its messages are removed from the
+	 * {@link PixelJobManager}.
+	 *
+	 * @param insight    the insight to run in
+	 * @param expression the pixel to run
+	 * @param insightId  the insight's id, used as the job id
+	 * @param sessionId  the caller's session id
+	 * @param routeId    the load balancer route of the request, or null
+	 * @return the pixel output, or a 500 error with the failure message, redacted
+	 *         of secrets
 	 */
-	public static Response runPixelJob(User user, Insight insight, String expression, String insightId,
-			String sessionId, String routeId, boolean dropLogging) {
+	public static Response runPixelJob(Insight insight, String expression, String insightId, String sessionId,
+			String routeId) {
 		PixelJobManager manager = PixelJobManager.getManager();
 		PixelJobRunner jobRunner = manager.makeJob(WebUtility.inputSanitizer(insightId), insight, sessionId, routeId);
 		String jobId = jobRunner.getJobId();
@@ -827,30 +848,26 @@ public class NameServer {
 							"no-store, no-cache, must-revalidate, max-age=0, post-check=0, pre-check=0")
 					.header("Pragma", "no-cache").build();
 		} finally {
-			// there are times when we spin up
-			// other runPixel requests on the same
-			// insight but don't want to drop the master insight
-			// console logging
-			// example is ExportToExcel grids
 			jobRunner.setStatus(PixelJobStatus.COMPLETE);
-			if (dropLogging) {
-				manager.clearJob(jobId);
-				manager.removeJob(jobId);
-				// dont do this
-				// let the clearing happen from the UserSessionLoader
-				// so that we also close any user processes that exist
-//				if(insight.isTemporaryInsight()) {
-//					InsightStore.getInstance().removeFromSessionHash(WebUtility.inputSQLSanitizer(sessionId), WebUtility.inputSQLSanitizer(insightId));
-//				}
-			}
+			manager.clearJob(jobId);
+			manager.removeJob(jobId);
+			// dont do this
+			// let the clearing happen from the UserSessionLoader
+			// so that we also close any user processes that exist
+			// if(insight.isTemporaryInsight()) {
+			// InsightStore.getInstance().removeFromSessionHash(WebUtility.inputSQLSanitizer(sessionId),
+			// WebUtility.inputSQLSanitizer(insightId));
+			// }
 		}
 	}
 
 	/**
-	 * 
-	 * @param insight
-	 * @param expression
-	 * @return
+	 * Answers with the insight's pipeline, built by
+	 * {@link PixelUtility#generatePipeline(Insight)} while holding the insight's
+	 * lock.
+	 *
+	 * @param insight the insight
+	 * @return the pipeline as JSON, or a 400 error with the failure message
 	 */
 	public static Response getInsightPipeline(final Insight insight) {
 		synchronized (insight) {
@@ -866,6 +883,23 @@ public class NameServer {
 		}
 	}
 
+	/**
+	 * Starts a pixel expression as a job for the signed in user and answers with
+	 * the job id at once. The job runs on a virtual thread of its own, and its id
+	 * is marked on the caller's session: the job endpoints ({@code /status},
+	 * {@code /console}, {@code /error}, {@code /pixelJobStreaming}, {@code /result}
+	 * and {@code /terminate}) serve the job only to that session.
+	 * <p>
+	 * Body fields, as JSON or form-urlencoded: {@code expression} (required), and
+	 * {@code insightId} and {@code tz} (optional), as
+	 * {@link #runPixelSync(HttpServletRequest)} takes them.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @return the job id under {@code jobId}; a 401 error when no user is signed
+	 *         in; a 400 error when the body cannot be read, the expression is
+	 *         missing ({@code EXPRESSION_NOT_FOUND}) or the insight is not the
+	 *         caller's open insight ({@code INSIGHT_NOT_FOUND})
+	 */
 	@POST
 	@Path("runPixelAsync")
 	@Consumes({ "application/x-www-form-urlencoded", "application/json" })
@@ -909,7 +943,6 @@ public class NameServer {
 		String insightId = null;
 		String expression = null;
 		String strTz = null;
-		String logStr = null;
 
 		String contentType = request.getContentType();
 		if (contentType != null && contentType.toLowerCase().contains("application/json")) {
@@ -936,9 +969,6 @@ public class NameServer {
 						: null;
 				strTz = jsonObject.has("tz") && !jsonObject.get("tz").isJsonNull() ? jsonObject.get("tz").getAsString()
 						: null;
-				logStr = jsonObject.has("dropLogging") && !jsonObject.get("dropLogging").isJsonNull()
-						? jsonObject.get("dropLogging").getAsString()
-						: null;
 
 				// Sanitize the extracted values
 				if (insightId != null) {
@@ -946,9 +976,6 @@ public class NameServer {
 				}
 				if (strTz != null) {
 					strTz = WebUtility.inputSQLSanitizer(strTz);
-				}
-				if (logStr != null) {
-					logStr = WebUtility.inputSQLSanitizer(logStr);
 				}
 			} catch (IOException e) {
 				classLogger.error("Error reading JSON request body", e);
@@ -966,7 +993,6 @@ public class NameServer {
 			insightId = WebUtility.inputSanitizer(request.getParameter("insightId"));
 			expression = request.getParameter("expression");
 			strTz = WebUtility.inputSQLSanitizer(request.getParameter("tz"));
-			logStr = WebUtility.inputSQLSanitizer(request.getParameter("dropLogging"));
 		}
 
 		if (expression == null || (expression = expression.trim()).isEmpty()) {
@@ -988,10 +1014,8 @@ public class NameServer {
 			InsightStore.getInstance().put(insight);
 			insightId = insight.getInsightId();
 		} else {
-			// or just get it from the store
-			// the session id needs to be checked
-			// you better have a valid id... or else... O_O
-			insight = InsightStore.getInstance().get(insightId);
+			// or an open insight the caller may use
+			insight = ResourceUtility.getCallerInsight(insightId, user);
 			if (insight == null) {
 				Map<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE, "Could not find the insight id");
@@ -1034,11 +1058,16 @@ public class NameServer {
 	}
 
 	/**
-	 * Get the final result from a async pixel execution
-	 * 
-	 * @param form
-	 * @param request
-	 * @return
+	 * Answers with the output of a job {@link #runPixelAsync(HttpServletRequest)}
+	 * started for the caller's session. A caller asks once {@code /status} reports
+	 * the job finished ({@code ProgressComplete}): the output is streamed, and the
+	 * job, its messages and its mark on the session are removed, so a job's result
+	 * is read once.
+	 *
+	 * @param form    the form, whose {@code jobId} names the job
+	 * @param request the request
+	 * @return the job output, or {@code "NULL"} when the caller's session did not
+	 *         start the job or already read its result
 	 */
 	@POST
 	@Path("/result")
@@ -1063,11 +1092,13 @@ public class NameServer {
 	}
 
 	/**
-	 * Get the current status of a jobId
-	 * 
-	 * @param form
-	 * @param request
-	 * @return
+	 * Answers with the status of a job the caller's session started.
+	 *
+	 * @param form    the form, whose {@code jobId} names the job
+	 * @param request the request
+	 * @return the job's {@link PixelJobStatus} value, {@code UnknownJob} when the
+	 *         job is gone, or {@code "NULL"} when the caller's session did not
+	 *         start the job
 	 */
 	@POST
 	@Path("/status")
@@ -1088,59 +1119,69 @@ public class NameServer {
 	}
 
 	/**
-	 * Get the std out responses from a job
-	 * 
-	 * @param form
-	 * @param request
-	 * @return
+	 * Answers with the standard output a job wrote since the last call, for a job
+	 * the caller's session started.
+	 *
+	 * @param form    the form, whose {@code jobId} names the job
+	 * @param request the request
+	 * @return the job status under {@code status} and the new output lines under
+	 *         {@code message}; {@code UnknownJob} and no lines when the caller's
+	 *         session did not start the job
 	 */
 	@POST
 	@Path("/console")
 	@Produces("application/json")
 	public Response console(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
 		String jobId = WebUtility.inputSQLSanitizer(form.getFirst("jobId"));
-		// HttpSession session = request.getSession(true);
-		// if(session.getAttribute(jobId) != null) {
-		// if(jobId != null)
+		if (!sessionStartedJob(request, jobId)) {
+			return unknownJob(new ArrayList<>());
+		}
 		PixelJobRunner jobRunner = PixelJobManager.getManager().getJob(jobId);
 		List<String> console = PixelJobManager.getManager().getStdOut(jobId);
 		Map<String, Object> dataReturn = new HashMap<>();
 		dataReturn.put("status", jobRunner == null ? PixelJobStatus.UNKNOWN_JOB.getValue() : jobRunner.getStatus());
 		dataReturn.put("message", console);
-		// }
 		return WebUtility.getResponseNoCache(dataReturn, 200);
 	}
 
 	/**
-	 * Get the std error responses from a job
-	 * 
-	 * @param form
-	 * @param request
-	 * @return
+	 * Answers with the standard error a job wrote since the last call, for a job
+	 * the caller's session started.
+	 *
+	 * @param form    the form, whose {@code jobId} names the job
+	 * @param request the request
+	 * @return the job status under {@code status} and the new error lines under
+	 *         {@code message}; {@code UnknownJob} and no lines when the caller's
+	 *         session did not start the job
 	 */
 	@POST
 	@Path("/error")
 	@Produces("application/json")
 	public Response error(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
 		String jobId = WebUtility.inputSQLSanitizer(form.getFirst("jobId"));
-		// HttpSession session = request.getSession(true);
-		// if(session.getAttribute(jobId) != null) {
+		if (!sessionStartedJob(request, jobId)) {
+			return unknownJob(new ArrayList<>());
+		}
 		PixelJobRunner jobRunner = PixelJobManager.getManager().getJob(jobId);
 		List<String> console = PixelJobManager.getManager().getError(jobId);
 		Map<String, Object> dataReturn = new HashMap<>();
 		dataReturn.put("status", jobRunner == null ? PixelJobStatus.UNKNOWN_JOB.getValue() : jobRunner.getStatus());
 		dataReturn.put("message", console);
-		// }
 		return WebUtility.getResponseNoCache(dataReturn, 200);
 	}
 
 	/**
-	 * @deprecated switch to
+	 * Answers with the partial text output of a job the caller's session started:
+	 * all of it under {@code total}, and what arrived since the last call under
+	 * {@code new}.
+	 *
+	 * @param form    the form, whose {@code jobId} names the job
+	 * @param request the request
+	 * @return the job status under {@code status} and the partial output under
+	 *         {@code message}; {@code UnknownJob} and an empty map when the
+	 *         caller's session did not start the job
+	 * @deprecated use
 	 *             {@link #pixelJobStreaming(MultivaluedMap, HttpServletRequest)}
-	 *             instead
-	 * @param form
-	 * @param request
-	 * @return
 	 */
 	@POST
 	@Path("/partial")
@@ -1148,39 +1189,57 @@ public class NameServer {
 	@Deprecated
 	public Response partial(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
 		String jobId = WebUtility.inputSQLSanitizer(form.getFirst("jobId"));
-		// HttpSession session = request.getSession(true);
-		// if(session.getAttribute(jobId) != null) {
-		// if(jobId != null)
+		if (!sessionStartedJob(request, jobId)) {
+			return unknownJob(new HashMap<>());
+		}
 		PixelJobRunner jobRunner = PixelJobManager.getManager().getJob(jobId);
 		Map<String, String> console = PixelJobManager.getManager().getPartial(jobId);
 		Map<String, Object> dataReturn = new HashMap<>();
 		dataReturn.put("status", jobRunner == null ? PixelJobStatus.UNKNOWN_JOB.getValue() : jobRunner.getStatus());
 		dataReturn.put("message", console);
-		// }
 		return WebUtility.getResponseNoCache(dataReturn, 200);
 	}
 
+	/**
+	 * Answers with the stream events a job sent since the last call, for a job the
+	 * caller's session started.
+	 *
+	 * @param form    the form, whose {@code jobId} names the job
+	 * @param request the request
+	 * @return the job status under {@code status} and the new events, oldest first,
+	 *         under {@code message}; {@code UnknownJob} and no events when the
+	 *         caller's session did not start the job
+	 */
 	@POST
 	@Path("/pixelJobStreaming")
 	@Produces("application/json")
 	public Response pixelJobStreaming(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
 		String jobId = WebUtility.inputSQLSanitizer(form.getFirst("jobId"));
-		// HttpSession session = request.getSession(true);
-		// if(session.getAttribute(jobId) != null) {
-		// if(jobId != null)
+		if (!sessionStartedJob(request, jobId)) {
+			return unknownJob(new ArrayList<>());
+		}
 		PixelJobRunner jobRunner = PixelJobManager.getManager().getJob(jobId);
 		List<Map<String, Object>> console = PixelJobManager.getManager().getStreamOut(jobId);
 		Map<String, Object> dataReturn = new HashMap<>();
 		dataReturn.put("status", jobRunner == null ? PixelJobStatus.UNKNOWN_JOB.getValue() : jobRunner.getStatus());
 		dataReturn.put("message", console);
-		// }
 		return WebUtility.getResponseNoCache(dataReturn, 200);
 	}
 
 	/**
-	 * Drain buffered agent stream events and return the run snapshot. Unlike
-	 * {@link #pixelJobStreaming(MultivaluedMap, HttpServletRequest)} this
-	 * authorizes the caller against the run owner and removes drained events.
+	 * Answers an agent run poll with the run's snapshot and the stream events
+	 * buffered since the last poll. The events are taken out of the buffer, so each
+	 * one goes to one poll. Only the run's owner reads it: the run store looks the
+	 * run up for the signed in user, so another person's run answers as one that
+	 * does not exist.
+	 *
+	 * @param form    the form, whose {@code runId} names the run
+	 * @param request the request, whose session holds the signed in user
+	 * @return the snapshot under {@code run}, the events, oldest first, under
+	 *         {@code events}, and the count of events the buffer dropped for
+	 *         overflow since the last poll under {@code droppedEvents}; a 400 error
+	 *         when no run id is sent, a 401 error when no user is signed in, and a
+	 *         404 error when the user has no run with the id
 	 */
 	@POST
 	@Path("/agentRunStreaming")
@@ -1232,22 +1291,102 @@ public class NameServer {
 	}
 
 	/**
+	 * Stops a job the caller's session started, as
+	 * {@link prerna.reactor.StopPixelExecutionReactor} does: the job's subscribers
+	 * get a {@code job-cancelled} stream event, the job is asked to cancel, the
+	 * user's Python process stops its part of the job, and an agent run also stops
+	 * its subagents and its CLI sidecar. Once the job has stopped, it and its
+	 * messages are removed.
 	 *
-	 * @param form
-	 * @param request
-	 * @return
+	 * @param form    the form, whose {@code jobId} names the job
+	 * @param request the request, whose session holds the signed in user
+	 * @return whether the job was asked to cancel, had already ended or was not
+	 *         found; {@code "NULL"} when the caller's session did not start the job
+	 *         or the job runs in another person's insight
 	 */
 	@POST
 	@Path("/terminate")
 	@Produces("application/json")
 	public StreamingOutput terminate(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
 		String jobId = WebUtility.inputSQLSanitizer(form.getFirst("jobId"));
-		// HttpSession session = request.getSession(true);
-		// if(session.getAttribute(jobId) != null) {
-		PixelJobManager.getManager().clearJob(jobId);
-		// }
-		// session.removeAttribute(jobId);
-		return WebUtility.getSO("success");
+		// a job another session started answers as result does for one
+		if (!sessionStartedJob(request, jobId)) {
+			return WebUtility.getSO("NULL");
+		}
+		PixelJobManager manager = PixelJobManager.getManager();
+		PixelJobRunner jobRunner = manager.getJob(jobId);
+		if (jobRunner == null) {
+			return WebUtility.getSO("Pixel job " + jobId + " not found");
+		}
+		// only the owner of the insight the job runs in stops it
+		User user = (User) request.getSession(false).getAttribute(Constants.SESSION_USER);
+		Insight jobInsight = jobRunner.getInsight();
+		if (jobInsight == null || !jobInsight.belongsTo(user)) {
+			return WebUtility.getSO("NULL");
+		}
+
+		// a terminal stream event, so a subscriber sees the cancel without polling the
+		// status
+		JobStreamEnvelopes.jobCancelled(jobId, "user-requested");
+		InterruptResult interruptResult = manager.interruptThread(jobId);
+		// the user's Python process stops its part of the job
+		SocketClient pySocketClient = user.getPythonSocketClient(false);
+		if (pySocketClient != null) {
+			pySocketClient.interruptInsightJob(jobInsight.getInsightId(), jobId);
+		}
+		// an agent run also stops its subagents and its CLI sidecar; other jobs have
+		// neither
+		AgentCancelHook.onStop(jobId);
+
+		// the job and its messages are removed once it has stopped
+		Thread.ofVirtual().name("pixel-job-cleanup-" + jobId).start(() -> {
+			try {
+				jobRunner.joinExecution();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			} finally {
+				manager.clearJob(jobId);
+				manager.removeJob(jobId);
+			}
+		});
+
+		return switch (interruptResult) {
+		case CANCEL_REQUESTED -> WebUtility.getSO("Cancel requested for pixel job " + jobId);
+		case ALREADY_DONE -> WebUtility.getSO("Pixel job " + jobId + " already completed");
+		case NOT_FOUND -> WebUtility.getSO("Pixel job " + jobId + " not found");
+		};
+	}
+
+	/**
+	 * Returns whether the caller's session started this job: runPixelAsync marks
+	 * each job it starts on the session that asked for it. The job endpoints serve
+	 * only those jobs, so a caller cannot read, drain or clear another session's
+	 * job by sending its id.
+	 *
+	 * @param request the request
+	 * @param jobId   the job id the caller sent, or null
+	 * @return true when the session started the job
+	 */
+	private static boolean sessionStartedJob(HttpServletRequest request, String jobId) {
+		if (jobId == null) {
+			return false;
+		}
+		HttpSession session = request.getSession(false);
+		return session != null && session.getAttribute(jobId) != null;
+	}
+
+	/**
+	 * Answers a job endpoint as it answers for a job that does not exist: the
+	 * unknown job status and no messages.
+	 *
+	 * @param noMessages the empty messages the endpoint sends, a list or a map
+	 * @return the response
+	 */
+	private static Response unknownJob(Object noMessages) {
+		Map<String, Object> dataReturn = new HashMap<>();
+		dataReturn.put("status", PixelJobStatus.UNKNOWN_JOB.getValue());
+		dataReturn.put("message", noMessages);
+		return WebUtility.getResponseNoCache(dataReturn, 200);
 	}
 
 	/*
@@ -1255,11 +1394,14 @@ public class NameServer {
 	 */
 
 	/**
-	 * Executes search on MediaWiki/Wikipedia for a given search term and returns
-	 * the top results.
-	 * 
-	 * @param searchTerm Search term to be queried against endpoint
-	 * @return ret Map<ProductOntology URL, Short description of entity>
+	 * Searches Wikipedia for a term and answers with the top results, each page
+	 * title as a productontology.org URL mapped to the page's snippet as plain
+	 * text.
+	 *
+	 * @param searchTerm the term to search for
+	 * @param numResults how many results to ask for
+	 * @return the results in Wikipedia's order; empty when no term is sent or the
+	 *         search fails
 	 */
 	@GET
 	@Path("mediawiki/tags")
@@ -1315,12 +1457,19 @@ public class NameServer {
 		return WebUtility.getSO(ret);
 	}
 
-	// gets the engine resource necessary for all engine calls
+	/**
+	 * Hands the paths under {@code e-{engine}} to an {@link OldEngineResource} for
+	 * a database the signed in user can view.
+	 *
+	 * @param request  the request, whose session holds the signed in user
+	 * @param engineId the database id
+	 * @return the resource; {@code "Not properly authenticated"} when no user is
+	 *         signed in; a 400 error when the database does not exist or the user
+	 *         cannot view it
+	 */
 	@Path("e-{engine}")
-	public Object getLocalDatabase(@Context HttpServletRequest request, @PathParam("engine") String engineId,
-			@QueryParam("api") String api) throws IOException {
-
-		api = WebUtility.inputSQLSanitizer(api);
+	public Object getLocalDatabase(@Context HttpServletRequest request, @PathParam("engine") String engineId)
+			throws IOException {
 		engineId = WebUtility.inputSanitizer(engineId);
 
 		HttpSession session = request.getSession(false);
@@ -1344,26 +1493,12 @@ public class NameServer {
 		return res;
 	}
 
-	// Controls all calls controlling the central name server
-	@Path("centralNameServer")
-	public Object getCentralNameServer(@QueryParam("centralServerUrl") String url,
-			@Context HttpServletRequest request) {
-		// this is the name server
-		// this needs to return stuff
-
-		url = WebUtility.inputSQLSanitizer(url);
-
-		classLogger.debug("Connecting to central name server: {}", url);
-		CentralNameServer cns = new CentralNameServer();
-		cns.setCentralApi(url);
-		return cns;
-	}
-
 	/**
-	 * Get the basic information of all engines from solr.
-	 * 
-	 * @param request
-	 * @return all engines.
+	 * Answers with the engines the signed in user can view.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @return the engines, or {@code "Not properly authenticated"} when no user is
+	 *         signed in
 	 */
 	@GET
 	@Path("all")
@@ -1382,36 +1517,13 @@ public class NameServer {
 		return WebUtility.getSO(engines);
 	}
 
-	@GET
-	@Path("add")
-	@Produces("application/json")
-	public void addEngine(@Context HttpServletRequest request, @QueryParam("api") String api,
-			@QueryParam("database") String database) {
-//		// would be cool to give this as an HTML
-//		RemoteSemossSesameEngine newEngine = new RemoteSemossSesameEngine();
-//		newEngine.setAPI(api);
-//		newEngine.setDatabase(database);
-//		HttpSession session = request.getSession();
-//		ArrayList<Hashtable<String, String>> engines = (ArrayList<Hashtable<String, String>>) session
-//				.getAttribute(Constants.ENGINES);
-//		// temporal
-//		String remoteDbKey = api + ":" + database;
-//		newEngine.open(null);
-//		if (newEngine.isConnected()) {
-//			Hashtable<String, String> engineHash = new Hashtable<>();
-//			engineHash.put("name", database);
-//			engineHash.put("api", api);
-//			engines.add(engineHash);
-//			session.setAttribute(Constants.ENGINES, engines);
-//			session.setAttribute(remoteDbKey, newEngine);
-//			DIHelper.getInstance().setLocalProperty(remoteDbKey, newEngine);
-//		}
-	}
-
 	/**
-	 * Complete user search based on string input
-	 * 
-	 * @return
+	 * Answers with up to 15 names of insights the signed in user can view that
+	 * match the term.
+	 *
+	 * @param searchString the term to complete
+	 * @param request      the request, whose session holds the signed in user
+	 * @return the insight names
 	 */
 	@GET
 	@Path("central/context/getAutoCompleteResults")
@@ -1428,16 +1540,17 @@ public class NameServer {
 	}
 
 	/**
-	 * Search based on a string input
-	 * 
-	 * @param form - information passes in from the front end
-	 * @return a string version of the results attained from the query search
-	 */
-	/**
-	 * Search based on a string input
-	 * 
-	 * @param form - information passes in from the front end
-	 * @return a string version of the results attained from the query search
+	 * Answers with a page of the insights the signed in user can view that match a
+	 * search.
+	 * <p>
+	 * Form fields: {@code searchString}, the text searched for; {@code limit} and
+	 * {@code offset}, the page; and {@code filterData} (optional), JSON whose
+	 * {@code app_id} list keeps the results to those projects.
+	 *
+	 * @param form    the form fields
+	 * @param request the request, whose session holds the signed in user
+	 * @return the matching insights, or an error message when {@code filterData} is
+	 *         not valid JSON
 	 */
 	@POST
 	@Path("central/context/getSearchInsightsResults")
@@ -1454,14 +1567,12 @@ public class NameServer {
 		String limit = WebUtility.inputSQLSanitizer(form.getFirst("limit"));
 
 		List<String> appIds = null;
-		List<String> tags = null;
 
 		String filterStr = WebUtility.inputSQLSanitizer(form.getFirst("filterData"));
 		if (filterStr != null) {
 			try {
 				Map<String, List<String>> filterMap = gson.fromJson(filterStr, Map.class);
 				appIds = filterMap.get("app_id");
-				tags = filterMap.get("tags");
 			} catch (Exception e) {
 				classLogger.error("Failed to parse insight filter JSON", e);
 				Map<String, String> errorMap = new HashMap<>();
@@ -1481,70 +1592,5 @@ public class NameServer {
 
 		return WebUtility.getSO(queryResults);
 	}
-
-//	@POST
-//	@Path("central/context/getConnectedConcepts2")
-//	@Produces("application/json")
-//	public StreamingOutput getConnectedConcepts(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
-//		Gson gson = new Gson();
-//		List<String> conceptLogicalNames = gson.fromJson(form.getFirst("conceptURI"), new TypeToken<List<String>>() {}.getType());
-//		if(conceptLogicalNames == null || conceptLogicalNames.isEmpty()) {
-//			return WebUtility.getSO("");
-//		}
-//		return WebUtility.getSO(MasterDatabaseUtility.getConnectedConceptsRDBMS(conceptLogicalNames, null));
-//	}
-//
-//	@POST
-//	@Path("central/context/conceptProperties")
-//	@Produces("application/json")
-//	public Response getConceptProperties(MultivaluedMap<String, String> form, @Context HttpServletRequest request)
-//	{
-//		Gson gson = new Gson();
-//		List<String> conceptLogicalNames = gson.fromJson(form.getFirst("conceptURI"), new TypeToken<List<String>>() {}.getType());
-//		if(conceptLogicalNames == null || conceptLogicalNames.isEmpty()) {
-//			//				return Response.status(200).entity(WebUtility.getSO("")).build();
-//			return WebUtility.getResponse("", 200);
-//		}
-//		//			return Response.status(200).entity(WebUtility.getSO(DatabasePkqlService.getConceptProperties(conceptLogicalNames, null))).build();
-//		return WebUtility.getResponse(MasterDatabaseUtility.getConceptProperties(conceptLogicalNames, null), 200);
-//	}
-//
-//	@POST
-//	@Path("central/context/conceptLogicals")
-//	@Produces("application/json")
-//	public Response getAllLogicalNamesFromConceptual(MultivaluedMap<String, String> form, @Context HttpServletRequest request)
-//	{
-//		Gson gson = new Gson();
-//		List<String> conceptualName = gson.fromJson(form.getFirst("conceptURI"), new TypeToken<List<String>>() {}.getType());
-//		if(conceptualName == null || conceptualName.isEmpty()) {
-//			//				return Response.status(200).entity(WebUtility.getSO("")).build();
-//			return WebUtility.getResponse("", 200);
-//		}
-//		int size = conceptualName.size();
-//
-//		//			List<String> parentConceptualName = gson.fromJson(form.getFirst("parentConcept"), new TypeToken<List<String>>() {}.getType());
-//		//			if(parentConceptualName != null) {
-//		//				// TODO: yell at FE
-//		//				// ugh, FE, why do you send parent as the string "undefined"
-//		//				// ugh, BE, how to tell FE that the prim key that is generated for metamodel view is fake
-//		//				List<String> cleanParentConceptualName = new Vector<String>();
-//		//				for(int i = 0; i < size; i++) {
-//		//					String val = parentConceptualName.get(i);
-//		//					if(val == null) {
-//		//						cleanParentConceptualName.add(null);
-//		//					} else if(val.equals("undefined") || val.startsWith(TinkerFrame.PRIM_KEY) || val.isEmpty()) {
-//		//						cleanParentConceptualName.add(null);
-//		//					} else {
-//		//						cleanParentConceptualName.add(val);
-//		//					}
-//		//				}
-//		//				
-//		//				// override reference to parent conceptual name
-//		//				// can just keep it as null when we pass back the info to the FE
-//		//				parentConceptualName = cleanParentConceptualName;
-//		//			}
-//		//			return Response.status(200).entity(WebUtility.getSO(DatabasePkqlService.getAllLogicalNamesFromConceptual(conceptualName, parentConceptualName))).build();
-//		return WebUtility.getResponse(MasterDatabaseUtility.getAllLogicalNamesFromConceptualRDBMS(conceptualName), 200);
-//	}
 
 }

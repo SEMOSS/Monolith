@@ -390,8 +390,6 @@ public class MCPReaper implements Runnable {
 	 * @return
 	 */
 	private Object runPixel(User user, Insight insight, String expression, String sessionId) {
-		boolean dropLogging = true;
-
 		String jobId = "";
 		String insightId = WebUtility.inputSanitizer(insight.getInsightId());
 		String insightLockKey = insightId != null ? insightId : Integer.toString(System.identityHashCode(insight));
@@ -405,7 +403,7 @@ public class MCPReaper implements Runnable {
 			if (schedulerMode != null) {
 				insight.setSchedulerMode(schedulerMode);
 			}
-			return runPixelJob(user, insight, expression, jobId, insightId, sessionId, null, dropLogging);
+			return runPixelJob(user, insight, expression, jobId, insightId, sessionId, null);
 		} finally {
 			insightLock.unlock();
 		}
@@ -420,11 +418,10 @@ public class MCPReaper implements Runnable {
 	 * @param insightId
 	 * @param sessionId
 	 * @param routeId
-	 * @param dropLogging
 	 * @return
 	 */
 	private static Object runPixelJob(User user, Insight insight, String expression, String jobId, String insightId,
-			String sessionId, String routeId, boolean dropLogging) {
+			String sessionId, String routeId) {
 		PixelJobManager manager = PixelJobManager.getManager();
 		PixelJobRunner jobRunner = manager.makeJob(WebUtility.inputSanitizer(insightId), insight, sessionId, routeId);
 		jobId = jobRunner.getJobId();
@@ -433,16 +430,9 @@ public class MCPReaper implements Runnable {
 		jobRunner.run();
 		PixelRunner pixelRunner = jobRunner.getRunner();
 		List<NounMetadata> output = pixelRunner.getResults();
-		// there are times when we spin up
-		// other runPixel requests on the same
-		// insight but don't want to drop the master insight
-		// console logging
-		// example is ExportToExcel grids
-		if (dropLogging) {
-			jobRunner.setStatus(PixelJobStatus.COMPLETE);
-			manager.clearJob(jobId);
-			manager.removeJob(jobId);
-		}
+		jobRunner.setStatus(PixelJobStatus.COMPLETE);
+		manager.clearJob(jobId);
+		manager.removeJob(jobId);
 		if (output != null && !output.isEmpty()) {
 			return output.get(0).getValue();
 		}

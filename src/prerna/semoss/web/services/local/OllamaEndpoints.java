@@ -150,7 +150,7 @@ public class OllamaEndpoints {
 		final String SESSION_ID = session.getId();
 		final String JOB_ID = GUID.v7().toUUID().toString();
 
-		Insight insight = resolveInsight(SESSION_ID, sanitize(dataMap.remove("insight_id")));
+		Insight insight = resolveInsight(SESSION_ID, user, sanitize(dataMap.remove("insight_id")));
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not resolve insight context");
@@ -464,7 +464,7 @@ public class OllamaEndpoints {
 		final String SESSION_ID = session.getId();
 		final String JOB_ID = GUID.v7().toUUID().toString();
 
-		Insight insight = resolveInsight(SESSION_ID, sanitize(dataMap.remove("insight_id")));
+		Insight insight = resolveInsight(SESSION_ID, user, sanitize(dataMap.remove("insight_id")));
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not resolve insight context");
@@ -719,7 +719,7 @@ public class OllamaEndpoints {
 		final String SESSION_ID = session.getId();
 		final String JOB_ID = GUID.v7().toUUID().toString();
 
-		Insight insight = resolveInsight(SESSION_ID, sanitize(dataMap.remove("insight_id")));
+		Insight insight = resolveInsight(SESSION_ID, user, sanitize(dataMap.remove("insight_id")));
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not resolve insight context");
@@ -779,7 +779,18 @@ public class OllamaEndpoints {
 		}.getType());
 	}
 
-	private Insight resolveInsight(String sessionId, String insightId) {
+	/**
+	 * Returns the insight a request runs in: the one it names, when it is the
+	 * caller's ({@link ResourceUtility#getCallerInsight}), or else the session's
+	 * first insight, made when the session has none.
+	 *
+	 * @param sessionId the caller's session id
+	 * @param user      the signed in user making the request
+	 * @param insightId the insight id the request sent, or null
+	 * @return the insight, or null when the named one is not open or is not the
+	 *         caller's
+	 */
+	private Insight resolveInsight(String sessionId, User user, String insightId) {
 		Insight insight;
 		if (insightId == null || insightId.isEmpty()) {
 			Set<String> sessionInsights = InsightStore.getInstance().getInsightIDsForSession(sessionId);
@@ -792,8 +803,10 @@ public class OllamaEndpoints {
 				insight = InsightStore.getInstance().get(existingId);
 			}
 		} else {
-			insight = InsightStore.getInstance().get(insightId);
-			InsightStore.getInstance().addToSessionHash(sessionId, insightId);
+			insight = ResourceUtility.getCallerInsight(insightId, user);
+			if (insight != null) {
+				InsightStore.getInstance().addToSessionHash(sessionId, insightId);
+			}
 		}
 		return insight;
 	}
