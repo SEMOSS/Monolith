@@ -42,6 +42,7 @@ import com.microsoft.playwright.BrowserContext;
 import jakarta.servlet.annotation.WebListener;
 import jakarta.servlet.http.HttpSession;
 import jakarta.servlet.http.HttpSessionEvent;
+import jakarta.servlet.http.HttpSessionIdListener;
 import jakarta.servlet.http.HttpSessionListener;
 import prerna.auth.SyncUserAssetsThread;
 import prerna.auth.User;
@@ -55,6 +56,7 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.LocalUserStore;
 import prerna.reactor.playwright.PlaywrightSession;
+import prerna.security.SessionIds;
 import prerna.semoss.web.services.local.A2AResource;
 import prerna.semoss.web.services.local.MCPResource;
 import prerna.usertracking.UserAuditTrailUtils;
@@ -67,13 +69,14 @@ import prerna.util.insight.InsightUtility;
 import prerna.util.openshell.OpenShellUserSandboxes;
 
 @WebListener
-public class UserSessionLoader implements HttpSessionListener {
+public class UserSessionLoader implements HttpSessionListener, HttpSessionIdListener {
 
 	/** How far short of its timeout an idle session still counts as timed out. */
 	private static final long SESSION_EXPIRY_SLACK_MS = 5000L;
 
 	public static final String IS_USER_LOGOUT = "IS_USER_LOGOUT";
-	// set when the app invalidates a live session on purpose (not a logout, not a server stop)
+	// set when the app invalidates a live session
+	// on purpose (not a logout, not a server stop)
 	public static final String IS_SESSION_ENDED = "IS_SESSION_ENDED";
 	public static final String USER_LOGOUT_IP_ADDR = "USER_LOGOUT_IP_ADDR";
 
@@ -81,13 +84,35 @@ public class UserSessionLoader implements HttpSessionListener {
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 
 	/**
-	 * No-op session creation hook.
+	 * Gives a new session the hash that stands for its id in the access log.
 	 *
 	 * @param sessionEvent the servlet session event
 	 */
 	@Override
 	public void sessionCreated(HttpSessionEvent sessionEvent) {
-		// nothing to do
+		setHashForAccessLog(sessionEvent.getSession());
+	}
+
+	/**
+	 * Replaces the hash when the session gets a new id, as it does at sign in.
+	 *
+	 * @param sessionEvent the servlet session event
+	 * @param oldSessionId the id the session had
+	 */
+	@Override
+	public void sessionIdChanged(HttpSessionEvent sessionEvent, String oldSessionId) {
+		setHashForAccessLog(sessionEvent.getSession());
+	}
+
+	/**
+	 * Stores the hash of a session's id where the access log reads it. It is the
+	 * same hash the application logs and the audit tables have, so the lines of one
+	 * session can be found in all of them.
+	 *
+	 * @param session the session
+	 */
+	private static void setHashForAccessLog(HttpSession session) {
+		session.setAttribute(Constants.SESSION_HASH_LOG, SessionIds.hash(session.getId()));
 	}
 
 	/**
@@ -105,8 +130,9 @@ public class UserSessionLoader implements HttpSessionListener {
 		String sessionId = session.getId();
 
 		User thisUser = (User) session.getAttribute(Constants.SESSION_USER);
-		// A user sandbox outlives a server stop, which also destroys every session: only a
-		// logout or a real timeout ends the user's claim on it (see OpenShellUserSandboxes).
+		// A user sandbox outlives a server stop, which also
+		// destroys every session: only a logout or a real timeout
+		// ends the user's claim on it (see OpenShellUserSandboxes).
 		String openshellOwner = OpenShellUserSandboxes.ownerForSession(thisUser,
 				session.getAttribute(OpenShellUserSandboxes.SESSION_OWNER_ATTR));
 		boolean sessionOver = openshellOwner == null || sessionIsOver(session);
@@ -254,10 +280,13 @@ public class UserSessionLoader implements HttpSessionListener {
 	 * Cleans up user-owned client process and optional chroot resources.
 	 *
 	 * @param user           the user to clean up
-	 * @param openshellOwner owner of the user's OpenShell sandbox, or null outside that mode
+	 * @param openshellOwner owner of the user's OpenShell sandbox, or null outside
+	 *                       that mode
 	 * @param sessionId      the session that ended
-	 * @param over           true for a logout or timeout, false when the server is stopping
-	 * @param userType       descriptive label used in logs (for example, session user)
+	 * @param over           true for a logout or timeout, false when the server is
+	 *                       stopping
+	 * @param userType       descriptive label used in logs (for example, session
+	 *                       user)
 	 */
 	private void cleanupUserProcessAndChroot(User user, String openshellOwner, String sessionId, boolean over,
 			String userType) {
@@ -426,9 +455,9 @@ public class UserSessionLoader implements HttpSessionListener {
 	}
 
 	/**
-	 * Whether the user has really left: an explicit logout, a session the app ended on
-	 * purpose, or idle past the session timeout. Anything else that destroys a session --
-	 * a server stop above all -- is not the user leaving.
+	 * Whether the user has really left: an explicit logout, a session the app ended
+	 * on purpose, or idle past the session timeout. Anything else that destroys a
+	 * session -- a server stop above all -- is not the user leaving.
 	 *
 	 * @param session the session being destroyed
 	 * @return true for a logout, an app-ended session or a timeout

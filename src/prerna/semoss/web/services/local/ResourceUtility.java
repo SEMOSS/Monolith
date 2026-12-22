@@ -143,6 +143,29 @@ public class ResourceUtility {
 	}
 
 	/**
+	 * Returns the open insight with this id when it is the caller's: its own user
+	 * is the same person as the caller ({@link Insight#belongsTo}). Knowing an
+	 * insight's id is not enough, so a caller cannot run in, read or take over
+	 * another person's insight by sending its id. Which session the request comes
+	 * from does not matter: the same person reaches their insight from any session,
+	 * as a client that sends no session cookie does on every call, and another
+	 * person's insight stays closed even in the caller's own session. An endpoint
+	 * answers another person's insight as one that is not open, so its answer does
+	 * not tell whether the id exists.
+	 *
+	 * @param insightId the insight id the caller sent
+	 * @param caller    the signed in user making the request, or null
+	 * @return the insight, or null when it is not open or is not the caller's
+	 */
+	public static Insight getCallerInsight(String insightId, User caller) {
+		if (insightId == null) {
+			return null;
+		}
+		Insight insight = InsightStore.getInstance().get(insightId);
+		return insight != null && insight.belongsTo(caller) ? insight : null;
+	}
+
+	/**
 	 * A call an endpoint makes for the signed in user, for
 	 * {@link ResourceUtility#respond} and {@link ResourceUtility#respondAsAdmin}.
 	 */

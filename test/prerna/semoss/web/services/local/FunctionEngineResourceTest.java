@@ -144,7 +144,7 @@ class FunctionEngineResourceTest {
 			new FunctionEngineResource().getDefinition(mock(HttpServletRequest.class), "<script>x</script>f1");
 
 			assertEquals(1, capture.pixels.size());
-			assertTrue(capture.pixels.get(0).endsWith("(engine=\"f1\")"), capture.pixels.get(0));
+			assertEquals("GetFunctionEngineDefinition(engine=\"f1\")", capture.pixels.get(0));
 		}
 	}
 }

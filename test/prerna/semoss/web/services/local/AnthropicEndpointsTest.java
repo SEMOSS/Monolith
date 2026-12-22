@@ -140,6 +140,7 @@ class AnthropicEndpointsTest {
 		engine = mock(IModelEngine.class);
 		insight = mock(Insight.class);
 		when(insight.getInsightId()).thenReturn("insight-1");
+		when(insight.belongsTo(user)).thenReturn(true);
 		store = mock(InsightStore.class);
 		when(store.get("insight-1")).thenReturn(insight);
 		roomFolder = Files.createDirectories(base.resolve("room").resolve("room-1"));
@@ -560,6 +561,24 @@ class AnthropicEndpointsTest {
 		assertEquals("get_weather", firstTool.get("name").getAsString());
 		assertEquals("tool_use",
 				events.get(events.size() - 2).data.getAsJsonObject("delta").get("stop_reason").getAsString());
+	}
+
+	@Test
+	void refusesAnotherPersonsOpenInsightAndOpensNoneUnderItsId() throws Exception {
+		Insight theirs = mock(Insight.class);
+		when(theirs.getInsightId()).thenReturn("theirs");
+		when(store.get("theirs")).thenReturn(theirs);
+
+		Response response = new AnthropicEndpoints().createMessage(
+				request("{\"model\":\"engine-1\","
+						+ "\"insight_id\":\"theirs\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}"),
+				servletResponse);
+
+		assertEquals(403, response.getStatus());
+		verify(theirs, never()).setUser(any());
+		verify(store, never()).put(any(Insight.class));
+		verify(store, never()).addToSessionHash(any(), any());
+		invoker.verifyNoInteractions();
 	}
 
 	@Test

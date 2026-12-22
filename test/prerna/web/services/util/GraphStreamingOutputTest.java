@@ -30,6 +30,7 @@ package prerna.web.services.util;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -79,6 +80,7 @@ class GraphStreamingOutputTest {
 		assertEquals(statement("a"), objects.get(0));
 		assertEquals(statement("b"), objects.get(1));
 		assertEquals("null", objects.get(2));
+		verify(result).close();
 	}
 
 	@Test
@@ -93,5 +95,6 @@ class GraphStreamingOutputTest {
 		List<Object> objects = readAll(out.toByteArray());
 		assertEquals(List.of(statement("a")), objects);
 		assertFalse(objects.contains("null"));
+		verify(result).close();
 	}
 }

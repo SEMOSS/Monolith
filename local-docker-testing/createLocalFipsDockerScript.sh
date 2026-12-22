@@ -14,7 +14,7 @@ mvn clean install -U -DskipTests=true
 # The fips profile keeps BouncyCastle out of the war, the container supplies it
 echo "Building Monolith..."
 cd ../Monolith
-mvn clean install -U -DskipTests=true -P dev,fips
+mvn clean install -U -DskipTests=true -P fips
 
 # Build Docker image from parent directory to access target folder
 echo "Building Docker image..."

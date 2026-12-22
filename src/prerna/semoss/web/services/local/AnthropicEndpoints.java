@@ -244,6 +244,12 @@ public class AnthropicEndpoints {
 				insight.setInsightId(insightId);
 				InsightStore.getInstance().put(insight);
 				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			} else if (!insight.belongsTo(user)) {
+				// another person's open insight is refused, not replaced by a new one
+				// under its id
+				Map<String, Object> errorMap = AnthropicMessagesHelper.createErrorResponse("permission_error",
+						"The insight " + insightId + " is not one the user can use");
+				return WebUtility.getResponse(errorMap, 403);
 			}
 		}
 		insight.setUser(user);

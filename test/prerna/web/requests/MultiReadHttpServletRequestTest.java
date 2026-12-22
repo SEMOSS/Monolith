@@ -27,7 +27,11 @@
  *******************************************************************************/
 package prerna.web.requests;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -37,6 +41,8 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 
 import org.apache.commons.io.IOUtils;
 import org.junit.jupiter.api.Test;
@@ -97,5 +103,67 @@ class MultiReadHttpServletRequestTest {
 
 		assertEquals(-1, wrapper.getInputStream().read());
 		assertEquals("", IOUtils.toString(wrapper.getReader()));
+	}
+
+	@Test
+	void readsFormParametersAfterTheBodyWasRead() throws IOException {
+		HttpServletRequest original = mock(HttpServletRequest.class);
+		ServletInputStream body = servletStream("a=1&b=x%20y&a=2&flag");
+		when(original.getInputStream()).thenReturn(body);
+		when(original.getContentType()).thenReturn("application/x-www-form-urlencoded; charset=UTF-8");
+		when(original.getQueryString()).thenReturn("q=3");
+		MultiReadHttpServletRequest wrapper = new MultiReadHttpServletRequest(original);
+
+		String read = IOUtils.toString(wrapper.getInputStream(), StandardCharsets.UTF_8);
+
+		assertEquals("a=1&b=x%20y&a=2&flag", read);
+		assertEquals("1", wrapper.getParameter("a"));
+		assertArrayEquals(new String[] { "1", "2" }, wrapper.getParameterValues("a"));
+		assertEquals("x y", wrapper.getParameter("b"));
+		assertEquals("", wrapper.getParameter("flag"));
+		assertEquals("3", wrapper.getParameter("q"));
+		assertEquals(List.of("q", "a", "b", "flag"), List.copyOf(wrapper.getParameterMap().keySet()));
+		assertNull(wrapper.getParameter("missing"));
+		assertEquals(read, IOUtils.toString(wrapper.getReader()));
+	}
+
+	@Test
+	void readsFormParametersBeforeTheBodyAndKeepsTheBody() throws IOException {
+		HttpServletRequest original = mock(HttpServletRequest.class);
+		ServletInputStream body = servletStream("a=1");
+		when(original.getInputStream()).thenReturn(body);
+		when(original.getContentType()).thenReturn("application/x-www-form-urlencoded");
+		MultiReadHttpServletRequest wrapper = new MultiReadHttpServletRequest(original);
+
+		assertEquals("1", wrapper.getParameter("a"));
+		assertEquals("a=1", IOUtils.toString(wrapper.getInputStream(), StandardCharsets.UTF_8));
+		verify(original, times(1)).getInputStream();
+	}
+
+	@Test
+	void usesTheWrappedParametersForABodyThatIsNotAForm() {
+		HttpServletRequest original = mock(HttpServletRequest.class);
+		when(original.getContentType()).thenReturn("application/json");
+		when(original.getParameterMap()).thenReturn(Map.of("x", new String[] { "1" }));
+		MultiReadHttpServletRequest wrapper = new MultiReadHttpServletRequest(original);
+
+		assertEquals("1", wrapper.getParameter("x"));
+		assertNull(wrapper.getParameter("missing"));
+		assertNull(wrapper.getParameterValues("missing"));
+	}
+
+	@Test
+	void saysTheCachedBodyIsFinishedOnceRead() throws IOException {
+		HttpServletRequest original = mock(HttpServletRequest.class);
+		ServletInputStream body = servletStream("ab");
+		when(original.getInputStream()).thenReturn(body);
+		MultiReadHttpServletRequest wrapper = new MultiReadHttpServletRequest(original);
+
+		ServletInputStream cached = wrapper.getInputStream();
+
+		assertTrue(cached.isReady());
+		assertFalse(cached.isFinished());
+		IOUtils.toByteArray(cached);
+		assertTrue(cached.isFinished());
 	}
 }

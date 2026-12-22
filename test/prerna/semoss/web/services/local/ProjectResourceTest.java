@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -46,16 +47,19 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.StringReader;
+import java.lang.annotation.Annotation;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
+import java.util.TreeMap;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -69,6 +73,7 @@ import org.mockito.Mockito;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
+import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.core.EntityTag;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Request;
@@ -101,6 +106,7 @@ import prerna.util.EmailUtility;
 import prerna.util.EngineUtility;
 import prerna.util.NotificationConstants;
 import prerna.util.Utility;
+import prerna.web.services.util.WebUtility;
 
 class ProjectResourceTest {
 
@@ -309,9 +315,10 @@ class ProjectResourceTest {
 		return insight;
 	}
 
-	private static void storeSessionInsight(Statics s, Insight insight) {
+	/** Opens the insight as one of the signed in user's. */
+	private void storeCallerInsight(Statics s, Insight insight) {
+		when(insight.belongsTo(this.user)).thenReturn(true);
 		when(s.insightStore.get("i1")).thenReturn(insight);
-		when(s.insightStore.getInsightIDsForSession("session-1")).thenReturn(Set.of("i1"));
 	}
 
 	@Test
@@ -1010,6 +1017,35 @@ class ProjectResourceTest {
 	}
 
 	@Test
+	void answersAnotherPersonsJdbcInsightAsNoSuchInsight() throws IOException {
+		try (Statics s = new Statics();
+				MockedStatic<WebUtility> web = Mockito.mockStatic(WebUtility.class, Mockito.CALLS_REAL_METHODS)) {
+			// an open insight of someone else
+			Insight theirs = insightWithFrames("F");
+			when(theirs.getInsightId()).thenReturn("i2");
+			when(s.insightStore.get("i2")).thenReturn(theirs);
+			HttpServletRequest request = signedInRequest();
+
+			assertEquals("\"No such insight\"",
+					body(new ProjectResource().getJDBCJsonOutput(null, "i2", "SELECT * FROM F", request, null)));
+			assertEquals("\"No such insight\"",
+					body(new ProjectResource().postJDBCJsonOutput(null, "i2", request, null, "SELECT * FROM F")));
+			assertEquals("\"No such insight\"",
+					body(new ProjectResource().getJDBCCSVOutput(null, "i2", "SELECT * FROM F", request, null)));
+			assertEquals("\"No such insight\"",
+					body(new ProjectResource().postJDBCCSVOutput(null, "i2", request, null, "SELECT * FROM F")));
+			new ProjectResource().getJDBCOutput(null, "i2", "SELECT * FROM F", null, request, null);
+			new ProjectResource().postJDBCOutput(null, "i2", null, request, null, "SELECT * FROM F");
+			// the binary answers are checked as in
+			// answersThatAJdbcCallWithNoSqlHasNothingToRun
+			web.verify(() -> WebUtility.getBinarySO("No such insight"), times(2));
+
+			verify(theirs, never()).query(any(), any());
+			verify(theirs, never()).queryCSV(any(), any());
+		}
+	}
+
+	@Test
 	void queriesTheOnlyFrameOfAJdbcInsight() throws IOException {
 		try (Statics s = new Statics()) {
 			Insight insight = insightWithFrames("FRAME_1");
@@ -1017,7 +1053,7 @@ class ProjectResourceTest {
 			output.put("data", List.of(1));
 			output.put("types", List.of("INT"));
 			when(insight.query("SELECT * FROM FRAME_1", "FRAME_1")).thenReturn(output);
-			storeSessionInsight(s, insight);
+			storeCallerInsight(s, insight);
 
 			String json = body(new ProjectResource().getJDBCJsonOutput(null, "i1", "SELECT * FROM FRAME_1",
 					signedInRequest(), null));
@@ -1034,7 +1070,7 @@ class ProjectResourceTest {
 			Insight insight = insightWithFrames("Sales", "Costs");
 			when(insight.query(anyString(), eq("Costs"))).thenReturn(new HashMap<>(Map.of("frame", "costs")));
 			when(insight.query(anyString(), eq(null))).thenReturn(new HashMap<>(Map.of("frame", "default")));
-			storeSessionInsight(s, insight);
+			storeCallerInsight(s, insight);
 
 			String named = body(new ProjectResource().getJDBCJsonOutput(null, "i1", "select a from costs where b > 1",
 					signedInRequest(), null));
@@ -1047,18 +1083,70 @@ class ProjectResourceTest {
 	}
 
 	@Test
-	void readsTheJdbcSqlFromTheBodyWhenTheQueryHasNone() throws IOException {
+	void runsTheSqlPostedAsTheJdbcJsonBody() throws IOException {
 		try (Statics s = new Statics()) {
 			Insight insight = insightWithFrames("F");
-			storeSessionInsight(s, insight);
-			HttpServletRequest request = signedInRequest();
-			when(request.getReader()).thenReturn(new BufferedReader(new StringReader("SELECT * FROM F")));
+			storeCallerInsight(s, insight);
 
-			String json = body(new ProjectResource().getJDBCJsonOutput(null, "i1", null, request, null));
+			String json = body(
+					new ProjectResource().postJDBCJsonOutput(null, "i1", signedInRequest(), null, "SELECT * FROM F"));
 
 			verify(insight).query("SELECT * FROM F", "F");
 			assertEquals("\"Unable to generate output from sql: SELECT * FROM F\"", json);
 		}
+	}
+
+	@Test
+	void answersThatAJdbcCallWithNoSqlHasNothingToRun() throws IOException {
+		try (Statics s = new Statics();
+				MockedStatic<WebUtility> web = Mockito.mockStatic(WebUtility.class, Mockito.CALLS_REAL_METHODS)) {
+			Insight insight = insightWithFrames("F");
+			storeCallerInsight(s, insight);
+			HttpServletRequest request = signedInRequest();
+
+			assertEquals("\"No SQL to run\"",
+					body(new ProjectResource().getJDBCJsonOutput(null, "i1", null, request, null)));
+			assertEquals("\"No SQL to run\"",
+					body(new ProjectResource().getJDBCCSVOutput(null, "i1", null, request, null)));
+			assertEquals("\"No SQL to run\"",
+					body(new ProjectResource().postJDBCJsonOutput(null, "i1", request, null, "")));
+			assertEquals("\"No SQL to run\"",
+					body(new ProjectResource().postJDBCCSVOutput(null, "i1", request, null, " ")));
+			new ProjectResource().getJDBCOutput(null, "i1", null, null, request, null);
+			new ProjectResource().postJDBCOutput(null, "i1", null, request, null, "");
+			// FST serializes only with the module opens Tomcat starts with, which the
+			// test JVM does not have, so the binary answers are checked by the message
+			// handed to getBinarySO
+			web.verify(() -> WebUtility.getBinarySO("No SQL to run"), times(2));
+
+			verify(insight, never()).query(any(), any());
+			verify(insight, never()).queryCSV(any(), any());
+			verify(request, never()).getReader();
+		}
+	}
+
+	@Test
+	void eachJdbcPathHasOneMethodForGetAndOneForPost() {
+		Map<String, List<String>> verbsByPath = new TreeMap<>();
+		for (Method method : ProjectResource.class.getMethods()) {
+			jakarta.ws.rs.Path path = method.getAnnotation(jakarta.ws.rs.Path.class);
+			if (path == null || !path.value().startsWith("/jdbc")) {
+				continue;
+			}
+			List<String> verbs = new ArrayList<>();
+			for (Annotation annotation : method.getAnnotations()) {
+				HttpMethod verb = annotation.annotationType().getAnnotation(HttpMethod.class);
+				if (verb != null) {
+					verbs.add(verb.value());
+				}
+			}
+			assertEquals(1, verbs.size(), method.getName() + " answers " + verbs);
+			verbsByPath.computeIfAbsent(path.value(), key -> new ArrayList<>()).add(verbs.get(0));
+		}
+		verbsByPath.values().forEach(Collections::sort);
+
+		assertEquals(Map.of("/jdbc", List.of("GET", "POST"), "/jdbc_csv", List.of("GET", "POST"), "/jdbc_json",
+				List.of("GET", "POST")), verbsByPath);
 	}
 
 	@Test
@@ -1069,7 +1157,7 @@ class ProjectResourceTest {
 			s.utilityValues.put("getInsightCacheDir", cache.toString());
 			Insight insight = insightWithFrames("Sales", "Costs");
 			when(insight.queryCSV("SELECT * FROM Sales", "Sales")).thenReturn(csv.toString());
-			storeSessionInsight(s, insight);
+			storeCallerInsight(s, insight);
 
 			String streamed = body(
 					new ProjectResource().getJDBCCSVOutput(null, "i1", "SELECT * FROM Sales", signedInRequest(), null));
@@ -1087,7 +1175,7 @@ class ProjectResourceTest {
 			s.utilityValues.put("getInsightCacheDir", cache.toString());
 			Insight insight = insightWithFrames("Sales", "Costs");
 			when(insight.queryCSV(anyString(), any())).thenReturn(outside.toString());
-			storeSessionInsight(s, insight);
+			storeCallerInsight(s, insight);
 
 			String streamed = body(
 					new ProjectResource().getJDBCCSVOutput(null, "i1", "SELECT * FROM Sales", signedInRequest(), null));
@@ -1098,12 +1186,99 @@ class ProjectResourceTest {
 	}
 
 	@Test
+	void runsTheJdbcJsonSqlAsSent() throws IOException {
+		try (Statics s = new Statics()) {
+			Insight insight = insightWithFrames("F");
+			storeCallerInsight(s, insight);
+			String sql = "SELECT a FROM F WHERE b = 'x' AND c < 2 AND d = \"y\"";
+
+			new ProjectResource().getJDBCJsonOutput(null, "i1", sql, signedInRequest(), null);
+
+			verify(insight).query(sql, "F");
+		}
+	}
+
+	@Test
+	void runsQuotesInThePostedJdbcSqlAsSent() throws IOException {
+		try (Statics s = new Statics()) {
+			Insight insight = insightWithFrames("F");
+			when(insight.getRdbmsId()).thenReturn("abc-1");
+			storeCallerInsight(s, insight);
+			String sql = "SELECT * FROM F WHERE a = 'x' AND b = \"y\"";
+
+			new ProjectResource().postJDBCJsonOutput(null, "i1", signedInRequest(), null, sql);
+			new ProjectResource().postJDBCCSVOutput(null, "i1", signedInRequest(), null, sql);
+			new ProjectResource().postJDBCOutput(null, "i1", null, signedInRequest(), null, sql);
+
+			verify(insight).query(sql, "F");
+			verify(insight).queryCSV(sql, "F");
+			verify(insight).query(sql, null);
+		}
+	}
+
+	@Test
+	void streamsTheCsvOfTheOnlyFrame() throws IOException {
+		try (Statics s = new Statics()) {
+			Path cache = Files.createDirectories(this.tempDir.resolve("cache"));
+			Path csv = Files.writeString(cache.resolve("out.csv"), "a\n1\n");
+			s.utilityValues.put("getInsightCacheDir", cache.toString());
+			Insight insight = insightWithFrames("F");
+			when(insight.queryCSV("SELECT * FROM F", "F")).thenReturn(csv.toString());
+			storeCallerInsight(s, insight);
+
+			String streamed = body(
+					new ProjectResource().getJDBCCSVOutput(null, "i1", "SELECT * FROM F", signedInRequest(), null));
+
+			assertEquals("a" + System.lineSeparator() + "1" + System.lineSeparator(), streamed);
+			verify(insight, never()).query(anyString(), any());
+		}
+	}
+
+	@Test
+	void answersThatAnInsightWithNoFrameHasNothingToQuery() throws IOException {
+		try (Statics s = new Statics()) {
+			Insight insight = insightWithFrames();
+			storeCallerInsight(s, insight);
+
+			assertEquals("\"The insight has no frame to query\"",
+					body(new ProjectResource().getJDBCJsonOutput(null, "i1", "SELECT 1", signedInRequest(), null)));
+			assertEquals("\"The insight has no frame to query\"",
+					body(new ProjectResource().getJDBCCSVOutput(null, "i1", "SELECT 1", signedInRequest(), null)));
+		}
+	}
+
+	@Test
+	void answersAFailedJdbcQueryWithoutItsStackTrace() throws IOException {
+		try (Statics s = new Statics();
+				MockedStatic<WebUtility> web = Mockito.mockStatic(WebUtility.class, Mockito.CALLS_REAL_METHODS)) {
+			Insight insight = insightWithFrames("F");
+			IllegalArgumentException failure = new IllegalArgumentException("Error executing sql: SELECT * FROM F");
+			when(insight.query(anyString(), any())).thenThrow(failure);
+			when(insight.queryCSV(anyString(), any())).thenThrow(failure);
+			when(insight.getRdbmsId()).thenReturn("abc-1");
+			storeCallerInsight(s, insight);
+
+			String json = body(
+					new ProjectResource().getJDBCJsonOutput(null, "i1", "SELECT * FROM F", signedInRequest(), null));
+			String csv = body(
+					new ProjectResource().getJDBCCSVOutput(null, "i1", "SELECT * FROM F", signedInRequest(), null));
+			new ProjectResource().getJDBCOutput(null, "i1", "SELECT * FROM F", null, signedInRequest(), null);
+
+			assertEquals("\"Unable to generate output from sql: SELECT * FROM F\"", json);
+			assertEquals("\"Unable to generate output from sql: SELECT * FROM F\"", csv);
+			// checked by the message handed to getBinarySO, as in
+			// answersThatAJdbcCallWithNoSqlHasNothingToRun
+			web.verify(() -> WebUtility.getBinarySO("Unable to generate output from sql: SELECT * FROM F"));
+		}
+	}
+
+	@Test
 	void stripsTheInsightPrefixFromBinaryJdbcSql() {
 		try (Statics s = new Statics()) {
 			Insight insight = insightWithFrames("F");
 			// The saved id has a dash, which the SQL writes as an underscore
 			when(insight.getRdbmsId()).thenReturn("abc-1");
-			storeSessionInsight(s, insight);
+			storeCallerInsight(s, insight);
 
 			new ProjectResource().getJDBCOutput(null, "i1", "SELECT * FROM \"abc_1\".F", null, signedInRequest(), null);
 
