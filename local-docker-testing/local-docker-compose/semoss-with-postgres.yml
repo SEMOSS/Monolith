@@ -124,7 +124,6 @@ services:
   db:
     image: postgres:18
     container_name: postgres
-    restart: always
     environment:
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mypassword
