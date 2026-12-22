@@ -46,9 +46,7 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
-import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.filefilter.WildcardFileFilter;
-import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
@@ -90,7 +88,6 @@ import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
 import prerna.notifications.NotificationDbUtils;
 import prerna.om.Insight;
-import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectRemoteMCP;
@@ -109,6 +106,7 @@ import prerna.util.EngineUtility;
 import prerna.util.NotificationConstants;
 import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.web.requests.OverrideParametersServletRequest;
 import prerna.web.services.util.CatalogImageResponse;
 import prerna.web.services.util.WebUtility;
@@ -120,6 +118,9 @@ public class ProjectResource {
 	private static final Logger classLogger = LogManager.getLogger(ProjectResource.class);
 
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
+	// the table after a FROM, which the jdbc endpoints
+	// match against the insight's frame names
+	private static final Pattern FROM_TABLE = Pattern.compile("\\bFROM\\s+([\\w\\.]+)", Pattern.CASE_INSENSITIVE);
 	private static String defaultEmbedLogo = null;
 	private static boolean noLogo = false;
 
@@ -793,7 +794,8 @@ public class ProjectResource {
 			EntityTag etag = new EntityTag(Integer.toHexString(exportFile.getAbsolutePath().hashCode()) + "-"
 					+ exportFile.lastModified() + "-" + exportFile.length());
 			return CatalogImageResponse.withBrowserCache(coreRequest, Response.ok(exportFile)
-					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName)).tag(etag).build());
+					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName))
+					.tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "error sending image file");
@@ -903,7 +905,8 @@ public class ProjectResource {
 			}
 
 			return CatalogImageResponse.withContentType(Response.ok(exportFile)
-					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName)).tag(etag).build());
+					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName))
+					.tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Error sending image file");
@@ -1009,13 +1012,68 @@ public class ProjectResource {
 		return null;
 	}
 
+	/**
+	 * Runs the SQL in the {@code sql} query parameter on an insight and answers the
+	 * result serialized, as {@link #runJdbcSqlAsBinary} does.
+	 *
+	 * @param projectId       the project of a saved insight, or session for an
+	 *                        insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param sql             the SQL to run
+	 * @param open            true to open the saved insight first
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @return the serialized result, or a serialized message when it cannot run
+	 */
 	@GET
 	@Path("/jdbc")
 	@Produces(MediaType.APPLICATION_OCTET_STREAM)
 	public StreamingOutput getJDBCOutput(@PathParam("projectId") String projectId,
 			@QueryParam("insightId") String insightId, @QueryParam("sql") String sql, @QueryParam("open") String open,
 			@Context HttpServletRequest request, @Context ResourceContext resourceContext) {
+		return runJdbcSqlAsBinary(projectId, insightId, sql, open, request, resourceContext);
+	}
 
+	/**
+	 * Runs the SQL sent as the request body on an insight and answers the result
+	 * serialized, as {@link #runJdbcSqlAsBinary} does.
+	 *
+	 * @param projectId       the project of a saved insight, or session for an
+	 *                        insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param open            true to open the saved insight first
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @param sql             the SQL to run, the whole request body
+	 * @return the serialized result, or a serialized message when it cannot run
+	 */
+	@POST
+	@Path("/jdbc")
+	@Produces(MediaType.APPLICATION_OCTET_STREAM)
+	public StreamingOutput postJDBCOutput(@PathParam("projectId") String projectId,
+			@QueryParam("insightId") String insightId, @QueryParam("open") String open,
+			@Context HttpServletRequest request, @Context ResourceContext resourceContext, String sql) {
+		return runJdbcSqlAsBinary(projectId, insightId, sql, open, request, resourceContext);
+	}
+
+	/**
+	 * Runs SQL on an insight and answers the result serialized. A table prefix in
+	 * the SQL that names the project, or the saved insight, is stripped. With
+	 * open=true and a project id the saved insight is opened in a new insight
+	 * first; otherwise the insight is one already open, found in the insight store
+	 * by its id.
+	 *
+	 * @param projectId       the project of a saved insight, or session (or null)
+	 *                        for an insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param sql             the SQL to run
+	 * @param open            true to open the saved insight first
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @return the serialized result, or a serialized message when it cannot run
+	 */
+	private StreamingOutput runJdbcSqlAsBinary(String projectId, String insightId, String sql, String open,
+			HttpServletRequest request, ResourceContext resourceContext) {
 		projectId = WebUtility.inputSanitizer(projectId);
 		insightId = WebUtility.inputSanitizer(insightId);
 
@@ -1027,15 +1085,8 @@ public class ProjectResource {
 		if (session == null) {
 			return WebUtility.getBinarySO("You are not authorized");
 		}
-		if (sql == null) {
-			try {
-				sql = IOUtils.toString(request.getReader());
-				sql = sql.replace("'", "\\\'");
-				sql = sql.replace("\"", "\\\"");
-			} catch (IOException e) {
-				classLogger.error("Failed to read SQL payload for JDBC output for project {} and insight {}", projectId,
-						insightId, e);
-			}
+		if (ValueUtils.isBlank(sql)) {
+			return WebUtility.getBinarySO("No SQL to run");
 		}
 
 		// try to clean up project
@@ -1083,7 +1134,8 @@ public class ProjectResource {
 			}
 		}
 		// now we have the insight id.. execute
-		Insight insight = InsightStore.getInstance().get(insightId);
+		Insight insight = ResourceUtility.getCallerInsight(insightId,
+				(User) session.getAttribute(Constants.SESSION_USER));
 		if (insight == null) {
 			return WebUtility.getBinarySO("No such insight");
 		}
@@ -1098,7 +1150,6 @@ public class ProjectResource {
 			// add the instance so it can refer going forward
 			if (output instanceof Map) {
 				((Map) output).put("INSIGHT_INSTANCE", insightId);
-				System.err.println(output);
 			}
 
 			if (output == null) {
@@ -1107,7 +1158,9 @@ public class ProjectResource {
 
 			return WebUtility.getBinarySO(output);
 		} catch (Exception e) {
-			return WebUtility.getBinarySO(e);
+			classLogger.error("Failed to run the SQL for JDBC output for project {} and insight {}", projectId,
+					insightId, e);
+			return WebUtility.getBinarySO("Unable to generate output from sql: " + sql);
 		}
 	}
 
@@ -1135,14 +1188,64 @@ public class ProjectResource {
 		return str;
 	}
 
+	/**
+	 * Runs the SQL in the {@code sql} query parameter on an insight's frame and
+	 * answers the result as JSON, as {@link #runJdbcSqlAsJson} does.
+	 *
+	 * @param projectId       the project of a saved insight, or session for an
+	 *                        insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param sql             the SQL to run
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @return the result as JSON, or a message when it cannot run
+	 */
 	@GET
-	@POST
 	@Path("/jdbc_json")
 	@Produces(MediaType.APPLICATION_JSON)
 	public StreamingOutput getJDBCJsonOutput(@PathParam("projectId") String projectId,
 			@QueryParam("insightId") String insightId, @QueryParam("sql") String sql,
 			@Context HttpServletRequest request, @Context ResourceContext resourceContext) {
+		return runJdbcSqlAsJson(projectId, insightId, sql, request, resourceContext);
+	}
 
+	/**
+	 * Runs the SQL sent as the request body on an insight's frame and answers the
+	 * result as JSON, as {@link #runJdbcSqlAsJson} does.
+	 *
+	 * @param projectId       the project of a saved insight, or session for an
+	 *                        insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @param sql             the SQL to run, the whole request body
+	 * @return the result as JSON, or a message when it cannot run
+	 */
+	@POST
+	@Path("/jdbc_json")
+	@Produces(MediaType.APPLICATION_JSON)
+	public StreamingOutput postJDBCJsonOutput(@PathParam("projectId") String projectId,
+			@QueryParam("insightId") String insightId, @Context HttpServletRequest request,
+			@Context ResourceContext resourceContext, String sql) {
+		return runJdbcSqlAsJson(projectId, insightId, sql, request, resourceContext);
+	}
+
+	/**
+	 * Runs SQL on one of an insight's frames, picked by {@link #frameToQuery}, and
+	 * answers the result as JSON. With a project id the saved insight is opened in
+	 * a new insight on every call; otherwise the insight is one already open, found
+	 * in the insight store by its id.
+	 *
+	 * @param projectId       the project of a saved insight, or session (or null)
+	 *                        for an insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param sql             the SQL to run
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @return the result as JSON, or a message when it cannot run
+	 */
+	private StreamingOutput runJdbcSqlAsJson(String projectId, String insightId, String sql, HttpServletRequest request,
+			ResourceContext resourceContext) {
 		projectId = WebUtility.inputSanitizer(projectId);
 		insightId = WebUtility.inputSanitizer(insightId);
 
@@ -1155,16 +1258,8 @@ public class ProjectResource {
 			return WebUtility.getSO("You are not authorized");
 		}
 
-		sql = WebUtility.inputSanitizer(sql);
-		if (sql == null) {
-			try {
-				sql = WebUtility.inputSanitizer(IOUtils.toString(request.getReader()));
-				sql = sql.replace("'", "\\\'");
-				sql = sql.replace("\"", "\\\"");
-			} catch (IOException e) {
-				classLogger.error("Failed to read SQL payload for JDBC JSON output for project {} and insight {}",
-						projectId, insightId, e);
-			}
+		if (ValueUtils.isBlank(sql)) {
+			return WebUtility.getSO("No SQL to run");
 		}
 
 		// With a project id the saved insight is opened in a new insight on every
@@ -1198,37 +1293,17 @@ public class ProjectResource {
 						projectId, insightId, e);
 			}
 		}
-		Insight insight = InsightStore.getInstance().get(insightId);
+		Insight insight = ResourceUtility.getCallerInsight(insightId,
+				(User) session.getAttribute(Constants.SESSION_USER));
 		if (insight == null) {
 			return WebUtility.getSO("No such insight");
 		}
 		List<String> allFrames = insight.getVarStore().getFrameKeysCopy();
+		if (allFrames.isEmpty()) {
+			return WebUtility.getSO("The insight has no frame to query");
+		}
 		try {
-			// try determine the frame from the SQL statement, otherwise null
-			Object output = null;
-			if (allFrames.size() > 1) {
-				Pattern pattern = Pattern.compile("\\bFROM\\s+([\\w\\.]+)", Pattern.CASE_INSENSITIVE);
-				Matcher matcher = pattern.matcher(sql);
-				FIND_PROPER_FRAME: while (matcher.find()) {
-					String possibleFrame = matcher.group(1);
-					// validate it matches a frame
-					for (String frameName : allFrames) {
-						if (possibleFrame.equalsIgnoreCase(frameName)) {
-							// need to use the frame name for proper casing in varstore
-							output = insight.query(sql, frameName);
-							break FIND_PROPER_FRAME;
-						}
-					}
-				}
-				// if we didn't find a frame
-				// just try the default insight frame...
-				if (output == null) {
-					output = insight.query(sql, null);
-				}
-			} else {
-				// we only have 1 frame so just pick it
-				output = insight.query(sql, allFrames.get(0));
-			}
+			Object output = insight.query(sql, frameToQuery(sql, allFrames));
 
 			// add the instance so it can refer going forward
 			if (output instanceof Map) {
@@ -1240,17 +1315,69 @@ public class ProjectResource {
 			}
 			return WebUtility.getSO(output);
 		} catch (Exception e) {
-			return WebUtility.getSO(ExceptionUtils.getStackFrames(e));
+			classLogger.error("Failed to run the SQL for JDBC JSON output for project {} and insight {}", projectId,
+					insightId, e);
+			return WebUtility.getSO("Unable to generate output from sql: " + sql);
 		}
 	}
 
-	@POST
+	/**
+	 * Runs the SQL in the {@code sql} query parameter on an insight's frame and
+	 * streams the result as CSV, as {@link #runJdbcSqlAsCsv} does.
+	 *
+	 * @param projectId       the project of a saved insight, or session for an
+	 *                        insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param sql             the SQL to run
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @return the result as CSV, or a message when it cannot run
+	 */
 	@GET
 	@Path("/jdbc_csv")
 	@Produces(MediaType.TEXT_PLAIN + ";charset=utf-8")
 	public StreamingOutput getJDBCCSVOutput(@PathParam("projectId") String projectId,
 			@QueryParam("insightId") String insightId, @QueryParam("sql") String sql,
 			@Context HttpServletRequest request, @Context ResourceContext resourceContext) {
+		return runJdbcSqlAsCsv(projectId, insightId, sql, request, resourceContext);
+	}
+
+	/**
+	 * Runs the SQL sent as the request body on an insight's frame and streams the
+	 * result as CSV, as {@link #runJdbcSqlAsCsv} does.
+	 *
+	 * @param projectId       the project of a saved insight, or session for an
+	 *                        insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @param sql             the SQL to run, the whole request body
+	 * @return the result as CSV, or a message when it cannot run
+	 */
+	@POST
+	@Path("/jdbc_csv")
+	@Produces(MediaType.TEXT_PLAIN + ";charset=utf-8")
+	public StreamingOutput postJDBCCSVOutput(@PathParam("projectId") String projectId,
+			@QueryParam("insightId") String insightId, @Context HttpServletRequest request,
+			@Context ResourceContext resourceContext, String sql) {
+		return runJdbcSqlAsCsv(projectId, insightId, sql, request, resourceContext);
+	}
+
+	/**
+	 * Runs SQL on one of an insight's frames, picked by {@link #frameToQuery}, and
+	 * streams the CSV file the insight writes to its cache folder. The saved
+	 * insight is opened as {@link #runJdbcSqlAsJson} opens it.
+	 *
+	 * @param projectId       the project of a saved insight, or session (or null)
+	 *                        for an insight already open
+	 * @param insightId       the saved insight's id, or the open insight's id
+	 * @param sql             the SQL to run
+	 * @param request         the request
+	 * @param resourceContext where NameServer is read from to open the insight
+	 * @return the result as CSV, or a message when it cannot run
+	 */
+	private StreamingOutput runJdbcSqlAsCsv(String projectId, String insightId, String sql, HttpServletRequest request,
+			ResourceContext resourceContext) {
 		projectId = WebUtility.inputSanitizer(projectId);
 		insightId = WebUtility.inputSanitizer(insightId);
 
@@ -1263,22 +1390,13 @@ public class ProjectResource {
 			return WebUtility.getSO("You are not authorized");
 		}
 
-		if (sql == null) {
-			try {
-				sql = IOUtils.toString(request.getReader());
-				sql = sql.replace("'", "\\\'");
-				sql = sql.replace("\"", "\\\"");
-			} catch (IOException e) {
-				classLogger.error("Failed to read SQL payload for JDBC CSV output for project {} and insight {}",
-						projectId, insightId, e);
-			}
+		if (ValueUtils.isBlank(sql)) {
+			return WebUtility.getSO("No SQL to run");
 		}
 
 		// With a project id the saved insight is opened in a new insight on every
-		// call, as in getJDBCJsonOutput
-		if (!projectId.equalsIgnoreCase("session")) // && InsightStore.getInstance().get(insightId) == null) // see if
-													// you can open the insight
-		{
+		// call, as in runJdbcSqlAsJson
+		if (!projectId.equalsIgnoreCase("session")) {
 			NameServer server = resourceContext.getResource(NameServer.class);
 			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
 			Map<String, String> paramMap = new HashMap<String, String>();
@@ -1307,37 +1425,17 @@ public class ProjectResource {
 			}
 		}
 
-		Insight insight = InsightStore.getInstance().get(insightId);
+		Insight insight = ResourceUtility.getCallerInsight(insightId,
+				(User) session.getAttribute(Constants.SESSION_USER));
 		if (insight == null) {
 			return WebUtility.getSO("No such insight");
 		}
 		List<String> allFrames = insight.getVarStore().getFrameKeysCopy();
+		if (allFrames.isEmpty()) {
+			return WebUtility.getSO("The insight has no frame to query");
+		}
 		try {
-			// try determine the frame from the SQL statement, otherwise null
-			Object output = null;
-			if (allFrames.size() > 1) {
-				Pattern pattern = Pattern.compile("\\bFROM\\s+([\\w\\.]+)", Pattern.CASE_INSENSITIVE);
-				Matcher matcher = pattern.matcher(sql);
-				FIND_PROPER_FRAME: while (matcher.find()) {
-					String possibleFrame = matcher.group(1);
-					// validate it matches a frame
-					for (String frameName : allFrames) {
-						if (possibleFrame.equalsIgnoreCase(frameName)) {
-							// need to use the frame name for proper casing in varstore
-							output = insight.queryCSV(sql, frameName);
-							break FIND_PROPER_FRAME;
-						}
-					}
-				}
-				// if we didn't find a frame
-				// just try the default insight frame...
-				if (output == null) {
-					output = insight.queryCSV(sql, null);
-				}
-			} else {
-				// we only have 1 frame so just pick it
-				output = insight.query(sql, allFrames.get(0));
-			}
+			Object output = insight.queryCSV(sql, frameToQuery(sql, allFrames));
 
 			if (output == null) {
 				return WebUtility.getSO("Unable to generate output from sql: " + sql);
@@ -1355,8 +1453,36 @@ public class ProjectResource {
 			return WebUtility.getSOFile(csvPath.toString());
 
 		} catch (Exception e) {
-			return WebUtility.getSO(ExceptionUtils.getStackFrames(e));
+			classLogger.error("Failed to run the SQL for JDBC CSV output for project {} and insight {}", projectId,
+					insightId, e);
+			return WebUtility.getSO("Unable to generate output from sql: " + sql);
 		}
+	}
+
+	/**
+	 * Picks the frame a jdbc endpoint runs its SQL on. An insight with one frame
+	 * uses it. With several, the first table after a FROM that names one of them
+	 * picks it, in the frame's own casing; otherwise the insight's current frame is
+	 * used.
+	 *
+	 * @param sql    the SQL sent to the endpoint
+	 * @param frames the names of the insight's frames, at least one
+	 * @return the frame name, or null for the insight's current frame
+	 */
+	private static String frameToQuery(String sql, List<String> frames) {
+		if (frames.size() == 1) {
+			return frames.get(0);
+		}
+		Matcher matcher = FROM_TABLE.matcher(sql);
+		while (matcher.find()) {
+			String table = matcher.group(1);
+			for (String frameName : frames) {
+				if (table.equalsIgnoreCase(frameName)) {
+					return frameName;
+				}
+			}
+		}
+		return null;
 	}
 
 }
