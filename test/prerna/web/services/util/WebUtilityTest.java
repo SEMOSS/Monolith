@@ -104,6 +104,27 @@ class WebUtilityTest {
 	}
 
 	@Test
+	void setSessionUserPutsTheUserAndTheSessionIntoTheLoggingContext() {
+		AccessToken token = new AccessToken();
+		token.setProvider(AuthProvider.NATIVE);
+		token.setId("jdoe");
+		User user = new User();
+		user.setAccessToken(token);
+		// a request that started with no signed in user
+		ThreadContext.put(SemossLogUtils.USER_ID, "UNKNOWN");
+		ThreadContext.put(SemossLogUtils.SESSION_ID, "UNKNOWN");
+		HttpSession session = mock(HttpSession.class);
+		when(session.getId()).thenReturn("s1");
+		when(session.getAttribute(Constants.SESSION_USER)).thenReturn(user);
+
+		WebUtility.setSessionUser(session, user);
+
+		assertEquals("jdoe", ThreadContext.get(SemossLogUtils.USER_ID));
+		assertEquals(AuthProvider.NATIVE.getLabel(), ThreadContext.get(SemossLogUtils.USER_TYPE));
+		assertEquals(SessionIds.hash("s1"), ThreadContext.get(SemossLogUtils.SESSION_ID));
+	}
+
+	@Test
 	void theLoggingContextGivesTheThreadTheSessionsUserAndNoneWithoutASession() {
 		AccessToken token = new AccessToken();
 		token.setProvider(AuthProvider.NATIVE);
