@@ -1,4 +1,4 @@
-FROM quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu22-latest
+FROM quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubuntu24-latest
 #FROM quay.io/semoss/semoss-dev:6.1.0-SNAPSHOT-ubi8-latest
 
 USER root
