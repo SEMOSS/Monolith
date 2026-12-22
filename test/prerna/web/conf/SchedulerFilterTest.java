@@ -28,18 +28,25 @@
 package prerna.web.conf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.logging.log4j.ThreadContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -52,6 +59,7 @@ import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.logging.SemossLogUtils;
 import prerna.om.ThreadStore;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.rpa.config.JobConfigKeys;
@@ -62,6 +70,7 @@ class SchedulerFilterTest {
 	@AfterEach
 	void clearTheThread() {
 		ThreadStore.remove();
+		ThreadContext.clearMap();
 	}
 
 	private static HttpServletRequest request(String execId, String jobId, String jobGroup, String userAccess) {
@@ -125,6 +134,42 @@ class SchedulerFilterTest {
 		assertEquals("jdoe", nativeToken.getId());
 		assertTrue(nativeToken.getName().startsWith("scheduler_"));
 		assertEquals("abc-123", user.getAccessToken(AuthProvider.MICROSOFT).getId());
+	}
+
+	@Test
+	void theLinesTheRequestLogsNameTheJobAndItsOwnerUntilTheRequestEnds() throws Exception {
+		HttpServletRequest request = request("e1", "job1", "group1", "NATIVE:jdoe");
+		// a session that gives back the user the filter signs in
+		HttpSession session = mock(HttpSession.class);
+		AtomicReference<Object> signedIn = new AtomicReference<>();
+		doAnswer(call -> {
+			signedIn.set(call.getArgument(1));
+			return null;
+		}).when(session).setAttribute(eq(Constants.SESSION_USER), any());
+		when(session.getAttribute(Constants.SESSION_USER)).thenAnswer(call -> signedIn.get());
+		when(request.getSession(true)).thenReturn(session);
+		HttpServletResponse response = mock(HttpServletResponse.class);
+		Map<String, String> duringTheRequest = new HashMap<>();
+		FilterChain chain = (chainRequest, chainResponse) -> duringTheRequest
+				.putAll(ThreadContext.getImmutableContext());
+
+		try (MockedStatic<SchedulerDatabaseUtility> scheduler = mockStatic(SchedulerDatabaseUtility.class)) {
+			scheduler.when(() -> SchedulerDatabaseUtility.executionIdExists("e1"))
+					.thenReturn(new String[] { "job1", "group1" });
+			new SchedulerFilter().doFilter(request, response, chain);
+		}
+
+		assertEquals("job1", duringTheRequest.get(SemossLogUtils.SCHEDULED_JOB_ID));
+		assertEquals("jdoe", duringTheRequest.get(SemossLogUtils.USER_ID));
+		assertEquals(AuthProvider.NATIVE.getLabel(), duringTheRequest.get(SemossLogUtils.USER_TYPE));
+		assertNull(ThreadContext.get(SemossLogUtils.SCHEDULED_JOB_ID));
+	}
+
+	@Test
+	void aRefusedRequestNamesNoJobInItsLogLines() throws Exception {
+		assertRefused(request("e1", "job2", "group1", "NATIVE:jdoe"));
+
+		assertNull(ThreadContext.get(SemossLogUtils.SCHEDULED_JOB_ID));
 	}
 
 	@Test
