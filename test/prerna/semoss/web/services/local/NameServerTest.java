@@ -36,8 +36,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -100,6 +102,7 @@ import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
 import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.comm.PixelJobManager;
+import prerna.sablecc2.comm.PixelJobManager.InterruptResult;
 import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.sablecc2.comm.PixelJobStatus;
 import prerna.sablecc2.om.execptions.SemossMCPException;
@@ -126,16 +129,32 @@ class NameServerTest {
 	}
 
 	private static User user() {
+		return userNamed("jdoe");
+	}
+
+	private static User userNamed(String id) {
 		User user = new User();
 		AccessToken token = new AccessToken();
 		token.setProvider(AuthProvider.NATIVE);
-		token.setId("jdoe");
+		token.setId(id);
 		user.setAccessToken(token);
 		return user;
 	}
 
+	/** An open insight of the caller, in the caller's session. */
 	private Insight storedInsight() {
 		Insight insight = new Insight();
+		insight.setUser(user());
+		InsightStore.getInstance().put(insight);
+		InsightStore.getInstance().addToSessionHash(sessionId, insight.getInsightId());
+		storedInsights.add(insight.getInsightId());
+		return insight;
+	}
+
+	/** An open insight of the given user, in none of the caller's sessions. */
+	private Insight insightOutsideTheSession(User owner) {
+		Insight insight = new Insight();
+		insight.setUser(owner);
 		InsightStore.getInstance().put(insight);
 		storedInsights.add(insight.getInsightId());
 		return insight;
@@ -273,6 +292,65 @@ class NameServerTest {
 	}
 
 	@Test
+	void theInsightEndpointsAnswerAnotherPersonsInsightAsOneThatIsNotOpen() throws Exception {
+		User owner = userNamed("asmith");
+		Insight theirs = insightOutsideTheSession(owner);
+		String id = theirs.getInsightId();
+		try (Jobs jobs = new Jobs()) {
+			NameServer nameServer = new NameServer();
+			for (Response response : List.of(
+					nameServer.runPixelSync(formRequest(user(), "expression", "1", "insightId", id)),
+					nameServer.runPython(formRequest(user(), "code", "1", "insightId", id)),
+					nameServer.runReactorMCP(jsonRequest(user(), mcpCall(id))),
+					nameServer.getPixelPipelinePlan(formRequest(user(), "insightId", id)),
+					nameServer.runPixelAsync(formRequest(user(), "expression", "1", "insightId", id)))) {
+				assertEquals(400, response.getStatus());
+				assertEquals("INSIGHT_NOT_FOUND", json(response).get("errorType"));
+			}
+			Response download = nameServer.downloadFile(request(user()), id, "key");
+			assertEquals(400, download.getStatus());
+			assertEquals("Could not find the insight id", json(download).get(Constants.ERROR_MESSAGE));
+
+			jobs.managerStatic.verifyNoInteractions();
+		}
+		assertSame(owner, theirs.getUser());
+		Set<String> sessionInsights = InsightStore.getInstance().getInsightIDsForSession(sessionId);
+		assertTrue(sessionInsights == null || !sessionInsights.contains(id));
+	}
+
+	@Test
+	void runPixelUsesTheCallersOwnInsightFromAnotherSession() throws Exception {
+		// the same person signed in again, as an access key client is on every call
+		// that sends no session cookie
+		Insight mine = insightOutsideTheSession(user());
+		User caller = user();
+		try (Jobs jobs = new Jobs()) {
+			Response response = new NameServer()
+					.runPixelSync(formRequest(caller, "expression", "1", "insightId", mine.getInsightId()));
+
+			assertEquals(200, response.getStatus());
+			verify(jobs.manager).makeJob(eq(mine.getInsightId()), eq(mine), eq(sessionId), isNull());
+			assertSame(caller, mine.getUser());
+			assertTrue(InsightStore.getInstance().getInsightIDsForSession(sessionId).contains(mine.getInsightId()));
+		}
+	}
+
+	@Test
+	void runPixelAnswersAnotherPersonsInsightInTheCallersSessionAsOneThatIsNotOpen() throws Exception {
+		// an insight in the caller's session is still only its own user's
+		Insight theirs = storedInsight();
+		theirs.setUser(userNamed("asmith"));
+		try (Jobs jobs = new Jobs()) {
+			Response response = new NameServer()
+					.runPixelSync(formRequest(user(), "expression", "1", "insightId", theirs.getInsightId()));
+
+			assertEquals(400, response.getStatus());
+			assertEquals("INSIGHT_NOT_FOUND", json(response).get("errorType"));
+			jobs.managerStatic.verifyNoInteractions();
+		}
+	}
+
+	@Test
 	void runPixelRunsAFormPixelInANewInsightForTheSession() {
 		User user = user();
 		HttpServletRequest request = formRequest(user, "expression", " GetEngines() ", "insightId", "new", "tz",
@@ -301,21 +379,18 @@ class NameServerTest {
 	}
 
 	@Test
-	void runPixelReadsTheJsonBodyAndKeepsTheJobWhenLoggingIsKept() throws Exception {
+	void runPixelReadsTheJsonBody() throws Exception {
 		User user = user();
 		Insight existing = storedInsight();
 		try (Jobs jobs = new Jobs()) {
-			Response response = new NameServer()
-					.runPixelSync(jsonRequest(user, "{\"expression\":\"Sum(1, 2)\"," + "\"insightId\":\""
-							+ existing.getInsightId() + "\",\"tz\":\"Asia/Tokyo\",\"dropLogging\":false}"));
+			Response response = new NameServer().runPixelSync(jsonRequest(user, "{\"expression\":\"Sum(1, 2)\","
+					+ "\"insightId\":\"" + existing.getInsightId() + "\",\"tz\":\"Asia/Tokyo\"}"));
 
 			assertEquals(200, response.getStatus());
 			verify(jobs.manager).makeJob(eq(existing.getInsightId()), eq(existing), eq(sessionId), isNull());
 			verify(jobs.jobRunner).addPixel("Sum(1, 2);");
 			assertSame(user, existing.getUser());
 			assertEquals(ZoneId.of("Asia/Tokyo"), user.getZoneId());
-			verify(jobs.manager, never()).clearJob(anyString());
-			verify(jobs.manager, never()).removeJob(anyString());
 		}
 	}
 
@@ -359,8 +434,7 @@ class NameServerTest {
 		try (Jobs jobs = new Jobs()) {
 			jobs.streamStatic.when(() -> PixelStreamUtility.collectPixelData(any(), any()))
 					.thenThrow(new IllegalStateException("no stream"));
-			Response response = NameServer.runPixelJob(user(), insight, "1;", insight.getInsightId(), sessionId, null,
-					true);
+			Response response = NameServer.runPixelJob(insight, "1;", insight.getInsightId(), sessionId, null);
 
 			assertEquals(500, response.getStatus());
 			@SuppressWarnings("unchecked")
@@ -653,6 +727,7 @@ class NameServerTest {
 	@Test
 	void consoleErrorPartialAndStreamingReportTheJobStatusAndMessages() throws Exception {
 		HttpServletRequest request = request(user());
+		when(request.getSession(false).getAttribute("job-1")).thenReturn("TRUE");
 		try (Jobs jobs = new Jobs()) {
 			when(jobs.manager.getJob("job-1")).thenReturn(jobs.jobRunner);
 			when(jobs.jobRunner.getStatus()).thenReturn("InProgress");
@@ -677,11 +752,101 @@ class NameServerTest {
 	}
 
 	@Test
-	void terminateClearsTheJob() throws Exception {
+	void terminateStopsTheJobAndRemovesItOnceItEnds() throws Exception {
+		HttpServletRequest request = request(user());
+		when(request.getSession(false).getAttribute("job-1")).thenReturn("TRUE");
 		try (Jobs jobs = new Jobs()) {
-			StreamingOutput result = new NameServer().terminate(form("jobId", "job-1"), request(user()));
-			assertEquals("\"success\"", body(result));
-			verify(jobs.manager).clearJob("job-1");
+			Insight insight = storedInsight();
+			when(jobs.manager.getJob("job-1")).thenReturn(jobs.jobRunner);
+			when(jobs.jobRunner.getInsight()).thenReturn(insight);
+			when(jobs.manager.interruptThread("job-1")).thenReturn(InterruptResult.CANCEL_REQUESTED);
+
+			StreamingOutput result = new NameServer().terminate(form("jobId", "job-1"), request);
+
+			assertEquals("\"Cancel requested for pixel job job-1\"", body(result));
+			// subscribers get the terminal cancel event before the job is asked to stop
+			verify(jobs.manager).addStreamOut(eq("job-1"),
+					argThat(envelope -> envelope.get("data") instanceof Map<?, ?> data
+							&& "job-cancelled".equals(data.get("kind"))));
+			verify(jobs.manager).interruptThread("job-1");
+			// the job is removed once it has stopped
+			verify(jobs.jobRunner, timeout(1000)).joinExecution();
+			verify(jobs.manager, timeout(1000)).clearJob("job-1");
+			verify(jobs.manager, timeout(1000)).removeJob("job-1");
+		}
+	}
+
+	@Test
+	void terminateAnswersAJobThatAlreadyEndedAsCompleted() throws Exception {
+		HttpServletRequest request = request(user());
+		when(request.getSession(false).getAttribute("job-1")).thenReturn("TRUE");
+		try (Jobs jobs = new Jobs()) {
+			Insight insight = storedInsight();
+			when(jobs.manager.getJob("job-1")).thenReturn(jobs.jobRunner);
+			when(jobs.jobRunner.getInsight()).thenReturn(insight);
+			when(jobs.manager.interruptThread("job-1")).thenReturn(InterruptResult.ALREADY_DONE);
+
+			StreamingOutput result = new NameServer().terminate(form("jobId", "job-1"), request);
+
+			assertEquals("\"Pixel job job-1 already completed\"", body(result));
+			verify(jobs.manager, timeout(1000)).removeJob("job-1");
+		}
+	}
+
+	@Test
+	void terminateAnswersAJobThatIsGoneAsNotFound() throws Exception {
+		HttpServletRequest request = request(user());
+		when(request.getSession(false).getAttribute("job-1")).thenReturn("TRUE");
+		try (Jobs jobs = new Jobs()) {
+			StreamingOutput result = new NameServer().terminate(form("jobId", "job-1"), request);
+
+			assertEquals("\"Pixel job job-1 not found\"", body(result));
+			verify(jobs.manager, never()).interruptThread(anyString());
+		}
+	}
+
+	@Test
+	void terminateLeavesAJobInAnotherPersonsInsightRunning() throws Exception {
+		HttpServletRequest request = request(user());
+		when(request.getSession(false).getAttribute("job-1")).thenReturn("TRUE");
+		try (Jobs jobs = new Jobs()) {
+			Insight theirs = insightOutsideTheSession(userNamed("asmith"));
+			when(jobs.manager.getJob("job-1")).thenReturn(jobs.jobRunner);
+			when(jobs.jobRunner.getInsight()).thenReturn(theirs);
+
+			assertEquals("\"NULL\"", body(new NameServer().terminate(form("jobId", "job-1"), request)));
+			verify(jobs.manager, never()).addStreamOut(anyString(), any());
+			verify(jobs.manager, never()).interruptThread(anyString());
+			verify(jobs.manager, never()).clearJob(anyString());
+			verify(jobs.manager, never()).removeJob(anyString());
+		}
+	}
+
+	@Test
+	void theJobEndpointsAnswerAnotherSessionsJobAsUnknownAndLeaveItAlone() throws Exception {
+		HttpServletRequest request = request(user());
+		String unknown = PixelJobStatus.UNKNOWN_JOB.getValue();
+		try (Jobs jobs = new Jobs()) {
+			when(jobs.manager.getJob("theirs")).thenReturn(jobs.jobRunner);
+			NameServer nameServer = new NameServer();
+
+			assertEquals(Map.of("status", unknown, "message", List.of()),
+					json(nameServer.console(form("jobId", "theirs"), request)));
+			assertEquals(Map.of("status", unknown, "message", List.of()),
+					json(nameServer.error(form("jobId", "theirs"), request)));
+			assertEquals(Map.of("status", unknown, "message", Map.of()),
+					json(nameServer.partial(form("jobId", "theirs"), request)));
+			assertEquals(Map.of("status", unknown, "message", List.of()),
+					json(nameServer.pixelJobStreaming(form("jobId", "theirs"), request)));
+			assertEquals("\"NULL\"", body(nameServer.terminate(form("jobId", "theirs"), request)));
+
+			// their output is not read, so none of it is taken from their stream
+			verify(jobs.manager, never()).getStdOut(anyString());
+			verify(jobs.manager, never()).getError(anyString());
+			verify(jobs.manager, never()).getPartial(anyString());
+			verify(jobs.manager, never()).getStreamOut(anyString());
+			verify(jobs.manager, never()).interruptThread(anyString());
+			verify(jobs.manager, never()).clearJob(anyString());
 		}
 	}
 
@@ -757,16 +922,25 @@ class NameServerTest {
 
 	@Test
 	void downloadFileRejectsAnUnknownInsightWith400() throws Exception {
-		Response response = new NameServer().downloadFile("no-such-insight", "key");
+		Response response = new NameServer().downloadFile(request(user()), "no-such-insight", "key");
 		assertEquals(400, response.getStatus());
 		assertEquals("Could not find the insight id", json(response).get(Constants.ERROR_MESSAGE));
 	}
 
+	/**
+	 * An open insight of the caller, in the caller's session, that has the given
+	 * export file under the given key.
+	 */
 	private Insight insightWithExport(String key, String path) {
 		Insight insight = mock(Insight.class);
 		String id = UUID.randomUUID().toString();
 		when(insight.getInsightId()).thenReturn(id);
+		// Insight.belongsTo reads the insight's own user, which setUser sets
+		doCallRealMethod().when(insight).setUser(any());
+		doCallRealMethod().when(insight).belongsTo(any());
+		insight.setUser(user());
 		InsightStore.getInstance().put(insight);
+		InsightStore.getInstance().addToSessionHash(sessionId, id);
 		storedInsights.add(id);
 		if (path == null) {
 			when(insight.getExportFileLocation(key))
@@ -782,7 +956,7 @@ class NameServerTest {
 		Path file = Files.writeString(dir.resolve("report.xlsx"), "data");
 		Insight insight = insightWithExport("key", file.toString());
 
-		Response response = new NameServer().downloadFile(insight.getInsightId(), "key");
+		Response response = new NameServer().downloadFile(request(user()), insight.getInsightId(), "key");
 
 		assertEquals(200, response.getStatus());
 		assertEquals(file.toFile().getCanonicalPath(), ((File) response.getEntity()).getCanonicalPath());
@@ -792,7 +966,7 @@ class NameServerTest {
 	@Test
 	void downloadFileAnswers400ForAFileThatIsGone(@TempDir Path dir) throws Exception {
 		Insight insight = insightWithExport("key", dir.resolve("deleted.csv").toString());
-		Response response = new NameServer().downloadFile(insight.getInsightId(), "key");
+		Response response = new NameServer().downloadFile(request(user()), insight.getInsightId(), "key");
 		assertEquals(400, response.getStatus());
 		assertEquals("Could not find the file for given file id", json(response).get(Constants.ERROR_MESSAGE));
 	}
@@ -800,7 +974,7 @@ class NameServerTest {
 	@Test
 	void downloadFileAnswers400ForAnUnknownFileKey() throws Exception {
 		Insight insight = insightWithExport("bad", null);
-		Response response = new NameServer().downloadFile(insight.getInsightId(), "bad");
+		Response response = new NameServer().downloadFile(request(user()), insight.getInsightId(), "bad");
 		assertEquals(400, response.getStatus());
 		assertTrue(((String) json(response).get(Constants.ERROR_MESSAGE)).contains("incorrect identifier"));
 	}
@@ -808,9 +982,8 @@ class NameServerTest {
 	@Test
 	void getLocalDatabaseNeedsASignedInUser() throws Exception {
 		assertEquals("\"Not properly authenticated\"",
-				body(new NameServer().getLocalDatabase(mock(HttpServletRequest.class), "e1", null)));
-		assertEquals("\"Not properly authenticated\"",
-				body(new NameServer().getLocalDatabase(request(null), "e1", null)));
+				body(new NameServer().getLocalDatabase(mock(HttpServletRequest.class), "e1")));
+		assertEquals("\"Not properly authenticated\"", body(new NameServer().getLocalDatabase(request(null), "e1")));
 	}
 
 	@Test
@@ -820,7 +993,7 @@ class NameServerTest {
 				MockedStatic<Utility> utility = mockStatic(Utility.class)) {
 			engines.when(() -> SecurityEngineUtils.userCanViewEngine(user, "e1")).thenReturn(false);
 
-			Object response = new NameServer().getLocalDatabase(request(user), "e1", null);
+			Object response = new NameServer().getLocalDatabase(request(user), "e1");
 
 			assertEquals(400, ((Response) response).getStatus());
 			assertEquals("Database e1 does not exist or user does not have access to database",
@@ -836,7 +1009,7 @@ class NameServerTest {
 				MockedStatic<Utility> utility = mockStatic(Utility.class)) {
 			engines.when(() -> SecurityEngineUtils.userCanViewEngine(user, "e1")).thenReturn(true);
 
-			Object response = new NameServer().getLocalDatabase(request(user), "My Engine", null);
+			Object response = new NameServer().getLocalDatabase(request(user), "My Engine");
 
 			assertEquals(400, ((Response) response).getStatus());
 			utility.verify(() -> Utility.getDatabase(anyString()), never());
@@ -852,7 +1025,7 @@ class NameServerTest {
 			engines.when(() -> SecurityEngineUtils.userCanViewEngine(user, "e1")).thenReturn(true);
 			utility.when(() -> Utility.getDatabase("e1")).thenReturn(engine);
 
-			Object resource = new NameServer().getLocalDatabase(request(user), "e1", null);
+			Object resource = new NameServer().getLocalDatabase(request(user), "e1");
 
 			Field coreEngine = OldEngineResource.class.getDeclaredField("coreEngine");
 			coreEngine.setAccessible(true);

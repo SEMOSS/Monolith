@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -128,6 +129,10 @@ class FileUploaderTest {
 		insight = mock(Insight.class);
 		when(insight.getInsightId()).thenReturn(insightId);
 		when(insight.getUser()).thenReturn(user);
+		// Insight.belongsTo reads the insight's own user, which setUser sets
+		doCallRealMethod().when(insight).setUser(any());
+		doCallRealMethod().when(insight).belongsTo(any());
+		insight.setUser(user);
 		when(insight.getInsightFolder()).thenReturn(insightFolder.toString());
 		InsightStore.getInstance().put(insight);
 	}
@@ -146,7 +151,8 @@ class FileUploaderTest {
 	}
 
 	private static Part field(String name, String value) {
-		return new Part("Content-Disposition: form-data; name=\"" + name + "\"", value.getBytes(StandardCharsets.UTF_8));
+		return new Part("Content-Disposition: form-data; name=\"" + name + "\"",
+				value.getBytes(StandardCharsets.UTF_8));
 	}
 
 	private HttpServletRequest request(Part... parts) throws IOException {
@@ -204,7 +210,8 @@ class FileUploaderTest {
 
 	private ServletContext context() {
 		ServletContext context = mock(ServletContext.class);
-		when(context.getInitParameter(AbstractUploader.TEMP_FILE_UPLOAD_KEY)).thenReturn(temp.resolve("spool").toString());
+		when(context.getInitParameter(AbstractUploader.TEMP_FILE_UPLOAD_KEY))
+				.thenReturn(temp.resolve("spool").toString());
 		return context;
 	}
 
@@ -248,14 +255,18 @@ class FileUploaderTest {
 
 	@Test
 	void headerCheckFlagsDuplicateAndIllegalCsvHeaders() throws Exception {
-		Response response = uploader.checkUserDefinedHeaders(form("csv", "{\"a.csv\":[\"Name\",\"NAME\",\"x+y\",\"ok\"]}"));
+		Response response = uploader
+				.checkUserDefinedHeaders(form("csv", "{\"a.csv\":[\"Name\",\"NAME\",\"x+y\",\"ok\"]}"));
 
 		assertEquals(200, response.getStatus());
 		Map<String, Map<String, String>> invalid = new Gson().fromJson(body(response),
 				new TypeToken<Map<String, Map<String, String>>>() {
 				}.getType());
-		assertEquals(Map.of("a.csv", Map.of("Name", "Cannot have duplicate header names", "NAME",
-				"Cannot have duplicate header names", "x+y", "Header names cannot contain +%@;")), invalid);
+		assertEquals(
+				Map.of("a.csv",
+						Map.of("Name", "Cannot have duplicate header names", "NAME",
+								"Cannot have duplicate header names", "x+y", "Header names cannot contain +%@;")),
+				invalid);
 	}
 
 	@Test
@@ -292,6 +303,7 @@ class FileUploaderTest {
 	@Test
 	void baseUploadRejectsAnInsightWithoutAUser() throws Exception {
 		when(insight.getUser()).thenReturn(null);
+		insight.setUser(null);
 
 		Response response = baseUpload(request(file("a.csv", "text/csv", "x")), null, null, null, false);
 
@@ -341,8 +353,8 @@ class FileUploaderTest {
 			Response[] responses = {
 					uploader.userAssetsUpload(context(), requestAs(other, file("a.csv", "text/csv", "x")), insightId,
 							null),
-					uploader.projectAssetsUpload(context(), requestAs(other, file("a.csv", "text/csv", "x")),
-							insightId, null, "p1"),
+					uploader.projectAssetsUpload(context(), requestAs(other, file("a.csv", "text/csv", "x")), insightId,
+							null, "p1"),
 					uploader.engineAssetsUpload(context(), requestAs(other, file("a.csv", "text/csv", "x")), insightId,
 							null, "e1") };
 
@@ -383,9 +395,9 @@ class FileUploaderTest {
 
 	@Test
 	void baseUploadKeepsOnlyTheBaseNameOfAClientPath() throws Exception {
-		List<Map<String, String>> saved = files(baseUpload(
-				request(file("../../escape.csv", "text/csv", "a"), file("..\\..\\win.csv", "text/csv", "b")), null, null,
-				null, false));
+		List<Map<String, String>> saved = files(
+				baseUpload(request(file("../../escape.csv", "text/csv", "a"), file("..\\..\\win.csv", "text/csv", "b")),
+						null, null, null, false));
 
 		assertEquals("escape.csv", saved.get(0).get("fileName"));
 		assertEquals("win.csv", saved.get(1).get("fileName"));
@@ -436,9 +448,8 @@ class FileUploaderTest {
 		Part other = new Part("Content-Disposition: form-data; name=\"attachment\"; filename=\"skip.csv\"",
 				"x".getBytes(StandardCharsets.UTF_8));
 
-		List<Map<String, String>> saved = files(
-				baseUpload(request(other, field("note", "hi"), file("keep.csv", "text/csv", "y")), null, null, null,
-						false));
+		List<Map<String, String>> saved = files(baseUpload(
+				request(other, field("note", "hi"), file("keep.csv", "text/csv", "y")), null, null, null, false));
 
 		assertEquals(1, saved.size());
 		assertEquals("keep.csv", saved.get(0).get("fileName"));
@@ -551,7 +562,8 @@ class FileUploaderTest {
 		when(user.getAssetProjectId(AuthProvider.NATIVE)).thenReturn("asset-1");
 		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class);
 				MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class)) {
-			assets.when(() -> AssetUtility.getUserAssetAppRootFolder("Asset", "asset-1")).thenReturn(appRoot.toString());
+			assets.when(() -> AssetUtility.getUserAssetAppRootFolder("Asset", "asset-1"))
+					.thenReturn(appRoot.toString());
 
 			files(baseUpload(request(file("a.csv", "text/csv", "x")), null, "user", null, false));
 
@@ -618,8 +630,11 @@ class FileUploaderTest {
 		IProject assetProject = mock(IProject.class);
 		when(assetProject.getEngineId()).thenReturn("asset-1");
 		when(assetProject.getEngineName()).thenReturn("Asset");
+		when(assetProject.getProjectId()).thenReturn("asset-1");
 		when(user.getAssetProject()).thenReturn(assetProject);
-		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class)) {
+		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class);
+				MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class)) {
+			projects.when(() -> SecurityProjectUtils.isDigitalTwin("asset-1")).thenReturn(false);
 			assets.when(() -> AssetUtility.getUserAssetFolder("Asset", "asset-1")).thenReturn(assetFolder.toString());
 
 			List<Map<String, String>> saved = files(
@@ -708,8 +723,8 @@ class FileUploaderTest {
 		try (MockedStatic<SecurityEngineUtils> security = mockStatic(SecurityEngineUtils.class)) {
 			Response missing = uploader.engineAssetsUpload(context(), request(file("a.csv", "text/csv", "x")),
 					insightId, null, null);
-			Response denied = uploader.engineAssetsUpload(context(), request(file("a.csv", "text/csv", "x")),
-					insightId, null, "e1");
+			Response denied = uploader.engineAssetsUpload(context(), request(file("a.csv", "text/csv", "x")), insightId,
+					null, "e1");
 
 			assertEquals(400, missing.getStatus());
 			assertEquals("Must provide an engine id.", error(missing));

@@ -197,9 +197,11 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			insight = InsightStore.getInstance().get(insightId);
-			// maybe its an insight id from another session
-			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			// the caller's open insight, from this session or any other
+			insight = ResourceUtility.getCallerInsight(insightId, user);
+			if (insight != null) {
+				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			}
 		}
 
 		if (insight == null) {
@@ -381,7 +383,8 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			insight = InsightStore.getInstance().get(insightId);
+			// the caller's open insight, from this session or any other
+			insight = ResourceUtility.getCallerInsight(insightId, user);
 		}
 
 		if (insight == null) {
@@ -649,8 +652,11 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			insight = InsightStore.getInstance().get(insightId);
-			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			// the caller's open insight, from this session or any other
+			insight = ResourceUtility.getCallerInsight(insightId, user);
+			if (insight != null) {
+				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			}
 		}
 
 		if (insight == null) {
@@ -824,9 +830,11 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			insight = InsightStore.getInstance().get(insightId);
-			// maybe its an insight id from another session
-			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			// the caller's open insight, from this session or any other
+			insight = ResourceUtility.getCallerInsight(insightId, user);
+			if (insight != null) {
+				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			}
 		}
 
 		if (insight == null) {
@@ -1072,9 +1080,11 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			insight = InsightStore.getInstance().get(insightId);
-			// maybe its an insight id from another session
-			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			// the caller's open insight, from this session or any other
+			insight = ResourceUtility.getCallerInsight(insightId, user);
+			if (insight != null) {
+				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
+			}
 		}
 
 		if (insight == null) {

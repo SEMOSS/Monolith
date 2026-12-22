@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -48,6 +49,7 @@ import java.util.Map;
 import java.util.Vector;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import com.google.gson.Gson;
@@ -190,6 +192,20 @@ class ExecuteInsightResourceTest {
 	}
 
 	@Test
+	void setsTheUserBeforeRerunningTheInsight() throws Exception {
+		User user = user();
+		try (Security security = new Security(user, true)) {
+			security.insights.when(() -> SecurityInsightUtils.getInsight("p1", "r1")).thenReturn(security.insight);
+
+			new ExecuteInsightResource().generateInsight(request(user), "p1", "r1");
+
+			InOrder order = inOrder(security.insight);
+			order.verify(security.insight).setUser(user);
+			order.verify(security.insight).reRunPixelInsight(false);
+		}
+	}
+
+	@Test
 	void pullsTheProjectAndReadsTheInsightFromItWhenTheSecurityLookupFails() throws Exception {
 		User user = user();
 		try (Security security = new Security(user, true)) {
@@ -206,7 +222,9 @@ class ExecuteInsightResourceTest {
 			assertInstanceOf(RunInsight.class, runner);
 			security.cluster.verify(() -> ClusterUtil.pullInsightsDB("p1"));
 			security.cluster.verify(() -> ClusterUtil.pullProjectFolder(security.project, "/projects/p1/version"));
-			verify(security.insight).reRunPixelInsight(false);
+			InOrder order = inOrder(security.insight);
+			order.verify(security.insight).setUser(user);
+			order.verify(security.insight).reRunPixelInsight(false);
 		}
 	}
 

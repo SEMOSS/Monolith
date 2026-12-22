@@ -29,6 +29,7 @@ package prerna.web.services.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -75,6 +76,7 @@ class TupleStreamingOutputTest {
 
 		List<Object> objects = readAll(out.toByteArray());
 		assertEquals(List.of(row("x"), row("y"), "null"), objects);
+		verify(result).close();
 	}
 
 	@Test
@@ -97,5 +99,6 @@ class TupleStreamingOutputTest {
 		new TupleStreamingOutput(result).write(out);
 
 		assertEquals(List.of(), readAll(out.toByteArray()));
+		verify(result).close();
 	}
 }

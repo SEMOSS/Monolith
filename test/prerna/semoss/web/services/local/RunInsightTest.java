@@ -68,9 +68,14 @@ class RunInsightTest {
 	private final String sessionId = UUID.randomUUID().toString();
 	private Insight insight;
 
+	/**
+	 * Opens an insight of the signed in user, as /exec and /share hand one to
+	 * RunInsight.
+	 */
 	@BeforeEach
 	void storeAnInsight() {
 		insight = new Insight();
+		insight.setUser(user());
 		InsightStore.getInstance().put(insight);
 	}
 
