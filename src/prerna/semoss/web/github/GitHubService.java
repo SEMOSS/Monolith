@@ -589,6 +589,11 @@ public class GitHubService {
 		}
 		long appId = ((Number) app.get("appId")).longValue();
 
+		if (SecurityExternalConnectorsUtils.getProjectGitRemote(projectId) != null) {
+			return WebUtility.getResponse(Map.of("status", "error", "reason",
+					"this app is connected to another Git server; disconnect it first"), 400);
+		}
+
 		String userToken = sessionUserToken(req);
 		if (userToken == null) {
 			return needsAuth();

@@ -41,6 +41,7 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.Vector;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,6 +60,7 @@ import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -92,9 +94,11 @@ import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.IReactor;
+import prerna.reactor.project.git.ProjectGitConnection;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
 import prerna.sablecc2.om.NounStore;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.upload.CatalogImageUploader;
 import prerna.util.AssetUtility;
@@ -363,6 +367,61 @@ public class ProjectResource {
 			classLogger.error(
 					"Saved the smss of project {} but could not save its display name to the security database",
 					projectId, e);
+		}
+	}
+
+	/**
+	 * The Git server the app is connected to with a stored token. The token is sent
+	 * here rather than in a pixel, which is kept in recipes and logs.
+	 */
+	@GET
+	@Path("/gitRemote")
+	@Produces("application/json;charset=utf-8")
+	public Response getGitRemote(@Context HttpServletRequest request, @PathParam("projectId") String projectId) {
+		return asOwner(request, projectId, user -> true);
+	}
+
+	@POST
+	@Path("/gitRemote")
+	@Produces("application/json;charset=utf-8")
+	public Response connectGitRemote(@Context HttpServletRequest request, @PathParam("projectId") String projectId) {
+		return asOwner(request, projectId, user -> {
+			ProjectGitConnection.connect(user, projectId, request.getParameter("url"),
+					request.getParameter("username"), request.getParameter("token"));
+			return true;
+		});
+	}
+
+	@DELETE
+	@Path("/gitRemote")
+	@Produces("application/json;charset=utf-8")
+	public Response disconnectGitRemote(@Context HttpServletRequest request, @PathParam("projectId") String projectId) {
+		return asOwner(request, projectId, user -> ProjectGitConnection.disconnect(user, projectId));
+	}
+
+	/**
+	 * Runs the change for an owner and returns what is connected after it.
+	 *
+	 * @param change returns false when the token is still in the secret store
+	 */
+	private static Response asOwner(HttpServletRequest request, String projectId, Predicate<User> change) {
+		User user;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			return WebUtility.getResponse(Map.of(Constants.ERROR_MESSAGE, "User session is invalid"), 401);
+		}
+		if (!SecurityProjectUtils.userIsOwner(user, projectId)) {
+			return WebUtility.getResponse(Map.of(Constants.ERROR_MESSAGE,
+					"Project does not exist or user is not an owner of the project"), 403);
+		}
+		try {
+			boolean clean = change.test(user);
+			Map<String, Object> connection = new HashMap<>(ProjectGitConnection.describe(projectId));
+			connection.put("tokenKept", !clean);
+			return WebUtility.getResponse(connection, 200);
+		} catch (SemossPixelException | IllegalArgumentException e) {
+			return WebUtility.getResponse(Map.of(Constants.ERROR_MESSAGE, e.getMessage()), 400);
 		}
 	}
 
