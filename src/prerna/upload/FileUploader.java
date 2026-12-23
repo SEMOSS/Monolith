@@ -86,6 +86,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.git.ProjectSpace;
 import prerna.web.services.util.WebUtility;
 
 @Path("/uploadFile")
@@ -531,7 +532,16 @@ public class FileUploader extends AbstractUploader {
 		// against the PROJECT table before Utility.getProject builds the asset folder
 		insightId = WebUtility.safePathSegment(WebUtility.inputSanitizer(insightId));
 		relativePath = WebUtility.inputSanitizer(relativePath);
-		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
+		// <projectId>::<branch> uploads into that branch's folder
+		ProjectSpace space;
+		try {
+			space = ProjectSpace.parse(WebUtility.inputSanitizer(projectId));
+		} catch (IllegalArgumentException e) {
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+		projectId = WebUtility.safePathSegment(space.projectId());
 
 		User user = getSessionUser(request);
 		Insight in = ResourceUtility.getCallerInsight(insightId, user);
@@ -562,7 +572,8 @@ public class FileUploader extends AbstractUploader {
 			List<DiskFileItem> fileItems = processRequest(context, request, insightId);
 			// collect all of the data input on the form
 			IProject project = Utility.getProject(projectId);
-			List<Map<String, String>> inputData = uploadEngineAssets(fileItems, in, relativePath, project, user);
+			List<Map<String, String>> inputData = uploadEngineAssets(fileItems, in, relativePath, project, user,
+					space.branch() == null ? null : space);
 			return WebUtility.getResponse(inputData, 200);
 		} catch (VirusScanningException e) {
 			classLogger.error("Virus scan failed during upload", e);
@@ -633,7 +644,7 @@ public class FileUploader extends AbstractUploader {
 			List<DiskFileItem> fileItems = processRequest(context, request, insightId);
 			// collect all of the data input on the form
 			IEngine engine = Utility.getEngine(engineId);
-			List<Map<String, String>> inputData = uploadEngineAssets(fileItems, in, relativePath, engine, user);
+			List<Map<String, String>> inputData = uploadEngineAssets(fileItems, in, relativePath, engine, user, null);
 			return WebUtility.getResponse(inputData, 200);
 		} catch (VirusScanningException e) {
 			classLogger.error("Virus scan failed during upload", e);
@@ -717,15 +728,17 @@ public class FileUploader extends AbstractUploader {
 	 * @param relativePath The relative path to upload the file to.
 	 * @param engine       The engine to upload the file to.
 	 * @param user         The user uploading the file.
+	 * @param branchSpace  The project branch to upload to, null for the default.
 	 * @return A list of maps containing the file name and file location.
 	 * @throws VirusScanningException if a virus is detected in the file.
 	 * @throws IOException            if an error occurs while writing the file.
 	 */
 	private List<Map<String, String>> uploadEngineAssets(List<DiskFileItem> fileItems, Insight in, String relativePath,
-			IEngine engine, User user) throws VirusScanningException, IOException {
+			IEngine engine, User user, ProjectSpace branchSpace) throws VirusScanningException, IOException {
 
-		String assetFolder = EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
-				engine.getEngineName());
+		String assetFolder = branchSpace != null ? branchSpace.assetsFolder()
+				: EngineUtility.getSpecificEngineAssetsFolder(engine.getCatalogType(), engine.getEngineId(),
+						engine.getEngineName());
 		String fePath = DIR_SEPARATOR;
 
 		String filePath = assetFolder;
@@ -750,8 +763,9 @@ public class FileUploader extends AbstractUploader {
 
 		// Track uploaded files in git for all engine types
 		try {
-			String gitFolder = EngineUtility.getSpecificEngineVersionFolder(engine.getCatalogType(),
-					engine.getEngineId(), engine.getEngineName());
+			String gitFolder = branchSpace != null ? branchSpace.versionFolder()
+					: EngineUtility.getSpecificEngineVersionFolder(engine.getCatalogType(), engine.getEngineId(),
+							engine.getEngineName());
 			List<String> gitRelativeFilePaths = new ArrayList<>();
 			for (Map<String, String> fileMap : retData) {
 				String fileName = fileMap.get("fileName");
@@ -771,6 +785,9 @@ public class FileUploader extends AbstractUploader {
 				String fileNames = String.join(", ", gitRelativeFilePaths);
 				GitRepoUtils.addSpecificFiles(gitFolder, gitRelativeFilePaths);
 				GitRepoUtils.commitAddedFiles(gitFolder, "add: uploaded " + fileNames, author, email);
+				if (branchSpace != null) {
+					branchSpace.commitBack();
+				}
 			}
 		} catch (Exception e) {
 			classLogger.error("Error committing uploaded files to git for engine {}", engine.getEngineId(), e);
