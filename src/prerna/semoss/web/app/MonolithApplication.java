@@ -40,6 +40,7 @@ import prerna.semoss.web.services.local.AdminThemeResource;
 import prerna.semoss.web.services.local.AnthropicEndpoints;
 import prerna.semoss.web.services.local.AuthorizationResource;
 import prerna.semoss.web.services.local.DatabaseEngineResource;
+import prerna.semoss.web.services.local.DesktopStepResource;
 import prerna.semoss.web.services.local.EngineRouteResource;
 import prerna.semoss.web.services.local.ExecuteInsightResource;
 import prerna.semoss.web.services.local.FunctionEngineResource;
@@ -92,6 +93,8 @@ public class MonolithApplication extends Application {
 		classes.add(DatabaseEngineResource.class);
 		classes.add(StorageEngineResource.class);
 		classes.add(ModelEngineResource.class);
+		// model calls a person answers on their own computer
+		classes.add(DesktopStepResource.class);
 		classes.add(VectorEngineResource.class);
 		classes.add(FunctionEngineResource.class);
 		classes.add(ProjectResource.class);

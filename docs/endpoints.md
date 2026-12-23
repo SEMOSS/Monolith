@@ -193,6 +193,20 @@ Limits on grants are set through [permission batches](../src/prerna/semoss/web/s
 | `GET /Monolith/api/auth/admin/user/getAllUsers` | Each row's `model_usage_limit` |
 | `POST /Monolith/api/auth/createUser` | None: self-registration ignores limit fields, since only admins set all-models defaults |
 
+### Steps answered on a person's computer
+
+[DesktopStepResource](../src/prerna/semoss/web/services/local/DesktopStepResource.java) serves the client that answers a `DESKTOP_CLI` model with a program on the person's own computer: a command line program, or Ollama. Each model call is a step, and a step is offered only to the signed-in session its work was started from. Every endpoint takes a JSON body with the `clientId` the client makes up for itself, such as a UUID for each window.
+
+| Method and endpoint | Inputs / purpose |
+| --- | --- |
+| `POST /Monolith/api/desktop/steps/poll` | `clientId`; `{"waiting", "active"}`: the steps to take, each with `stepId`, `jobId`, `program`, `model` and the number of `attachments`, and the ids of the steps this client has. A step that left `active` without an answer was stopped |
+| `POST /Monolith/api/desktop/steps/start` | `clientId`, `stepId`; take the step and return it with `stream`, which says whether to send the reply with `/progress`, and what the program is asked. For Ollama that is `chat`, the body to send to its `/api/chat` as it is. For a command line program it is `effort`, `systemPrompt`, `responseSchema` and `messages`, the conversation. Each message has its `text` and its `files`, each a `name`, `mimeType` and base64 `data`. Give the program each message as a block of its own, so that its prompt cache finds the earlier ones again |
+| `POST /Monolith/api/desktop/steps/progress` | `clientId`, `stepId`, `from`, `text`; send the text the program wrote since the last part, so the person reads the reply while it is written. `from` is how many characters of the reply come before the part, counted as Java and JavaScript count a string's length: a part that is sent again counts once, and one that leaves a gap is refused. Send the parts one after the other, a few times a second |
+| `POST /Monolith/api/desktop/steps/answer` | `clientId`, `stepId`, `text`; optional `promptTokens` (cache reads and writes included), `responseTokens` (thinking included), `cacheReadTokens`, `cacheCreationTokens`, `thinkingTokens`; answer the step. `text` is the whole reply, whether or not parts of it were sent before. `toolCalls`, for Ollama, lists the tools the model called, each a `name` and its `arguments` |
+| `POST /Monolith/api/desktop/steps/fail` | `clientId`, `stepId`, `message`; end the step with what went wrong, which the person sees |
+
+A client polls every second or two while its work runs. It counts as open for 90 seconds after a call, and a step it holds is offered to the session's other clients once it is not.
+
 ### MCP, A2A, and other core resources
 
 | Endpoint / route family | Purpose / implementation |
