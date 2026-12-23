@@ -609,6 +609,7 @@ class GitHubServiceTest {
 					.get("reason").getAsString());
 
 			connectors.when(SecurityExternalConnectorsUtils::getGitHubApp).thenReturn(app());
+			connectors.when(() -> SecurityExternalConnectorsUtils.getProjectGitRemote(PROJECT)).thenReturn(null);
 			assertEquals(401, service
 					.selectRepo(request(session, Map.of("projectId", PROJECT, "installationId", "42", "repoId", "7")))
 					.getStatus());
@@ -625,6 +626,27 @@ class GitHubServiceTest {
 	}
 
 	@Test
+	void selectRepoRefusesAnAppThatIsConnectedToAnotherGitServer() {
+		User owner = mock(User.class);
+		HttpSession session = session(owner);
+		session.setAttribute(USER_TOKEN_KEY, "user-token");
+		try (MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class);
+				MockedStatic<SecurityExternalConnectorsUtils> connectors = mockStatic(SecurityExternalConnectorsUtils.class)) {
+			projects.when(() -> SecurityProjectUtils.userIsOwner(owner, PROJECT)).thenReturn(true);
+			connectors.when(SecurityExternalConnectorsUtils::getGitHubApp).thenReturn(app());
+			connectors.when(() -> SecurityExternalConnectorsUtils.getProjectGitRemote(PROJECT))
+					.thenReturn(Map.of("url", "https://git.example.com/team/app.git"));
+
+			Response response = service
+					.selectRepo(request(session, Map.of("projectId", PROJECT, "installationId", "42", "repoId", "7")));
+			assertEquals(400, response.getStatus());
+			assertTrue(json(response).get("reason").getAsString().contains("another Git server"));
+			connectors.verify(() -> SecurityExternalConnectorsUtils.upsertGitHubProjectLink(anyString(), anyLong(),
+					anyLong(), anyLong(), anyString(), anyString(), any()), never());
+		}
+	}
+
+	@Test
 	void selectRepoLinksTheRepositoryNamedByGitHubWithTheChosenBranch() {
 		User owner = mock(User.class);
 		HttpSession session = session(owner);
@@ -634,6 +656,7 @@ class GitHubServiceTest {
 				MockedStatic<GitHubAppClient> client = mockStatic(GitHubAppClient.class)) {
 			projects.when(() -> SecurityProjectUtils.userIsOwner(owner, PROJECT)).thenReturn(true);
 			connectors.when(SecurityExternalConnectorsUtils::getGitHubApp).thenReturn(app());
+			connectors.when(() -> SecurityExternalConnectorsUtils.getProjectGitRemote(PROJECT)).thenReturn(null);
 			client.when(() -> GitHubAppClient.listUserInstallationRepositories("user-token", "42"))
 					.thenReturn(List.of(new Repo(7L, "octo/repo", "main")));
 
