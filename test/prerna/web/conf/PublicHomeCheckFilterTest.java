@@ -37,6 +37,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -66,9 +67,11 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectPortalsHelper;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 
 class PublicHomeCheckFilterTest {
 
@@ -450,5 +453,57 @@ class PublicHomeCheckFilterTest {
 			assertEquals("Improper portal URL - unable to find project ID for the portal", text.toString());
 		}
 		verify(response, never()).setContentLengthLong(anyLong());
+	}
+
+	private String preview(User user, boolean canEdit, String rest) throws Exception {
+		Path pages = Files.createDirectories(root.resolve("branch/assets/portals"));
+		Files.writeString(pages.resolve("index.html"), "<html><head></head><body>draft</body></html>");
+		Files.writeString(pages.resolve("app.js"), "draft();");
+		Files.writeString(root.resolve("branch/assets/secret.txt"), "secret");
+		level = AccessPermissionEnum.READ_ONLY;
+		HttpServletRequest request = request(PORTAL_URL, sessionOf(user));
+		when(request.getServletPath()).thenReturn("/public_home/p1/branches/" + rest);
+		ProjectSpace space = mock(ProjectSpace.class);
+		when(space.assetsFolder()).thenReturn(root.resolve("branch/assets").toString());
+		try (MockedStatic<UserAuditTrailUtils> audit = mockStatic(UserAuditTrailUtils.class);
+				MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<ProjectSpace> spaces = mockStatic(ProjectSpace.class);
+				MockedStatic<ProjectPortalsHelper> helper = mockStatic(ProjectPortalsHelper.class);
+				MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class)) {
+			utility.when(Utility::getPublicHomeFolder).thenReturn("public_home");
+			spaces.when(() -> ProjectSpace.parse("p1::feature/look")).thenReturn(space);
+			spaces.when(() -> ProjectSpace.parse("p1::nope")).thenThrow(new IllegalArgumentException("none"));
+			helper.when(() -> ProjectPortalsHelper.previewIndexHtml(any(), eq(space))).thenReturn("tagged draft");
+			security.when(() -> SecurityProjectUtils.projectHasCustomLogin(anyString())).thenReturn(true);
+			security.when(() -> SecurityProjectUtils.getCurrentUserProjectLevel(any(), eq("p1"))).thenReturn(level);
+			security.when(() -> SecurityProjectUtils.userCanEditProject(any(), eq("p1"))).thenReturn(canEdit);
+			new PublicHomeCheckFilter().doFilter(request, response, mock(FilterChain.class));
+		}
+		return bodyText();
+	}
+
+	@Test
+	void showsAnEditorTheBranchsPages() throws Exception {
+		assertEquals("tagged draft", preview(signedInUser(), true, "feature/look/portals/"));
+		body.reset();
+		assertEquals("draft();", preview(signedInUser(), true, "feature/look/portals/app.js"));
+	}
+
+	@Test
+	void keepsABranchFromViewersAndSignedOutVisitors() throws Exception {
+		assertEquals("", preview(signedInUser(), false, "feature/look/portals/"));
+		assertEquals("", preview(null, true, "feature/look/portals/"));
+
+		verify(response, times(2)).setStatus(403);
+	}
+
+	@Test
+	void findsNothingOutsideTheBranchsPages() throws Exception {
+		for (String rest : List.of("feature/look/portals/../secret.txt", "feature/look/portals/missing.js",
+				"feature/look/secret.txt", "nope/portals/")) {
+			assertEquals("", preview(signedInUser(), true, rest), rest);
+		}
+
+		verify(response, times(4)).setStatus(404);
 	}
 }
