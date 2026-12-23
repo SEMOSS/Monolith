@@ -952,7 +952,7 @@ public final class WebUtility {
 	 * Makes a user the signed in user of a session, and of the request thread that
 	 * signs them in. A filter that signs a request in after the request started,
 	 * with an access key or a token, uses it so the rest of that request runs as
-	 * the user.
+	 * the user and the lines it logs name the user and the session.
 	 *
 	 * @param session the session being signed in
 	 * @param user    the user
@@ -960,6 +960,7 @@ public final class WebUtility {
 	public static void setSessionUser(HttpSession session, User user) {
 		session.setAttribute(Constants.SESSION_USER, user);
 		ThreadStore.setUser(user);
+		loggingContextLoginEvent(session);
 	}
 
 	/**
