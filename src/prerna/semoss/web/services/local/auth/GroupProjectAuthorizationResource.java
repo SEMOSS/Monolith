@@ -89,7 +89,7 @@ public class GroupProjectAuthorizationResource {
 					Integer permissionCode = SecurityGroupProjectUtils.getGroupProjectPermission(groupToRead,
 							typeToRead, projectToRead);
 					String permission = permissionCode == null ? null
-							: AccessPermissionEnum.getPermissionValueById(permissionCode);
+							: AccessPermissionEnum.getLevelNameByIdOrReadOnly(permissionCode);
 
 					Map<String, String> ret = new HashMap<>();
 					ret.put("permission", permission);
@@ -113,13 +113,14 @@ public class GroupProjectAuthorizationResource {
 		String type = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(form.getFirst("type")));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "add group " + groupId + " to project " + projectId, user -> {
 			SecurityGroupProjectUtils.addProjectGroupPermission(user,
 					ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED),
 					ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
-					ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED),
-					AccessPermissionEnum.require(ValueUtils.requireNonBlank(permission, PERMISSION_REQUIRED)), endDate);
+					ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED), AccessPermissionEnum
+							.requireValidLevelName(ValueUtils.requireNonBlank(permission, PERMISSION_REQUIRED)),
+					endDate);
 
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -128,11 +129,17 @@ public class GroupProjectAuthorizationResource {
 	}
 
 	/**
-	 * Edit group permission for a project
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Changes the access a group has to a project.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code groupId}, {@code type} (the group's type),
+	 *                {@code projectId}, {@code permission} (optional, OWNER, EDIT
+	 *                or READ_ONLY; missing or blank keeps the level the group has)
+	 *                and {@code endDate} (optional, an ISO date and time with a
+	 *                zone; missing keeps the end date the group has, and blank
+	 *                removes it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an owner of the project
 	 */
 	@POST
 	@Produces("application/json")
@@ -143,16 +150,14 @@ public class GroupProjectAuthorizationResource {
 		String type = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(form.getFirst("type")));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "edit the permission of group " + groupId + " on project " + projectId,
 				user -> {
 					SecurityGroupProjectUtils.editProjectGroupPermission(user,
 							ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED),
 							ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
 							ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED),
-							AccessPermissionEnum.require(
-									ValueUtils.requireNonBlank(newPermission, PERMISSION_REQUIRED)),
-							endDate);
+							AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);

@@ -288,8 +288,8 @@ public class ServerConfigurationResource {
 		loadConfig.put("showWelcomeBanner", showWelcomeBanner);
 
 		// send back the permission mapping
-		loadConfig.put("permissionMappingString", AccessPermissionEnum.idsByName());
-		loadConfig.put("permissionMappingInteger", AccessPermissionEnum.namesById());
+		loadConfig.put("permissionMappingString", AccessPermissionEnum.mapLevelNamesToIds());
+		loadConfig.put("permissionMappingInteger", AccessPermissionEnum.mapLevelIdsToNames());
 
 		// some initial pipeline / widget-menu filtering
 		loadConfig.put("pipelineLandingFilter", Utility.getApplicationPipelineLandingFilter());

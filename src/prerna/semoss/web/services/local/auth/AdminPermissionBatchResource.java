@@ -119,10 +119,12 @@ public class AdminPermissionBatchResource {
 
 	/**
 	 * Who can use a project or an engine now, or who is in or manages a custom
-	 * group.
+	 * group. Each member of a group is returned with the date their membership
+	 * ends.
 	 *
 	 * @param resourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
 	 *                     {@code TEAM_MANAGERS}
+	 * @param id           the id of the project, engine or custom group
 	 */
 	@GET
 	@Produces("application/json")

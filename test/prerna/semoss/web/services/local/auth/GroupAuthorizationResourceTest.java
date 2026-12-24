@@ -28,6 +28,7 @@
 package prerna.semoss.web.services.local.auth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -37,6 +38,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -53,6 +55,7 @@ import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.utils.SecurityGroupManagerUtils;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
@@ -209,17 +212,68 @@ class GroupAuthorizationResourceTest {
 	}
 
 	@Test
+	void showsAManagerTheirGroupsTotalAndNullForNone() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			statics.groups.when(() -> SecurityGroupManagerUtils.getTeamTotal(user, "Sales"))
+					.thenReturn(ModelUsageLimit.unlimited());
+
+			Response set = resource.getTeamTotal(requestFor(user), "Sales");
+			Response none = resource.getTeamTotal(requestFor(user), "Legal");
+
+			assertEquals(200, set.getStatus());
+			assertEquals(true, ((Map<?, ?>) ((Map<?, ?>) body(set)).get("usageLimit")).get("unlimited"));
+			assertEquals(200, none.getStatus());
+			assertNull(((Map<?, ?>) body(none)).get("usageLimit"));
+		}
+	}
+
+	@Test
+	void answers403ForTheTotalOfAGroupTheCallerDoesNotManage() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			statics.groups.when(() -> SecurityGroupManagerUtils.getTeamTotal(user, "Sales"))
+					.thenThrow(new IllegalAccessException("Only this team's managers can see it"));
+
+			Response response = resource.getTeamTotal(requestFor(user), "Sales");
+
+			assertEquals(403, response.getStatus());
+			assertEquals("Only this team's managers can see it", errorOf(response));
+		}
+	}
+
+	@Test
 	void addsAMemberWithTheirLoginTypeAndEndDate() throws Exception {
 		User user = signedIn("alice");
 		HttpServletRequest request = postWith(user,
-				Map.of("groupId", "Sales", "userId", "bob", "type", "NATIVE", "endDate", "2027-01-01"));
+				Map.of("groupId", "Sales", "userId", "bob", "type", "NATIVE", "endDate", "2027-01-01T00:00:00+05:00"));
 		try (Statics statics = new Statics()) {
 			Response response = resource.addGroupMember(request);
 
 			assertEquals(200, response.getStatus());
 			assertEquals(true, body(response));
-			statics.groups.verify(
-					() -> SecurityGroupManagerUtils.addUserToGroup(user, "Sales", "bob", "NATIVE", "2027-01-01"));
+			statics.groups.verify(() -> SecurityGroupManagerUtils.addUserToGroup(user, "Sales", "bob", "NATIVE",
+					"2027-01-01T00:00:00+05:00"));
+		}
+	}
+
+	@Test
+	void changesWhenAMembershipEndsAndPassesOnABlankOrMissingDate() throws Exception {
+		User user = signedIn("alice");
+		Map<String, String> member = Map.of("groupId", "Sales", "userId", "bob", "type", "NATIVE");
+		Map<String, String> blank = Map.of("groupId", "Sales", "userId", "bob", "type", "NATIVE", "endDate", " ");
+		Map<String, String> dated = Map.of("groupId", "Sales", "userId", "bob", "type", "NATIVE", "endDate",
+				"2030-01-01T00:00:00+05:00");
+		try (Statics statics = new Statics()) {
+			assertEquals(200, resource.editGroupMember(postWith(user, member)).getStatus());
+			assertEquals(200, resource.editGroupMember(postWith(user, blank)).getStatus());
+			assertEquals(200, resource.editGroupMember(postWith(user, dated)).getStatus());
+
+			// a request that gives no date is told so by the method, not read as never
+			for (String endDate : Arrays.asList(null, "", "2030-01-01T00:00:00+05:00")) {
+				statics.groups.verify(
+						() -> SecurityGroupManagerUtils.editGroupMemberEndDate(user, "Sales", "bob", "NATIVE", endDate));
+			}
 		}
 	}
 

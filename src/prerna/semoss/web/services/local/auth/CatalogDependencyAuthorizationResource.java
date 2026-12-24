@@ -96,10 +96,10 @@ public class CatalogDependencyAuthorizationResource {
 	 *         dependency a path reaches with nothing to cover it; and
 	 *         {@code delegated}, each one delegated permissions cover on every
 	 *         path, with {@code delegatedTo}, the ids of the apps, agents and
-	 *         engines that hold them. Each has its {@code id},
-	 *         {@code kind}, {@code type}, {@code isPrivate}, its {@code name} when
-	 *         it is not private, {@code dependentId} and {@code role}. 400 without
-	 *         an id, and 403 for a user who cannot view the item.
+	 *         engines that hold them. Each has its {@code id}, {@code kind},
+	 *         {@code type}, {@code isPrivate}, its {@code name} when it is not
+	 *         private, {@code dependentId} and {@code role}. 400 without an id, and
+	 *         403 for a user who cannot view the item.
 	 */
 	@GET
 	@Produces("application/json")
@@ -136,14 +136,14 @@ public class CatalogDependencyAuthorizationResource {
 		String newUserType = WebUtility.inputSanitizer(form.getFirst("type"));
 		String catalogId = WebUtility.inputSanitizer(form.getFirst("catalogId"));
 		String requestedPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 
 		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request,
 				"give user " + newUserId + " access to the dependencies of " + catalogId, user -> {
 					requireCatalogDependencyEditor(user, catalogId);
-					String level = AccessPermissionEnum.require(requestedPermission);
+					String level = AccessPermissionEnum.requireValidLevelName(requestedPermission);
 
 					if (usageLimitSent) {
 						return SecurityCatalogDependencyUtils.giveAccessToDependencies(user, catalogId, newUserId,
@@ -177,12 +177,12 @@ public class CatalogDependencyAuthorizationResource {
 	public Response propagateCatalogDependencyPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String catalogId = WebUtility.inputSanitizer(form.getFirst("catalogId"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "give users access to the dependencies of " + catalogId, user -> {
 			List<Map<String, Object>> requests = ROW_GSON.fromJson(form.getFirst("userpermissions"), List.class);
 
 			requireCatalogDependencyEditor(user, catalogId);
-			AccessPermissionEnum.requireEach(requests);
+			AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
 
 			Map<String, Object> userRet = new HashMap<>();
 			for (Map<String, Object> userRequest : requests) {
