@@ -503,6 +503,18 @@ class A2AResourceTest {
 		verify(runs, never()).getRun(anyString(), any());
 	}
 
+	@Test
+	void doesNotPassAnExternalAgentOn() throws Exception {
+		projects.when(() -> SecurityProjectUtils.isExternalAgent(WORKSPACE)).thenReturn(true);
+
+		assertDenied(new A2AResource().rpc(WORKSPACE,
+				body("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"GetTask\",\"params\":{\"id\":\"run-1\"}}"),
+				rpcRequest(user)));
+		assertEquals(404,
+				new A2AResource().agentCard(WORKSPACE, cardRequest("https", "example.com", 443, "")).getStatus());
+		verify(runs, never()).getRun(anyString(), any());
+	}
+
 	private static void assertDenied(Response response) {
 		assertEquals(403, response.getStatus());
 		JsonObject rpc = json(response);

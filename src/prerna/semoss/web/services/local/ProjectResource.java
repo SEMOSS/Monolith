@@ -90,6 +90,7 @@ import prerna.notifications.NotificationDbUtils;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectExternalAgent;
 import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.IReactor;
 import prerna.sablecc2.PixelRunner;
@@ -207,7 +208,9 @@ public class ProjectResource {
 	 * admins can point a project at an external MCP server, an owner who is not an
 	 * admin cannot change the external MCP endpoint a project has, or add external
 	 * MCP keys to a project that has none
-	 * ({@link ProjectRemoteMCP#requireUserCanSaveSmss}).
+	 * ({@link ProjectRemoteMCP#requireUserCanSaveSmss}). Nobody changes an external
+	 * agent's address or sign in here
+	 * ({@link ProjectExternalAgent#requireSmssKeepsConnection}).
 	 *
 	 * @param user           the user saving the smss, for the notification
 	 * @param adminUtils     the admin utilities when an admin saves through the
@@ -222,7 +225,8 @@ public class ProjectResource {
 	 *                                  read
 	 * @throws IllegalAccessException   when the content changes the external MCP
 	 *                                  endpoint or adds external MCP keys, and the
-	 *                                  user cannot
+	 *                                  user cannot, or when it changes an external
+	 *                                  agent's connection
 	 * @throws IllegalArgumentException when the content cannot be saved or no hash
 	 *                                  is given, with the reason
 	 */
@@ -269,6 +273,8 @@ public class ProjectResource {
 			newDisplayName = newProp.getProperty(Constants.PROJECT_DISPLAY_NAME);
 			// the external MCP keys as the project reads them once the content is saved
 			ProjectRemoteMCP.requireUserCanSaveSmss(user, project,
+					Utility.loadPropertiesString(unconcealedNewSmssContent));
+			ProjectExternalAgent.requireSmssKeepsConnection(project,
 					Utility.loadPropertiesString(unconcealedNewSmssContent));
 		}
 
