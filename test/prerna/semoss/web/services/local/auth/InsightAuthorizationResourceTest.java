@@ -74,6 +74,8 @@ import prerna.util.Constants;
 class InsightAuthorizationResourceTest {
 
 	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
+	/** An end date with an offset, whose + the endpoints must keep */
+	private static final String END_DATE = "2030-01-31T23:59:59+05:00";
 	private static final String INSUFFICIENT_PRIVILEGES = "Insufficient privileges to modify this insight's permissions.";
 	private static final String PROJECT_INSUFFICIENT_PRIVILEGES = "Insufficient privileges to modify this project's permissions.";
 
@@ -312,8 +314,29 @@ class InsightAuthorizationResourceTest {
 		}
 	}
 
+	@Test
+	void refusesToGiveAccessWithoutALevel() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"userid\":\"bob\",\"permission\":\"\"}]";
+		try (Statics statics = new Statics()) {
+			List<Response> responses = List.of(
+					resource.addInsightUserPermission(requestFor(user),
+							form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "")),
+					resource.addInsightUserPermissions(requestFor(user),
+							form("projectId", "p1", "insightId", "i1", "userpermissions", rows)),
+					resource.approveInsightUserAccessRequest(requestFor(user),
+							form("projectId", "p1", "insightId", "i1", "requests", rows)));
+
+			for (Response response : responses) {
+				assertEquals(400, response.getStatus());
+				assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = ", errorOf(response));
+			}
+			statics.insight.verifyNoInteractions();
+		}
+	}
+
 	@ParameterizedTest
-	@ValueSource(strings = { "OWNR", "7", "" })
+	@ValueSource(strings = { "OWNR", "7" })
 	void refusesAnUnknownLevelWithoutSavingIt(String level) throws Exception {
 		User user = signedIn("alice");
 		String rows = "[{\"userid\":\"bob\",\"permission\":\"" + level + "\"}]";
@@ -369,6 +392,58 @@ class InsightAuthorizationResourceTest {
 			statics.insight.verify(
 					() -> SecurityInsightUtils.editInsightUserPermission(user, "bob", null, "p1", "i1", "OWNER", null));
 			statics.insight.verify(() -> SecurityInsightUtils.removeInsightUser(user, "bob", null, "p1", "i1"));
+		}
+	}
+
+	@Test
+	void savesTheEndDateItIsSent() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"userid\":\"bob\",\"permission\":\"EDIT\"}]";
+		List<Map<String, String>> expected = List.of(Map.of("userid", "bob", "permission", "EDIT"));
+		try (Statics statics = new Statics()) {
+			resource.addInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate", END_DATE));
+			resource.addInsightUserPermissions(requestFor(user),
+					form("projectId", "p1", "insightId", "i1", "userpermissions", rows, "endDate", END_DATE));
+			resource.editInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate", END_DATE));
+			resource.editInsightUserPermissions(requestFor(user),
+					form("projectId", "p1", "insightId", "i1", "userpermissions", rows, "endDate", END_DATE));
+			resource.approveInsightUserAccessRequest(requestFor(user),
+					form("projectId", "p1", "insightId", "i1", "requests", rows, "endDate", END_DATE));
+
+			statics.insight.verify(() -> SecurityInsightUtils.addInsightUserWithProjectAccess(user, "bob", null, "p1",
+					"i1", "EDIT", END_DATE));
+			statics.insight
+					.verify(() -> SecurityInsightUtils.addInsightUserPermissions(user, "p1", "i1", expected, END_DATE));
+			statics.insight.verify(() -> SecurityInsightUtils.editInsightUserPermission(user, "bob", null, "p1", "i1",
+					"EDIT", END_DATE));
+			statics.insight.verify(
+					() -> SecurityInsightUtils.editInsightUserPermissions(user, "p1", "i1", expected, END_DATE));
+			statics.insight.verify(
+					() -> SecurityInsightUtils.approveInsightUserAccessRequests(user, "p1", "i1", expected, END_DATE));
+		}
+	}
+
+	@Test
+	void anEditOrAnApprovalPassesOnABlankEndDateSoItIsRemoved() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"userid\":\"bob\",\"permission\":\"EDIT\"}]";
+		List<Map<String, String>> expected = List.of(Map.of("userid", "bob", "permission", "EDIT"));
+		try (Statics statics = new Statics()) {
+			resource.editInsightUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate", " "));
+			resource.editInsightUserPermissions(requestFor(user),
+					form("projectId", "p1", "insightId", "i1", "userpermissions", rows, "endDate", ""));
+			resource.approveInsightUserAccessRequest(requestFor(user),
+					form("projectId", "p1", "insightId", "i1", "requests", rows, "endDate", ""));
+
+			statics.insight.verify(
+					() -> SecurityInsightUtils.editInsightUserPermission(user, "bob", null, "p1", "i1", "EDIT", ""));
+			statics.insight
+					.verify(() -> SecurityInsightUtils.editInsightUserPermissions(user, "p1", "i1", expected, ""));
+			statics.insight.verify(
+					() -> SecurityInsightUtils.approveInsightUserAccessRequests(user, "p1", "i1", expected, ""));
 		}
 	}
 

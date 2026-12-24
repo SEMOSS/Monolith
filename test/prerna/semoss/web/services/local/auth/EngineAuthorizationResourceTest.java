@@ -86,6 +86,8 @@ import prerna.util.Constants;
 class EngineAuthorizationResourceTest {
 
 	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
+	/** An end date with an offset, whose + the endpoints must keep */
+	private static final String END_DATE = "2030-01-31T23:59:59+05:00";
 
 	private final EngineAuthorizationResource resource = new EngineAuthorizationResource();
 
@@ -212,7 +214,7 @@ class EngineAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response response = resource.addEngineUserPermission(requestFor(user),
-					form("id", "bob", "engineId", "e1", "permission", "EDIT", "endDate", "2027-01-01"));
+					form("id", "bob", "engineId", "e1", "permission", "EDIT"));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
@@ -338,6 +340,44 @@ class EngineAuthorizationResourceTest {
 	}
 
 	@Test
+	void savesTheEndDateItIsSent() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"requestid\":\"r1\",\"permission\":\"EDIT\"}]";
+		try (Statics statics = new Statics()) {
+			resource.addEngineUserPermission(requestFor(user),
+					form("id", "bob", "engineId", "e1", "permission", "EDIT", "endDate", END_DATE));
+			resource.editEngineUserPermission(requestFor(user),
+					form("id", "bob", "engineId", "e1", "permission", "EDIT", "endDate", END_DATE));
+			resource.approveEngineUserAccessRequest(requestFor(user),
+					form("engineId", "e1", "requests", rows, "endDate", END_DATE));
+
+			statics.engine
+					.verify(() -> SecurityEngineUtils.addEngineUser(user, "bob", null, "e1", "EDIT", END_DATE, null));
+			statics.engine.verify(
+					() -> SecurityEngineUtils.editEngineUserPermission(user, "bob", null, "e1", "EDIT", END_DATE));
+			statics.engine.verify(() -> SecurityEngineUtils.approveEngineUserAccessRequests(user, "e1",
+					List.of(Map.of("requestid", "r1", "permission", "EDIT")), END_DATE));
+		}
+	}
+
+	@Test
+	void anEditOrAnApprovalPassesOnABlankEndDateSoItIsRemoved() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"userid\":\"bob\",\"permission\":\"EDIT\"}]";
+		List<Map<String, String>> expected = List.of(Map.of("userid", "bob", "permission", "EDIT"));
+		try (Statics statics = new Statics()) {
+			resource.editEngineUserPermission(requestFor(user),
+					form("id", "bob", "engineId", "e1", "permission", "EDIT", "endDate", " "));
+			resource.approveEngineUserAccessRequest(requestFor(user),
+					form("engineId", "e1", "requests", rows, "endDate", ""));
+
+			statics.engine
+					.verify(() -> SecurityEngineUtils.editEngineUserPermission(user, "bob", null, "e1", "EDIT", ""));
+			statics.engine.verify(() -> SecurityEngineUtils.approveEngineUserAccessRequests(user, "e1", expected, ""));
+		}
+	}
+
+	@Test
 	void editsAUserKeepingTheirLimitWhenNoneIsSent() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
@@ -454,8 +494,29 @@ class EngineAuthorizationResourceTest {
 		}
 	}
 
+	@Test
+	void refusesToGiveAccessWithoutALevel() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"userid\":\"bob\",\"permission\":\"\"}]";
+		try (Statics statics = new Statics()) {
+			List<Response> responses = List.of(
+					resource.addEngineUserPermission(requestFor(user),
+							form("engineId", "e1", "id", "bob", "permission", "")),
+					resource.addEngineUserPermissions(requestFor(user),
+							form("engineId", "e1", "userpermissions", rows)),
+					resource.approveEngineUserAccessRequest(requestFor(user),
+							form("engineId", "e1", "requests", rows)));
+
+			for (Response response : responses) {
+				assertEquals(400, response.getStatus());
+				assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = ", errorOf(response));
+			}
+			statics.engine.verifyNoInteractions();
+		}
+	}
+
 	@ParameterizedTest
-	@ValueSource(strings = { "OWNR", "7", "" })
+	@ValueSource(strings = { "OWNR", "7" })
 	void refusesAnUnknownLevelWithoutSavingIt(String level) throws Exception {
 		User user = signedIn("alice");
 		String rows = "[{\"userid\":\"bob\",\"permission\":\"EDIT\"},{\"userid\":\"carol\",\"permission\":\"" + level
@@ -632,11 +693,11 @@ class EngineAuthorizationResourceTest {
 
 			Response response = resource.setEngineGranteePermission(requestFor(user),
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission",
-							"READ_ONLY", "endDate", "2027-01-01T00:00:00Z", "usageLimit", "{}"));
+							"READ_ONLY", "endDate", "2027-01-01T00:00:00+05:00", "usageLimit", "{}"));
 
 			assertEquals(200, response.getStatus());
 			statics.engine.verify(() -> SecurityEngineUtils.setEngineGranteePermission(user, "app1", "PROJECT", "e1",
-					"READ_ONLY", "2027-01-01T00:00:00Z", limit));
+					"READ_ONLY", "2027-01-01T00:00:00+05:00", limit));
 		}
 	}
 

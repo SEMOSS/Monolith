@@ -335,6 +335,35 @@ public class ResourceUtility {
 	}
 
 	/**
+	 * Reads the end date a request gives for access, an ISO date and time with a
+	 * zone such as {@code 2030-01-31T23:59:59Z}. It is optional, and a blank one is
+	 * the same as none. Where a blank one removes the end date there is, the
+	 * request's is read with {@link #readEndDateOrRemoval}.
+	 *
+	 * @param value the request's value
+	 * @return the end date as sent, or null when the request gives none
+	 */
+	public static String readEndDate(String value) {
+		// inputSanitizer would write the + of an offset such as +05:00 as an HTML
+		// entity, and the date could not be read
+		return ValueUtils.trimToNull(WebUtility.inputSQLSanitizer(value));
+	}
+
+	/**
+	 * Reads the end date from a request that can also remove the one there is: an
+	 * ISO date and time with a zone, or blank to remove it. A blank one is told
+	 * apart from none at all, and each endpoint says what it does when none is
+	 * sent.
+	 *
+	 * @param value the request's value
+	 * @return the end date as sent, an empty string for a blank one, or null when
+	 *         the request does not send one
+	 */
+	public static String readEndDateOrRemoval(String value) {
+		return value == null ? null : ValueUtils.trimToEmpty(WebUtility.inputSQLSanitizer(value));
+	}
+
+	/**
 	 * Reads the people a request names in a JSON list. Each entry is a user id, or
 	 * an object with an {@code id} and a {@code type}. A person given with no type
 	 * takes the type of the id's sole login when the change is saved.

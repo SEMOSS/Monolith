@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -89,6 +90,8 @@ import prerna.util.ContentChangedException;
 class AdminEngineAuthorizationResourceTest {
 
 	private static final String USAGE_LIMIT_JSON = "{\"unlimited\":true}";
+	/** An end date with an offset, whose + the endpoints must keep */
+	private static final String END_DATE = "2030-01-31T23:59:59+05:00";
 
 	@FunctionalInterface
 	interface Endpoint {
@@ -208,7 +211,7 @@ class AdminEngineAuthorizationResourceTest {
 	}
 
 	static Stream<Arguments> unknownLevels() {
-		List<Named<LevelWrite>> writes = List.of(
+		List<Named<LevelWrite>> gives = List.of(
 				write("grantAllEngines", (r, q, l) -> r.grantAllEngines(q, form("userId", "u1", "permission", l))),
 				write("grantNewUsersEngineAccess",
 						(r, q, l) -> r.grantNewUsersEngineAccess(q, form("engineId", "e1", "permission", l))),
@@ -217,18 +220,23 @@ class AdminEngineAuthorizationResourceTest {
 				write("addEngineUserPermissions",
 						(r, q, l) -> r.addEngineUserPermissions(q, form("engineId", "e1", "userpermissions", rows(l)))),
 				write("addAllUsers", (r, q, l) -> r.addAllUsers(q, form("engineId", "e1", "permission", l))),
-				write("editEngineUserPermission",
-						(r, q, l) -> r.editEngineUserPermission(q,
-								form("id", "u1", "engineId", "e1", "permission", l))),
-				write("editEngineUserPermissions",
-						(r, q, l) -> r
-								.editEngineUserPermissions(q, form("engineId", "e1", "userpermissions", rows(l)))),
 				write("updateEngineUserPermissions",
 						(r, q, l) -> r.updateEngineUserPermissions(q, form("engineId", "e1", "permission", l))),
 				write("approveEngineUserAccessRequest",
 						(r, q, l) -> r.approveEngineUserAccessRequest(q, form("engineId", "e1", "requests", rows(l)))));
-		return writes.stream()
-				.flatMap(write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level)));
+		// an edit that sends no level keeps the one there is, so only an unknown one is
+		// refused
+		List<Named<LevelWrite>> edits = List.of(
+				write("editEngineUserPermission",
+						(r, q, l) -> r.editEngineUserPermission(q,
+								form("id", "u1", "engineId", "e1", "permission", l))),
+				write("editEngineUserPermissions", (r, q, l) -> r.editEngineUserPermissions(q,
+						form("engineId", "e1", "userpermissions", rows(l)))));
+		return Stream.concat(
+				gives.stream().flatMap(
+						write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level))),
+				edits.stream()
+						.flatMap(write -> Stream.of("OWNR", "7", "admin").map(level -> Arguments.of(write, level))));
 	}
 
 	@ParameterizedTest
@@ -254,6 +262,91 @@ class AdminEngineAuthorizationResourceTest {
 			assertSuccess(response);
 			verify(f.utils).updateEngineUserPermissions("e1", "EDIT", f.user, null);
 		}
+	}
+
+	@FunctionalInterface
+	interface EndDateWrite {
+		Response call(AdminEngineAuthorizationResource resource, HttpServletRequest request, String endDate)
+				throws Exception;
+	}
+
+	private static Named<EndDateWrite> endDateWrite(String name, EndDateWrite call) {
+		return Named.of(name, call);
+	}
+
+	/** The endpoints that give access or change everyone's, with an end date */
+	static Stream<Named<EndDateWrite>> endDateWrites() {
+		return Stream.of(
+				endDateWrite("grantAllEngines",
+						(r, q, d) -> r.grantAllEngines(q, form("userId", "u1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("grantNewUsersEngineAccess",
+						(r, q, d) -> r.grantNewUsersEngineAccess(q,
+								form("engineId", "e1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("addEngineUserPermission",
+						(r, q, d) -> r.addEngineUserPermission(q,
+								form("id", "u1", "engineId", "e1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("addAllUsers",
+						(r, q, d) -> r.addAllUsers(q, form("engineId", "e1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("updateEngineUserPermissions", (r, q, d) -> r.updateEngineUserPermissions(q,
+						form("engineId", "e1", "permission", "EDIT", "endDate", d))));
+	}
+
+	/**
+	 * The endpoints that edit the access of people they name, or approve their
+	 * access requests, and the one that sets an app's or an engine's, with an end
+	 * date
+	 */
+	static Stream<Named<EndDateWrite>> endDateEdits() {
+		return Stream.of(
+				endDateWrite("editEngineUserPermission",
+						(r, q, d) -> r.editEngineUserPermission(q,
+								form("id", "u1", "engineId", "e1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("setEngineGranteePermission",
+						(r, q, d) -> r.setEngineGranteePermission(q,
+								form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT",
+										"permission", "EDIT", "endDate", d))),
+				endDateWrite("approveEngineUserAccessRequest", (r, q, d) -> r.approveEngineUserAccessRequest(q,
+						form("engineId", "e1", "requests", rows("EDIT"), "endDate", d))));
+	}
+
+	@ParameterizedTest
+	@MethodSource({ "endDateWrites", "endDateEdits" })
+	void savesTheEndDateItIsSent(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminEngineAuthorizationResource(), f.request, END_DATE));
+
+			assertEquals(1, savesWith(f.utils, END_DATE));
+		}
+	}
+
+	@ParameterizedTest
+	@MethodSource("endDateWrites")
+	void readsABlankEndDateAsNone(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminEngineAuthorizationResource(), f.request, " "));
+
+			assertEquals(1, Mockito.mockingDetails(f.utils).getInvocations().size());
+			assertEquals(0, savesWith(f.utils, " "));
+			assertEquals(0, savesWith(f.utils, ""));
+		}
+	}
+
+	@ParameterizedTest
+	@MethodSource("endDateEdits")
+	void anEditPassesOnABlankEndDateSoItIsRemoved(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminEngineAuthorizationResource(), f.request, " "));
+
+			assertEquals(1, savesWith(f.utils, ""));
+		}
+	}
+
+	/**
+	 * Counts the calls to the admin utilities that were given the end date.
+	 */
+	private static long savesWith(SecurityAdminUtils utils, String endDate) {
+		return Mockito.mockingDetails(utils).getInvocations().stream()
+				.filter(call -> Arrays.asList(call.getArguments()).contains(endDate)).count();
 	}
 
 	static Stream<Named<Endpoint>> endpoints() {
@@ -426,7 +519,7 @@ class AdminEngineAuthorizationResourceTest {
 					"permission", "EDIT", "isAddNew", "true", "engineTypes", "[\"MODEL\",\"DATABASE\"]"));
 
 			assertSuccess(response);
-			verify(f.utils).grantAllEngines("u1", null, "EDIT", true, List.of("MODEL", "DATABASE"), f.user);
+			verify(f.utils).grantAllEngines("u1", null, "EDIT", true, List.of("MODEL", "DATABASE"), f.user, null);
 		}
 	}
 
@@ -437,7 +530,7 @@ class AdminEngineAuthorizationResourceTest {
 					form("userId", "u1", "permission", "READ_ONLY"));
 
 			assertSuccess(response);
-			verify(f.utils).grantAllEngines("u1", null, "READ_ONLY", false, null, f.user);
+			verify(f.utils).grantAllEngines("u1", null, "READ_ONLY", false, null, f.user, null);
 		}
 	}
 
@@ -445,7 +538,7 @@ class AdminEngineAuthorizationResourceTest {
 	void answersAFailedGrantWith400AndItsMessage() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			doThrow(new IllegalArgumentException("An error occurred granting")).when(f.utils).grantAllEngines(any(),
-					isNull(), any(), Mockito.anyBoolean(), any(), any());
+					isNull(), any(), Mockito.anyBoolean(), any(), any(), any());
 
 			Response response = new AdminEngineAuthorizationResource().grantAllEngines(f.request,
 					form("userId", "u1", "permission", "EDIT"));
@@ -459,7 +552,7 @@ class AdminEngineAuthorizationResourceTest {
 	void grantsAnEngineToEveryoneWithoutAccess() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			Response response = new AdminEngineAuthorizationResource().grantNewUsersEngineAccess(f.request,
-					form("engineId", "e1", "permission", "READ_ONLY", "endDate", "2030-01-01"));
+					form("engineId", "e1", "permission", "READ_ONLY"));
 
 			assertSuccess(response);
 			verify(f.utils).grantNewUsersEngineAccess("e1", "READ_ONLY", f.user, null);

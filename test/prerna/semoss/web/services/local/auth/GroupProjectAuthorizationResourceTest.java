@@ -77,7 +77,7 @@ class GroupProjectAuthorizationResourceTest {
 			Response response = resource.getGroupProjectPermission(requestFor(user), "Sales", "CUSTOM", "p1");
 
 			assertEquals(200, response.getStatus());
-			assertEquals(Map.of("permission", AccessPermissionEnum.OWNER.getPermission()), body(response));
+			assertEquals(Map.of("permission", AccessPermissionEnum.OWNER.getLevelName()), body(response));
 		}
 	}
 
@@ -111,14 +111,14 @@ class GroupProjectAuthorizationResourceTest {
 	void addsAGroupWithItsTrimmedValuesAndEndDate() throws Exception {
 		User user = signedIn("alice");
 		MultivaluedMap<String, String> form = form("groupId", " Sales ", "type", "ldap", "projectId", "p1",
-				"permission", "EDIT", "endDate", "2027-01-01");
+				"permission", "EDIT", "endDate", "2027-01-01T00:00:00+05:00");
 		try (Statics statics = new Statics()) {
 			Response response = resource.addGroupProjectPermission(requestFor(user), form);
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
 			statics.groups.verify(() -> SecurityGroupProjectUtils.addProjectGroupPermission(user, "Sales", "LDAP", "p1",
-					"EDIT", "2027-01-01"));
+					"EDIT", "2027-01-01T00:00:00+05:00"));
 		}
 	}
 
@@ -163,6 +163,19 @@ class GroupProjectAuthorizationResourceTest {
 			assertEquals(200, response.getStatus());
 			statics.groups.verify(() -> SecurityGroupProjectUtils.editProjectGroupPermission(user, "Sales", "CUSTOM",
 					"p1", "READ_ONLY", null));
+		}
+	}
+
+	@Test
+	void anEditPassesOnABlankEndDateSoItIsRemoved() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response response = resource.editGroupProjectPermission(requestFor(user), form("groupId", "Sales", "type",
+					"CUSTOM", "projectId", "p1", "permission", "READ_ONLY", "endDate", " "));
+
+			assertEquals(200, response.getStatus());
+			statics.groups.verify(() -> SecurityGroupProjectUtils.editProjectGroupPermission(user, "Sales", "CUSTOM",
+					"p1", "READ_ONLY", ""));
 		}
 	}
 
