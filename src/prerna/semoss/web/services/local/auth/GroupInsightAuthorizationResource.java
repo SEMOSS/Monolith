@@ -91,7 +91,7 @@ public class GroupInsightAuthorizationResource {
 					Integer permissionCode = SecurityGroupInsightsUtils.getGroupInsightPermission(groupToRead,
 							typeToRead, projectToRead, insightToRead);
 					String permission = permissionCode == null ? null
-							: AccessPermissionEnum.getPermissionValueById(permissionCode);
+							: AccessPermissionEnum.getLevelNameByIdOrReadOnly(permissionCode);
 
 					Map<String, String> ret = new HashMap<>();
 					ret.put("permission", permission);
@@ -116,15 +116,15 @@ public class GroupInsightAuthorizationResource {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSQLSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respond(request,
 				"add group " + groupId + " to insight " + insightId + " of project " + projectId, user -> {
 					SecurityGroupInsightsUtils.addInsightGroupPermission(user,
 							ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED),
 							ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
 							ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED),
-							ValueUtils.requireNonBlank(insightId, INSIGHT_ID_REQUIRED),
-							AccessPermissionEnum.require(ValueUtils.requireNonBlank(permission, PERMISSION_REQUIRED)),
+							ValueUtils.requireNonBlank(insightId, INSIGHT_ID_REQUIRED), AccessPermissionEnum
+									.requireValidLevelName(ValueUtils.requireNonBlank(permission, PERMISSION_REQUIRED)),
 							endDate);
 
 					Map<String, Object> ret = new HashMap<>();
@@ -134,11 +134,17 @@ public class GroupInsightAuthorizationResource {
 	}
 
 	/**
-	 * Edit group permission for an insight
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Changes the access a group has to an insight.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code groupId}, {@code type} (the group's type),
+	 *                {@code projectId}, {@code insightId}, {@code permission}
+	 *                (optional, OWNER, EDIT or READ_ONLY; missing or blank keeps
+	 *                the level the group has) and {@code endDate} (optional, an ISO
+	 *                date and time with a zone; missing keeps the end date the
+	 *                group has, and blank removes it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an owner of the insight
 	 */
 	@POST
 	@Produces("application/json")
@@ -150,7 +156,7 @@ public class GroupInsightAuthorizationResource {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSQLSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request,
 				"edit the permission of group " + groupId + " on insight " + insightId + " of project " + projectId,
 				user -> {
@@ -159,9 +165,7 @@ public class GroupInsightAuthorizationResource {
 							ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
 							ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED),
 							ValueUtils.requireNonBlank(insightId, INSIGHT_ID_REQUIRED),
-							AccessPermissionEnum.require(
-									ValueUtils.requireNonBlank(newPermission, PERMISSION_REQUIRED)),
-							endDate);
+							AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);

@@ -555,6 +555,27 @@ class ResourceUtilityTest {
 	}
 
 	@Test
+	void readEndDateKeepsTheDateAsSentWithItsOffset() {
+		assertEquals("2030-01-31T23:59:59Z", ResourceUtility.readEndDate("2030-01-31T23:59:59Z"));
+		assertEquals("2030-01-31T23:59:59+05:00", ResourceUtility.readEndDate(" 2030-01-31T23:59:59+05:00 "));
+	}
+
+	@Test
+	void readEndDateIsNullWhenTheRequestGivesNone() {
+		assertNull(ResourceUtility.readEndDate(null));
+		assertNull(ResourceUtility.readEndDate(""));
+		assertNull(ResourceUtility.readEndDate("  "));
+	}
+
+	@Test
+	void readEndDateOrRemovalTellsABlankDateFromOneThatWasNotSent() {
+		assertNull(ResourceUtility.readEndDateOrRemoval(null));
+		assertEquals("", ResourceUtility.readEndDateOrRemoval(""));
+		assertEquals("", ResourceUtility.readEndDateOrRemoval("  "));
+		assertEquals("2030-01-31T23:59:59+05:00", ResourceUtility.readEndDateOrRemoval(" 2030-01-31T23:59:59+05:00 "));
+	}
+
+	@Test
 	void servletRelativePathTrimsTheSlashes() {
 		assertEquals("auth/login", ResourceUtility.servletRelativePath(apiRequest("/auth/login/")));
 		assertEquals("config", ResourceUtility.servletRelativePath(apiRequest("/config")));

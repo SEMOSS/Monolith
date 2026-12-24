@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.semoss.web.services.local.auth;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -47,11 +48,11 @@ import prerna.web.services.util.WebUtility;
 
 /**
  * Custom groups for their managers. A manager lists the groups they manage,
- * sees the projects and engines each can use, and adds or removes their members
- * and managers. Being an admin counts for nothing here, since an admin can also
- * act as an ordinary user; admins manage every custom group under
- * {@code /auth/admin/group}. The owner of a project or engine can see who
- * manages a custom group before they give it access.
+ * sees the projects and engines each can use and its Team Total, and adds or
+ * removes their members and managers. Being an admin counts for nothing here,
+ * since an admin can also act as an ordinary user; admins manage every custom
+ * group under {@code /auth/admin/group}. The owner of a project or engine can
+ * see who manages a custom group before they give it access.
  * {@link SecurityGroupManagerUtils} checks who may do what.
  */
 @Path("/auth/group")
@@ -217,9 +218,37 @@ public class GroupAuthorizationResource {
 	}
 
 	/**
+	 * Reads a custom group's Team Total, the ceiling on its use across all models,
+	 * so its managers know what its members can use together. Only admins set it,
+	 * through {@link AdminModelUsageResource#setTeamTotal}.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param groupId the custom group
+	 * @return 200 with {@code {"usageLimit": ...}}, null for no limit defined, and
+	 *         403 for a user who does not manage the group
+	 */
+	@GET
+	@Path("/getTeamTotal")
+	@Produces("application/json")
+	public Response getTeamTotal(@Context HttpServletRequest request, @QueryParam("groupId") String groupId) {
+		String group = WebUtility.inputSQLSanitizer(groupId);
+		// a singleton map can hold null, which is the answer for no limit defined
+		return ResourceUtility.respond(request, "read the model usage total of group " + group,
+				user -> Collections.singletonMap("usageLimit", SecurityGroupManagerUtils.getTeamTotal(user, group)));
+	}
+
+	/**
 	 * Adds a member to a custom group. A person picked from the Microsoft directory
 	 * who is not in the security database yet is added to it, with the details the
 	 * directory holds for them.
+	 *
+	 * @param request the request, whose session holds the user, with the parameters
+	 *                {@code groupId}, {@code userId}, {@code type} (the person's
+	 *                login type) and {@code endDate} (optional, when the membership
+	 *                ends, an ISO date and time with a zone; missing or blank, it
+	 *                never ends)
+	 * @return 200 when the member is added, 400 with the reason when they cannot
+	 *         be, and 403 for a user who does not manage the group
 	 */
 	@POST
 	@Produces("application/json")
@@ -228,11 +257,36 @@ public class GroupAuthorizationResource {
 		String groupId = WebUtility.inputSQLSanitizer(request.getParameter("groupId"));
 		String userId = WebUtility.inputSQLSanitizer(request.getParameter("userId"));
 		String userLoginType = WebUtility.inputSQLSanitizer(request.getParameter("type"));
-		String endDate = WebUtility.inputSQLSanitizer(request.getParameter("endDate"));
+		String endDate = ResourceUtility.readEndDate(request.getParameter("endDate"));
 		return ResourceUtility.respond(request, "add user " + userId + " to group " + groupId, user -> {
 			SecurityGroupManagerUtils.addUserToGroup(user, groupId, userId, userLoginType, endDate);
 			return true;
 		});
+	}
+
+	/**
+	 * Changes when a member's place in a custom group ends.
+	 *
+	 * @param request the request, whose session holds the user, with the parameters
+	 *                {@code groupId}, {@code userId}, {@code type} (the person's
+	 *                login type) and {@code endDate} (required, an ISO date and
+	 *                time with a zone, or blank for a membership that never ends)
+	 * @return 200 when the end date is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who does not manage the group
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("/editGroupMember")
+	public Response editGroupMember(@Context HttpServletRequest request) {
+		String groupId = WebUtility.inputSQLSanitizer(request.getParameter("groupId"));
+		String userId = WebUtility.inputSQLSanitizer(request.getParameter("userId"));
+		String userLoginType = WebUtility.inputSQLSanitizer(request.getParameter("type"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(request.getParameter("endDate"));
+		return ResourceUtility.respond(request, "change the end date of user " + userId + " in group " + groupId,
+				user -> {
+					SecurityGroupManagerUtils.editGroupMemberEndDate(user, groupId, userId, userLoginType, endDate);
+					return true;
+				});
 	}
 
 	@POST

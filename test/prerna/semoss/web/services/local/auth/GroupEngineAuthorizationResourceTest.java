@@ -79,7 +79,7 @@ class GroupEngineAuthorizationResourceTest {
 			Response response = resource.getGroupAppPermission(requestFor(user), "Sales", "ms", "e1");
 
 			assertEquals(200, response.getStatus());
-			assertEquals(Map.of("permission", AccessPermissionEnum.EDIT.getPermission()), body(response));
+			assertEquals(Map.of("permission", AccessPermissionEnum.EDIT.getLevelName()), body(response));
 		}
 	}
 
@@ -116,14 +116,14 @@ class GroupEngineAuthorizationResourceTest {
 	void addsAGroupWithoutTouchingItsLimitWhenNoneIsSent() throws Exception {
 		User user = signedIn("alice");
 		MultivaluedMap<String, String> form = form("groupId", "Sales", "type", "custom", "engineId", "e1",
-				"permission", "EDIT", "endDate", "2027-01-01");
+				"permission", "EDIT", "endDate", "2027-01-01T00:00:00+05:00");
 		try (Statics statics = new Statics()) {
 			Response response = resource.addGroupEnginePermission(requestFor(user), form);
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
 			statics.groups.verify(() -> SecurityGroupEngineUtils.addEngineGroupPermission(user, "Sales", "custom", "e1",
-					"EDIT", "2027-01-01"));
+					"EDIT", "2027-01-01T00:00:00+05:00"));
 			statics.limits.verifyNoInteractions();
 		}
 	}
@@ -215,24 +215,24 @@ class GroupEngineAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response response = resource.editGroupAppPermission(requestFor(user), form("groupId", "Sales", "type",
-					"native", "appId", "e1", "permission", "OWNER", "endDate", "2027-01-01"));
+					"native", "appId", "e1", "permission", "EDIT", "endDate", "2027-01-01T00:00:00+05:00"));
 
 			assertEquals(200, response.getStatus());
 			statics.groups.verify(() -> SecurityGroupEngineUtils.editDatabaseGroupPermission(user, "Sales", "NATIVE",
-					"e1", "OWNER", "2027-01-01"));
+					"e1", "EDIT", "2027-01-01T00:00:00+05:00"));
 		}
 	}
 
 	@Test
-	void requiresThePermissionToEditAGroup() throws Exception {
+	void anEditPassesOnABlankEndDateSoItIsRemoved() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.editGroupAppPermission(requestFor(user),
-					form("groupId", "Sales", "type", "CUSTOM", "appId", "e1"));
+			Response response = resource.editGroupAppPermission(requestFor(user), form("groupId", "Sales", "type",
+					"CUSTOM", "appId", "e1", "permission", "READ_ONLY", "endDate", " "));
 
-			assertEquals(400, response.getStatus());
-			assertEquals("The permission cannot be null or empty", errorOf(response));
-			statics.groups.verifyNoInteractions();
+			assertEquals(200, response.getStatus());
+			statics.groups.verify(() -> SecurityGroupEngineUtils.editDatabaseGroupPermission(user, "Sales", "CUSTOM",
+					"e1", "READ_ONLY", ""));
 		}
 	}
 

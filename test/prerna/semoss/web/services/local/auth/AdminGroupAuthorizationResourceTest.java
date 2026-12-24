@@ -40,6 +40,7 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -205,6 +206,7 @@ class AdminGroupAuthorizationResourceTest {
 				endpoint("getNumMembersInGroup", (r, q) -> r.getNumMembersInGroup(q, "g1", null)),
 				endpoint("getNonGroupMembers", (r, q) -> r.getNonGroupMembers(q, "g1", null, 0, 0, null)),
 				endpoint("addGroupMember", (r, q) -> r.addGroupMember(q)),
+				endpoint("editGroupMember", (r, q) -> r.editGroupMember(q)),
 				endpoint("deleteGroupMember", (r, q) -> r.deleteGroupMember(q)),
 				endpoint("getGroupManagers", (r, q) -> r.getGroupManagers(q, "g1")),
 				endpoint("addGroupManager", (r, q) -> r.addGroupManager(q)),
@@ -227,6 +229,7 @@ class AdminGroupAuthorizationResourceTest {
 
 	static Stream<Named<Endpoint>> memberAndManagerWrites() {
 		return Stream.of(endpoint("addGroupMember", (r, q) -> r.addGroupMember(q)),
+				endpoint("editGroupMember", (r, q) -> r.editGroupMember(q)),
 				endpoint("deleteGroupMember", (r, q) -> r.deleteGroupMember(q)),
 				endpoint("addGroupManager", (r, q) -> r.addGroupManager(q)),
 				endpoint("removeGroupManager", (r, q) -> r.removeGroupManager(q)));
@@ -450,11 +453,51 @@ class AdminGroupAuthorizationResourceTest {
 	@Test
 	void addsAMemberWithTheirLoginTypeAndEndDate() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			f.params("groupId", "g1", "userId", "u1", "type", "NATIVE", "endDate", "2030-01-01");
+			f.params("groupId", "g1", "userId", "u1", "type", "NATIVE", "endDate", "2030-01-01T00:00:00+05:00");
 
 			assertTrueBody(new AdminGroupAuthorizationResource().addGroupMember(f.request));
 			f.managers.verify(() -> SecurityGroupManagerUtils.addUserToGroup(f.groups, f.user, "g1", "u1", "NATIVE",
-					"2030-01-01"));
+					"2030-01-01T00:00:00+05:00"));
+		}
+	}
+
+	@Test
+	void changesWhenAMembershipEndsAndPassesOnABlankOrMissingDate() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			AdminGroupAuthorizationResource resource = new AdminGroupAuthorizationResource();
+			f.params("groupId", "g1", "userId", "u1", "type", "NATIVE");
+			assertTrueBody(resource.editGroupMember(f.request));
+			f.params("endDate", " ");
+			assertTrueBody(resource.editGroupMember(f.request));
+			f.params("endDate", "2030-01-01T00:00:00+05:00");
+			assertTrueBody(resource.editGroupMember(f.request));
+
+			// a request that gives no date is told so by the method, not read as never
+			for (String endDate : Arrays.asList(null, "", "2030-01-01T00:00:00+05:00")) {
+				f.managers.verify(() -> SecurityGroupManagerUtils.editGroupMemberEndDate(f.groups, f.user, "g1", "u1",
+						"NATIVE", endDate));
+			}
+		}
+	}
+
+	@Test
+	void changesOfAGroupsAccessKeepRemoveOrSetItsEndDate() throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			AdminGroupAuthorizationResource resource = new AdminGroupAuthorizationResource();
+			f.params("groupId", "g1", "type", "CUSTOM", "projectId", "p1", "engineId", "e1", "permission", "2");
+			assertTrueBody(resource.editGroupProjectPermission(f.request));
+			assertTrueBody(resource.editGroupEnginePermission(f.request));
+			f.params("endDate", "");
+			assertTrueBody(resource.editGroupProjectPermission(f.request));
+			assertTrueBody(resource.editGroupEnginePermission(f.request));
+			f.params("endDate", "2030-01-01T00:00:00+05:00");
+			assertTrueBody(resource.editGroupProjectPermission(f.request));
+			assertTrueBody(resource.editGroupEnginePermission(f.request));
+
+			for (String endDate : Arrays.asList(null, "", "2030-01-01T00:00:00+05:00")) {
+				verify(f.groups).editGroupProjectPermission(f.user, "g1", "CUSTOM", "p1", 2, endDate);
+				verify(f.groups).editGroupEnginePermission(f.user, "g1", "CUSTOM", "e1", 2, endDate);
+			}
 		}
 	}
 
@@ -518,15 +561,15 @@ class AdminGroupAuthorizationResourceTest {
 	void givesChangesAndTakesAwayTheAccessOfAGroupToAProject() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			f.params("groupId", "g1", "type", "CUSTOM", "projectId", "p1", "permission", "2", "endDate",
-					"2030-01-01");
+					"2030-01-01T00:00:00+05:00");
 			AdminGroupAuthorizationResource resource = new AdminGroupAuthorizationResource();
 
 			assertTrueBody(resource.addGroupProjectPermission(f.request));
 			assertTrueBody(resource.editGroupProjectPermission(f.request));
 			assertTrueBody(resource.removeGroupProjectPermission(f.request));
 
-			verify(f.groups).addGroupProjectPermission(f.user, "g1", "CUSTOM", "p1", 2, "2030-01-01");
-			verify(f.groups).editGroupProjectPermission(f.user, "g1", "CUSTOM", "p1", 2, "2030-01-01");
+			verify(f.groups).addGroupProjectPermission(f.user, "g1", "CUSTOM", "p1", 2, "2030-01-01T00:00:00+05:00");
+			verify(f.groups).editGroupProjectPermission(f.user, "g1", "CUSTOM", "p1", 2, "2030-01-01T00:00:00+05:00");
 			verify(f.groups).removeGroupProjectPermission(f.user, "g1", "CUSTOM", "p1");
 		}
 	}
@@ -545,11 +588,11 @@ class AdminGroupAuthorizationResourceTest {
 	}
 
 	@Test
-	void rejectsAProjectPermissionChangeWithoutALevelOrAProject() throws Exception {
+	void rejectsAProjectPermissionWithoutALevelAndAChangeWithoutAProject() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			AdminGroupAuthorizationResource resource = new AdminGroupAuthorizationResource();
 			f.params("groupId", "g1", "type", "CUSTOM", "projectId", "p1");
-			Response noLevel = resource.editGroupProjectPermission(f.request);
+			Response noLevel = resource.addGroupProjectPermission(f.request);
 			assertEquals(400, noLevel.getStatus());
 			assertEquals("The permission integer value ('permission') cannot be null or empty", errorMessage(noLevel));
 
@@ -558,7 +601,7 @@ class AdminGroupAuthorizationResourceTest {
 			assertEquals(400, noProject.getStatus());
 			assertEquals("The project id ('projectId') cannot be null or empty", errorMessage(noProject));
 
-			verify(f.groups, never()).editGroupProjectPermission(any(), any(), any(), any(), anyInt(), any());
+			Mockito.verifyNoInteractions(f.groups);
 		}
 	}
 

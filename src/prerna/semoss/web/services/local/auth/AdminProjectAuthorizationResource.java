@@ -357,8 +357,17 @@ public class AdminProjectAuthorizationResource {
 	/**
 	 * Gives a person one level on every project, for an admin.
 	 *
-	 * The person is {@code userId}, with their login type as {@code userType}; with
-	 * no type, the id's sole login is used.
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code userId} (the person), {@code userType} (their login
+	 *                type; with none, the id's sole login is used),
+	 *                {@code permission} (OWNER, EDIT or READ_ONLY), {@code endDate}
+	 *                (optional, an ISO date and time with a zone; missing or blank,
+	 *                the projects the person has access to keep their end date and
+	 *                the others are given with no end date) and {@code isAddNew}
+	 *                (true adds the projects the person has no access to, and
+	 *                anything else changes the ones they have access to)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who is not an admin
 	 */
 	@POST
 	@Path("/grantAllProjects")
@@ -368,15 +377,26 @@ public class AdminProjectAuthorizationResource {
 		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		boolean isAddNew = Boolean.parseBoolean(form.getFirst("isAddNew") + "");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"grant all projects to user " + userId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.grantAllProjects(userId, userType, AccessPermissionEnum.require(permission), isAddNew,
-							user);
+					adminUtils.grantAllProjects(userId, userType,
+							AccessPermissionEnum.requireValidLevelName(permission), isAddNew, user, endDate);
 					return success();
 				});
 	}
 
+	/**
+	 * Gives everyone who has no access to a project one level on it, for an admin.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
+	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
+	 *                with a zone; missing or blank, the access never ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who is not an admin
+	 */
 	@POST
 	@Path("/grantNewUsersProjectAccess")
 	@Produces("application/json")
@@ -384,11 +404,11 @@ public class AdminProjectAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"grant project " + projectId + " to new users with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.require(permission);
+					String level = AccessPermissionEnum.requireValidLevelName(permission);
 					adminUtils.grantNewUsersProjectAccess(projectId, level, user, endDate);
 					return success();
 				});
@@ -426,14 +446,16 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Add a user to an project
-	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
+	 * Gives a person access to a project, for an admin.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
+	 *                (their login type; with none, the id's sole login is used),
+	 *                {@code permission} (OWNER, EDIT or READ_ONLY) and
+	 *                {@code endDate} (optional, an ISO date and time with a zone;
+	 *                missing or blank, the access never ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -443,22 +465,27 @@ public class AdminProjectAuthorizationResource {
 		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"add user " + newUserId + " to project " + projectId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.require(permission);
+					String level = AccessPermissionEnum.requireValidLevelName(permission);
 					adminUtils.addProjectUser(newUserId, newUserType, projectId, level, user, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * Add all users to an project
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Gives everyone one level on a project, for an admin: people with no access
+	 * get it, and people with access change to it.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
+	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
+	 *                with a zone; missing or blank, the people with access keep the
+	 *                end date they have and the others get access that never ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -466,24 +493,29 @@ public class AdminProjectAuthorizationResource {
 	public Response addAllUsers(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"add all users to project " + projectId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.addAllProjectUsers(projectId, AccessPermissionEnum.require(permission), user, endDate);
+					adminUtils.addAllProjectUsers(projectId, AccessPermissionEnum.requireValidLevelName(permission),
+							user, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * Edit user permission for an project
-	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
+	 * Changes a person's access to a project, for an admin.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
+	 *                (their login type; with none, the id's sole login is used),
+	 *                {@code permission} (optional, OWNER, EDIT or READ_ONLY;
+	 *                missing or blank keeps the level the person has) and
+	 *                {@code endDate} (optional, an ISO date and time with a zone;
+	 *                missing keeps the end date the person has, and blank removes
+	 *                it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -494,11 +526,11 @@ public class AdminProjectAuthorizationResource {
 		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
-				"change the permission of user " + existingUserId + " on project " + projectId + " to " + newPermission,
+				"change the access of user " + existingUserId + " to project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.require(newPermission);
+					String level = AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission);
 					adminUtils.editProjectUserPermission(existingUserId, existingUserType, projectId, level, user,
 							endDate);
 					return success();
@@ -506,11 +538,19 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Edit user permission for a project
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Changes many people's access to a project, for an admin.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
+	 *                rows with {@code userid}, {@code type} (the person's login
+	 *                type) and {@code permission} (optional, OWNER, EDIT or
+	 *                READ_ONLY; a row without it keeps the person's level), and
+	 *                {@code endDate} (optional, for everyone in
+	 *                {@code userpermissions}, an ISO date and time with a zone;
+	 *                missing keeps the end date each person has, and blank removes
+	 *                it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -518,23 +558,27 @@ public class AdminProjectAuthorizationResource {
 	public Response editProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request, "edit the user permissions on project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireEach(requests);
+					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
 					adminUtils.editProjectUserPermissions(projectId, requests, user, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * update all user's permission level to new permission level for an project
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Changes everyone with access to a project to one level, for an admin.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
+	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
+	 *                with a zone; missing or blank, each person keeps the end date
+	 *                they have)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -543,11 +587,11 @@ public class AdminProjectAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"change the permission of every user on project " + projectId + " to " + newPermission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.require(newPermission);
+					String level = AccessPermissionEnum.requireValidLevelName(newPermission);
 					adminUtils.updateProjectUserPermissions(projectId, level, user, endDate);
 					return success();
 				});
@@ -704,11 +748,19 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Admin approval of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Approves requests for access to a project, for an admin.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code requests}, a JSON list of rows with
+	 *                {@code requestid}, {@code userid}, {@code type} (the person's
+	 *                login type) and {@code permission} (OWNER, EDIT or READ_ONLY),
+	 *                and {@code endDate} (optional, for everyone in
+	 *                {@code requests}, an ISO date and time with a zone; missing,
+	 *                the people with access keep the end date they have and the
+	 *                others get access that never ends; blank gives everyone access
+	 *                that never ends)
+	 * @return 200 when the requests are approved, 400 with the reason when they
+	 *         cannot be, and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -716,7 +768,7 @@ public class AdminProjectAuthorizationResource {
 	public Response approveProjectUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request, "approve the access requests to project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					// adding user permissions and updating user access requests in bulk
@@ -724,7 +776,7 @@ public class AdminProjectAuthorizationResource {
 					AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 					String userId = token.getId();
 					String userType = token.getProvider().toString();
-					AccessPermissionEnum.requireEach(requests);
+					AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
 					adminUtils.approveProjectUserAccessRequests(userId, userType, projectId, requests, endDate);
 					return success();
 				});
@@ -756,11 +808,18 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Add user permissions in bulk to a project
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Gives many people access to a project, for an admin.
+	 *
+	 * @param request the request, whose session holds the admin
+	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
+	 *                rows with {@code userid}, {@code type} (the person's login
+	 *                type), {@code permission} (OWNER, EDIT or READ_ONLY) and
+	 *                optionally the person's own {@code endDate}, and
+	 *                {@code endDate} (optional, an ISO date and time with a zone,
+	 *                for the rows without their own; with neither, the access never
+	 *                ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -768,17 +827,18 @@ public class AdminProjectAuthorizationResource {
 	public Response addProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request, "add user permissions to project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					// adding user permissions in bulk
 					List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireEach(permission);
+					AccessPermissionEnum.requireValidLevelNameOnEachRow(permission);
 					// users picked from the Microsoft directory may not be in the security db yet
 					if (MicrosoftGraphUserLookup.isEnabled()) {
 						MicrosoftGraphUserLookup.addMissingUsers(user, permission);
 					}
-					adminUtils.addProjectUserPermissions(projectId, permission, user);
+					adminUtils.addProjectUserPermissions(projectId, permission, user, endDate);
 					return success();
 				});
 	}
@@ -845,8 +905,11 @@ public class AdminProjectAuthorizationResource {
 	 * @param request the request, whose session holds the admin
 	 * @param form    {@code projectId}, {@code granteeEngineId},
 	 *                {@code granteeEngineType} ({@code PROJECT}),
-	 *                {@code permission} (READ_ONLY or EDIT), and optionally
-	 *                {@code endDate}
+	 *                {@code permission} (READ_ONLY or EDIT; missing or blank keeps
+	 *                the level the grantee has, and is refused when it has none)
+	 *                and {@code endDate} (optional, an ISO date and time with a
+	 *                zone; missing keeps the end date the grantee has, and blank
+	 *                removes it, so the access never ends)
 	 * @return 200 when the permission is saved, 400 with the reason when it cannot
 	 *         be, and 403 for a user who is not an admin
 	 */
@@ -859,11 +922,10 @@ public class AdminProjectAuthorizationResource {
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
 		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to project "
-				+ projectId;
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String action = "set the access of " + granteeEngineType + " " + granteeEngineId + " to project " + projectId;
 		return ResourceUtility.respondAsAdmin(request, action, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-			String level = AccessPermissionEnum.require(permission);
+			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
 			adminUtils.setProjectGranteePermission(granteeEngineId, granteeEngineType, projectId, level, user, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);

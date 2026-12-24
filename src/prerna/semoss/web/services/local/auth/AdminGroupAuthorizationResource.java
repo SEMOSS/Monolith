@@ -211,6 +211,14 @@ public class AdminGroupAuthorizationResource {
 	 * Adds a member to a custom group. A person picked from the Microsoft directory
 	 * who is not in the security database yet is added to it, with the details the
 	 * directory holds for them.
+	 *
+	 * @param request the request, whose session holds the admin, with the
+	 *                parameters {@code groupId}, {@code userId}, {@code type} (the
+	 *                person's login type) and {@code endDate} (optional, when the
+	 *                membership ends, an ISO date and time with a zone; missing or
+	 *                blank, it never ends)
+	 * @return 200 when the member is added, 400 with the reason when they cannot
+	 *         be, and 403 for a user who is not an admin
 	 */
 	@POST
 	@Produces("application/json")
@@ -219,10 +227,39 @@ public class AdminGroupAuthorizationResource {
 		String groupId = WebUtility.inputSQLSanitizer(request.getParameter("groupId"));
 		String userId = WebUtility.inputSQLSanitizer(request.getParameter("userId"));
 		String userLoginType = WebUtility.inputSQLSanitizer(request.getParameter("type"));
-		String endDate = WebUtility.inputSQLSanitizer(request.getParameter("endDate"));
+		String endDate = ResourceUtility.readEndDate(request.getParameter("endDate"));
 		return ResourceUtility.respondAsAdmin(request, "add user " + userId + " to group " + groupId,
 				AdminSecurityGroupUtils::getInstance, (user, adminGroupUtils) -> {
 					SecurityGroupManagerUtils.addUserToGroup(adminGroupUtils, user,
+							ValueUtils.requireNonBlank(groupId, GROUP_ID_PARAM_REQUIRED),
+							ValueUtils.requireNonBlank(userId, USER_ID_PARAM_REQUIRED),
+							ValueUtils.requireNonBlank(userLoginType, USER_TYPE_PARAM_REQUIRED), endDate);
+					return true;
+				});
+	}
+
+	/**
+	 * Changes when a member's place in a custom group ends.
+	 *
+	 * @param request the request, whose session holds the admin, with the
+	 *                parameters {@code groupId}, {@code userId}, {@code type} (the
+	 *                person's login type) and {@code endDate} (required, an ISO
+	 *                date and time with a zone, or blank for a membership that
+	 *                never ends)
+	 * @return 200 when the end date is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an admin
+	 */
+	@POST
+	@Produces("application/json")
+	@Path("/editGroupMember")
+	public Response editGroupMember(@Context HttpServletRequest request) {
+		String groupId = WebUtility.inputSQLSanitizer(request.getParameter("groupId"));
+		String userId = WebUtility.inputSQLSanitizer(request.getParameter("userId"));
+		String userLoginType = WebUtility.inputSQLSanitizer(request.getParameter("type"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(request.getParameter("endDate"));
+		return ResourceUtility.respondAsAdmin(request, "change the end date of user " + userId + " in group " + groupId,
+				AdminSecurityGroupUtils::getInstance, (user, adminGroupUtils) -> {
+					SecurityGroupManagerUtils.editGroupMemberEndDate(adminGroupUtils, user,
 							ValueUtils.requireNonBlank(groupId, GROUP_ID_PARAM_REQUIRED),
 							ValueUtils.requireNonBlank(userId, USER_ID_PARAM_REQUIRED),
 							ValueUtils.requireNonBlank(userLoginType, USER_TYPE_PARAM_REQUIRED), endDate);
@@ -314,18 +351,32 @@ public class AdminGroupAuthorizationResource {
 		String projectId = WebUtility.inputSQLSanitizer(request.getParameter("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(request.getParameter("permission"));
 		String groupType = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(request.getParameter("type")));
-		String endDate = WebUtility.inputSQLSanitizer(request.getParameter("endDate"));
+		String endDate = ResourceUtility.readEndDate(request.getParameter("endDate"));
 		return ResourceUtility.respondAsAdmin(request, "give group " + groupId + " access to project " + projectId,
 				AdminSecurityGroupUtils::getInstance, (user, adminGroupUtils) -> {
 					String id = ValueUtils.requireNonBlank(groupId, GROUP_ID_PARAM_REQUIRED);
 					String project = ValueUtils.requireNonBlank(projectId,
 							"The project id ('projectId') cannot be null or empty");
-					int level = requirePermission(permission);
+					int level = parseValidLevelId(permission);
 					adminGroupUtils.addGroupProjectPermission(user, id, groupType, project, level, endDate);
 					return true;
 				});
 	}
 
+	/**
+	 * Changes the access a group has to a project, for an admin.
+	 *
+	 * @param request the request, whose session holds the admin, with the
+	 *                parameters {@code groupId}, {@code type} (the group's type),
+	 *                {@code projectId}, {@code permission} (optional, 1 for owner,
+	 *                2 for editor or 3 for read only; missing or blank keeps the
+	 *                level the group has, and without {@code endDate} it must be
+	 *                another level) and {@code endDate} (optional, an ISO date and
+	 *                time with a zone; missing keeps the end date the group has,
+	 *                and blank removes it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an admin
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("/editGroupProjectPermission")
@@ -334,14 +385,14 @@ public class AdminGroupAuthorizationResource {
 		String projectId = WebUtility.inputSQLSanitizer(request.getParameter("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(request.getParameter("permission"));
 		String groupType = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(request.getParameter("type")));
-		String endDate = WebUtility.inputSQLSanitizer(request.getParameter("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(request.getParameter("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"change the access group " + groupId + " has to project " + projectId,
 				AdminSecurityGroupUtils::getInstance, (user, adminGroupUtils) -> {
 					String id = ValueUtils.requireNonBlank(groupId, GROUP_ID_PARAM_REQUIRED);
 					String project = ValueUtils.requireNonBlank(projectId,
 							"The project id ('projectId') cannot be null or empty");
-					int level = requirePermission(permission);
+					Integer level = ValueUtils.isBlank(permission) ? null : parseValidLevelId(permission);
 					adminGroupUtils.editGroupProjectPermission(user, id, groupType, project, level, endDate);
 					return true;
 				});
@@ -436,7 +487,7 @@ public class AdminGroupAuthorizationResource {
 		String engineId = WebUtility.inputSQLSanitizer(request.getParameter("engineId"));
 		String permission = WebUtility.inputSQLSanitizer(request.getParameter("permission"));
 		String groupType = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(request.getParameter("type")));
-		String endDate = WebUtility.inputSQLSanitizer(request.getParameter("endDate"));
+		String endDate = ResourceUtility.readEndDate(request.getParameter("endDate"));
 		boolean usageLimitSent = request.getParameterMap().containsKey(USAGE_LIMIT);
 		String usageLimit = request.getParameter(USAGE_LIMIT);
 		return ResourceUtility.respondAsAdmin(request, "give group " + groupId + " access to engine " + engineId,
@@ -444,7 +495,7 @@ public class AdminGroupAuthorizationResource {
 					String id = ValueUtils.requireNonBlank(groupId, GROUP_ID_PARAM_REQUIRED);
 					String engine = ValueUtils.requireNonBlank(engineId,
 							"The engine id ('engineId') cannot be null or empty");
-					int level = requirePermission(permission);
+					int level = parseValidLevelId(permission);
 					if (usageLimitSent) {
 						adminGroupUtils.addGroupEnginePermission(user, id, groupType, engine, level, endDate,
 								SecurityModelUsageLimitUtils.readJson(usageLimit));
@@ -455,6 +506,20 @@ public class AdminGroupAuthorizationResource {
 				});
 	}
 
+	/**
+	 * Changes the access a group has to an engine, for an admin.
+	 *
+	 * @param request the request, whose session holds the admin, with the
+	 *                parameters {@code groupId}, {@code type} (the group's type),
+	 *                {@code engineId}, {@code permission} (optional, 1 for owner, 2
+	 *                for editor or 3 for read only; missing or blank keeps the
+	 *                level the group has, and without {@code endDate} it must be
+	 *                another level) and {@code endDate} (optional, an ISO date and
+	 *                time with a zone; missing keeps the end date the group has,
+	 *                and blank removes it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an admin
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("/editGroupEnginePermission")
@@ -463,14 +528,14 @@ public class AdminGroupAuthorizationResource {
 		String engineId = WebUtility.inputSQLSanitizer(request.getParameter("engineId"));
 		String permission = WebUtility.inputSQLSanitizer(request.getParameter("permission"));
 		String groupType = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(request.getParameter("type")));
-		String endDate = WebUtility.inputSQLSanitizer(request.getParameter("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(request.getParameter("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"change the access group " + groupId + " has to engine " + engineId,
 				AdminSecurityGroupUtils::getInstance, (user, adminGroupUtils) -> {
 					String id = ValueUtils.requireNonBlank(groupId, GROUP_ID_PARAM_REQUIRED);
 					String engine = ValueUtils.requireNonBlank(engineId,
 							"The engine id ('engineId') cannot be null or empty");
-					int level = requirePermission(permission);
+					Integer level = ValueUtils.isBlank(permission) ? null : parseValidLevelId(permission);
 					adminGroupUtils.editGroupEnginePermission(user, id, groupType, engine, level, endDate);
 					return true;
 				});
@@ -540,13 +605,14 @@ public class AdminGroupAuthorizationResource {
 	///////////////////////////////////////////////////////////////
 
 	/**
-	 * Reads the required {@code permission} parameter: 1 owner, 2 editor or 3 read
-	 * only.
+	 * Parses a {@code permission} parameter as the id of a level, 1 owner, 2 editor
+	 * or 3 read only, and checks that it is one of them.
 	 *
 	 * @param permission the sanitized parameter
+	 * @return the level's id
 	 * @throws IllegalArgumentException when it is missing or is not 1, 2 or 3
 	 */
-	private static int requirePermission(String permission) {
+	private static int parseValidLevelId(String permission) {
 		String value = ValueUtils.requireNonBlank(permission,
 				"The permission integer value ('permission') cannot be null or empty");
 		int level;
@@ -555,6 +621,6 @@ public class AdminGroupAuthorizationResource {
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException("Must pass a valid integer value. Received value = " + value);
 		}
-		return AccessPermissionEnum.requireById(level).getId();
+		return AccessPermissionEnum.requireValidLevelId(level);
 	}
 }

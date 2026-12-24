@@ -85,6 +85,8 @@ import prerna.util.Constants;
 class ProjectAuthorizationResourceTest {
 
 	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
+	/** An end date with an offset, whose + the endpoints must keep */
+	private static final String END_DATE = "2030-01-31T23:59:59+05:00";
 
 	private final ProjectAuthorizationResource resource = new ProjectAuthorizationResource();
 
@@ -251,12 +253,12 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response response = resource.addProjectUserPermission(requestFor(user),
-					form("id", "bob", "projectId", "p1", "permission", "EDIT", "endDate", "2027-01-01"));
+					form("id", "bob", "projectId", "p1", "permission", "EDIT", "endDate", END_DATE));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
 			statics.project
-					.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "EDIT", "2027-01-01"));
+					.verify(() -> SecurityProjectUtils.addProjectUser(user, "bob", null, "p1", "EDIT", END_DATE));
 		}
 	}
 
@@ -329,11 +331,11 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response response = resource.addProjectUserPermissions(requestFor(user), form("projectId", "p1", "endDate",
-					"2027-01-01", "userpermissions", "[{\"userid\":\"bob\",\"permission\":\"EDIT\"}]"));
+					END_DATE, "userpermissions", "[{\"userid\":\"bob\",\"permission\":\"EDIT\"}]"));
 
 			assertEquals(200, response.getStatus());
 			statics.project.verify(() -> SecurityProjectUtils.addProjectUserPermissions(user, "p1",
-					List.of(Map.of("userid", "bob", "permission", "EDIT")), "2027-01-01"));
+					List.of(Map.of("userid", "bob", "permission", "EDIT")), END_DATE));
 			statics.directory.verify(() -> MicrosoftGraphUserLookup.addMissingUsers(any(), anyList()), never());
 		}
 	}
@@ -359,11 +361,32 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response response = resource.editProjectUserPermission(requestFor(user), form("id", "bob", "type", "LDAP",
-					"projectId", "p1", "permission", "READ_ONLY", "endDate", "2027-01-01"));
+					"projectId", "p1", "permission", "READ_ONLY", "endDate", END_DATE));
 
 			assertEquals(200, response.getStatus());
 			statics.project.verify(() -> SecurityProjectUtils.editProjectUserPermission(user, "bob", "LDAP", "p1",
-					"READ_ONLY", "2027-01-01"));
+					"READ_ONLY", END_DATE));
+		}
+	}
+
+	@Test
+	void anEditOrAnApprovalPassesOnABlankEndDateSoItIsRemoved() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\"}]";
+		try (Statics statics = new Statics()) {
+			resource.editProjectUserPermission(requestFor(user),
+					form("id", "bob", "projectId", "p1", "permission", "EDIT", "endDate", " "));
+			resource.editProjectUserPermissions(requestFor(user),
+					form("projectId", "p1", "userpermissions", rows, "endDate", ""));
+			resource.approveProjectUserAccessRequest(requestFor(user),
+					form("projectId", "p1", "requests", rows, "endDate", ""));
+
+			statics.project
+					.verify(() -> SecurityProjectUtils.editProjectUserPermission(user, "bob", null, "p1", "EDIT", ""));
+			statics.project.verify(() -> SecurityProjectUtils.approveProjectUserAccessRequests(user, "p1",
+					List.of(Map.of("userid", "bob", "type", "NATIVE", "permission", "EDIT")), ""));
+			statics.project.verify(() -> SecurityProjectUtils.editProjectUserPermissions(user, "p1",
+					List.of(Map.of("userid", "bob", "type", "NATIVE", "permission", "EDIT")), ""));
 		}
 	}
 
@@ -407,8 +430,29 @@ class ProjectAuthorizationResourceTest {
 		}
 	}
 
+	@Test
+	void refusesToGiveAccessWithoutALevel() throws Exception {
+		User user = signedIn("alice");
+		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"\"}]";
+		try (Statics statics = new Statics()) {
+			List<Response> responses = List.of(
+					resource.addProjectUserPermission(requestFor(user),
+							form("id", "bob", "projectId", "p1", "permission", "")),
+					resource.addProjectUserPermissions(requestFor(user),
+							form("projectId", "p1", "userpermissions", rows)),
+					resource.approveProjectUserAccessRequest(requestFor(user),
+							form("projectId", "p1", "requests", rows)));
+
+			for (Response response : responses) {
+				assertEquals(400, response.getStatus());
+				assertEquals("The permission must be OWNER, EDIT or READ_ONLY. Received value = ", errorOf(response));
+			}
+			statics.project.verifyNoInteractions();
+		}
+	}
+
 	@ParameterizedTest
-	@ValueSource(strings = { "OWNR", "7", "" })
+	@ValueSource(strings = { "OWNR", "7" })
 	void refusesAnUnknownLevelWithoutSavingIt(String level) throws Exception {
 		User user = signedIn("alice");
 		String rows = "[{\"userid\":\"bob\",\"type\":\"NATIVE\",\"permission\":\"EDIT\"},"
@@ -614,14 +658,14 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response approved = resource.approveProjectUserAccessRequest(requestFor(user), form("projectId", "p1",
-					"endDate", "2027-01-01", "requests", "[{\"requestid\":\"r1\",\"permission\":\"EDIT\"}]"));
+					"endDate", END_DATE, "requests", "[{\"requestid\":\"r1\",\"permission\":\"EDIT\"}]"));
 			Response denied = resource.denyProjectUserAccessRequest(requestFor(user),
 					form("projectId", "p1", "requestids", "[\"r2\"]"));
 
 			assertEquals(200, approved.getStatus());
 			assertEquals(200, denied.getStatus());
 			statics.project.verify(() -> SecurityProjectUtils.approveProjectUserAccessRequests(user, "p1",
-					List.of(Map.of("requestid", "r1", "permission", "EDIT")), "2027-01-01"));
+					List.of(Map.of("requestid", "r1", "permission", "EDIT")), END_DATE));
 			statics.project.verify(() -> SecurityProjectUtils.denyProjectUserAccessRequests(user, "p1", List.of("r2")));
 		}
 	}

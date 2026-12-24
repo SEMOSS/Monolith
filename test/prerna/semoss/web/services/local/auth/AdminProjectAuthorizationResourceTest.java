@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -88,6 +89,8 @@ import prerna.util.ContentChangedException;
 class AdminProjectAuthorizationResourceTest {
 
 	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
+	/** An end date with an offset, whose + the endpoints must keep */
+	private static final String END_DATE = "2030-01-31T23:59:59+05:00";
 
 	@FunctionalInterface
 	interface Endpoint {
@@ -204,7 +207,7 @@ class AdminProjectAuthorizationResourceTest {
 	}
 
 	static Stream<Arguments> unknownLevels() {
-		List<Named<LevelWrite>> writes = List.of(
+		List<Named<LevelWrite>> gives = List.of(
 				write("grantAllProjects", (r, q, l) -> r.grantAllProjects(q, form("userId", "u1", "permission", l))),
 				write("grantNewUsersProjectAccess",
 						(r, q, l) -> r.grantNewUsersProjectAccess(q, form("projectId", "p1", "permission", l))),
@@ -212,12 +215,6 @@ class AdminProjectAuthorizationResourceTest {
 						(r, q, l) -> r.addProjectUserPermission(q,
 								form("id", "u1", "projectId", "p1", "permission", l))),
 				write("addAllUsers", (r, q, l) -> r.addAllUsers(q, form("projectId", "p1", "permission", l))),
-				write("editProjectUserPermission",
-						(r, q, l) -> r.editProjectUserPermission(q,
-								form("id", "u1", "projectId", "p1", "permission", l))),
-				write("editProjectUserPermissions",
-						(r, q, l) -> r.editProjectUserPermissions(q,
-								form("projectId", "p1", "userpermissions", rows(l)))),
 				write("updateProjectUserPermissions",
 						(r, q, l) -> r.updateProjectUserPermissions(q, form("projectId", "p1", "permission", l))),
 				write("approveProjectUserAccessRequest",
@@ -225,8 +222,19 @@ class AdminProjectAuthorizationResourceTest {
 								form("projectId", "p1", "requests", rows(l)))),
 				write("addProjectUserPermissions", (r, q, l) -> r.addProjectUserPermissions(q,
 						form("projectId", "p1", "userpermissions", rows(l)))));
-		return writes.stream()
-				.flatMap(write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level)));
+		// an edit that sends no level keeps the one there is, so only an unknown one is
+		// refused
+		List<Named<LevelWrite>> edits = List.of(
+				write("editProjectUserPermission",
+						(r, q, l) -> r.editProjectUserPermission(q,
+								form("id", "u1", "projectId", "p1", "permission", l))),
+				write("editProjectUserPermissions", (r, q, l) -> r.editProjectUserPermissions(q,
+						form("projectId", "p1", "userpermissions", rows(l)))));
+		return Stream.concat(
+				gives.stream().flatMap(
+						write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level))),
+				edits.stream()
+						.flatMap(write -> Stream.of("OWNR", "7", "admin").map(level -> Arguments.of(write, level))));
 	}
 
 	@ParameterizedTest
@@ -252,6 +260,96 @@ class AdminProjectAuthorizationResourceTest {
 			assertEquals(200, response.getStatus());
 			verify(f.utils).updateProjectUserPermissions("p1", "READ_ONLY", f.user, null);
 		}
+	}
+
+	@FunctionalInterface
+	interface EndDateWrite {
+		Response call(AdminProjectAuthorizationResource resource, HttpServletRequest request, String endDate)
+				throws Exception;
+	}
+
+	private static Named<EndDateWrite> endDateWrite(String name, EndDateWrite call) {
+		return Named.of(name, call);
+	}
+
+	/** The endpoints that give access or change everyone's, with an end date */
+	static Stream<Named<EndDateWrite>> endDateWrites() {
+		return Stream.of(
+				endDateWrite("grantAllProjects",
+						(r, q, d) -> r.grantAllProjects(q, form("userId", "u1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("grantNewUsersProjectAccess",
+						(r, q, d) -> r.grantNewUsersProjectAccess(q,
+								form("projectId", "p1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("addProjectUserPermission",
+						(r, q, d) -> r.addProjectUserPermission(q,
+								form("id", "u1", "projectId", "p1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("addAllUsers",
+						(r, q, d) -> r.addAllUsers(q, form("projectId", "p1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("updateProjectUserPermissions",
+						(r, q, d) -> r.updateProjectUserPermissions(q,
+								form("projectId", "p1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("addProjectUserPermissions", (r, q, d) -> r.addProjectUserPermissions(q,
+						form("projectId", "p1", "userpermissions", rows("EDIT"), "endDate", d))));
+	}
+
+	/**
+	 * The endpoints that edit the access of people they name, or approve their
+	 * access requests, with an end date
+	 */
+	static Stream<Named<EndDateWrite>> endDateEdits() {
+		return Stream.of(
+				endDateWrite("editProjectUserPermission",
+						(r, q, d) -> r.editProjectUserPermission(q,
+								form("id", "u1", "projectId", "p1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("editProjectUserPermissions",
+						(r, q, d) -> r.editProjectUserPermissions(q,
+								form("projectId", "p1", "userpermissions", rows("EDIT"), "endDate", d))),
+				endDateWrite("setProjectGranteePermission",
+						(r, q, d) -> r.setProjectGranteePermission(q,
+								form("projectId", "p1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT",
+										"permission", "EDIT", "endDate", d))),
+				endDateWrite("approveProjectUserAccessRequest", (r, q, d) -> r.approveProjectUserAccessRequest(q,
+						form("projectId", "p1", "requests", rows("EDIT"), "endDate", d))));
+	}
+
+	@ParameterizedTest
+	@MethodSource({ "endDateWrites", "endDateEdits" })
+	void savesTheEndDateItIsSent(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminProjectAuthorizationResource(), f.request, END_DATE));
+
+			assertEquals(1, savesWith(f.utils, END_DATE));
+		}
+	}
+
+	@ParameterizedTest
+	@MethodSource("endDateWrites")
+	void readsABlankEndDateAsNone(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminProjectAuthorizationResource(), f.request, " "));
+
+			assertEquals(1, Mockito.mockingDetails(f.utils).getInvocations().size());
+			assertEquals(0, savesWith(f.utils, " "));
+			assertEquals(0, savesWith(f.utils, ""));
+		}
+	}
+
+	@ParameterizedTest
+	@MethodSource("endDateEdits")
+	void anEditPassesOnABlankEndDateSoItIsRemoved(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminProjectAuthorizationResource(), f.request, " "));
+
+			assertEquals(1, savesWith(f.utils, ""));
+		}
+	}
+
+	/**
+	 * Counts the calls to the admin utilities that were given the end date.
+	 */
+	private static long savesWith(SecurityAdminUtils utils, String endDate) {
+		return Mockito.mockingDetails(utils).getInvocations().stream()
+				.filter(call -> Arrays.asList(call.getArguments()).contains(endDate)).count();
 	}
 
 	static Stream<Named<Endpoint>> endpoints() {
@@ -462,7 +560,7 @@ class AdminProjectAuthorizationResourceTest {
 					form("userId", "u1", "permission", "EDIT", "isAddNew", "true"));
 
 			assertSuccess(response);
-			verify(f.utils).grantAllProjects("u1", null, "EDIT", true, f.user);
+			verify(f.utils).grantAllProjects("u1", null, "EDIT", true, f.user, null);
 		}
 	}
 
@@ -506,7 +604,7 @@ class AdminProjectAuthorizationResourceTest {
 	void addsAUserToAProject() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			Response response = new AdminProjectAuthorizationResource().addProjectUserPermission(f.request,
-					form("id", "u1", "projectId", "p1", "permission", "EDIT", "endDate", "2030-01-01"));
+					form("id", "u1", "projectId", "p1", "permission", "EDIT"));
 
 			assertSuccess(response);
 			verify(f.utils).addProjectUser("u1", null, "p1", "EDIT", f.user, null);
@@ -766,7 +864,7 @@ class AdminProjectAuthorizationResourceTest {
 			assertSuccess(response);
 			f.directory.verify(() -> MicrosoftGraphUserLookup.addMissingUsers(f.user, rows));
 			verify(f.utils).addProjectUserPermissions("p1",
-					List.of(Map.of("userid", "u1", "type", "MICROSOFT", "permission", "EDIT")), f.user);
+					List.of(Map.of("userid", "u1", "type", "MICROSOFT", "permission", "EDIT")), f.user, null);
 		}
 	}
 
