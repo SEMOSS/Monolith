@@ -167,14 +167,18 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Add a user to an insight
-	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
+	 * Gives a person access to an insight. A person with no access to its project
+	 * gets Read-Only access to the project too, with the same end date.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
+	 *                {@code type} (their login type; with none, the id's sole login
+	 *                is used), {@code permission} (OWNER, EDIT or READ_ONLY) and
+	 *                {@code endDate} (optional, an ISO date and time with a zone;
+	 *                missing or blank, the access never ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 when only admins may give it or the user may not give access
+	 *         to the project
 	 */
 	@POST
 	@Produces("application/json")
@@ -185,7 +189,7 @@ public class InsightAuthorizationResource {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respond(request,
 				"add user " + newUserId + " to insight " + insightId + " of project " + projectId, user -> {
 					boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
@@ -194,7 +198,7 @@ public class InsightAuthorizationResource {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !isAdmin) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
-					String level = AccessPermissionEnum.require(permission);
+					String level = AccessPermissionEnum.requireValidLevelName(permission);
 					// a person with no access to the project also gets Read-Only access to it,
 					// which the project's own admin-only add setting governs
 					if (!isAdmin && CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
@@ -212,14 +216,18 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Edit user permission for an insight
-	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
+	 * Changes a person's access to an insight.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
+	 *                {@code type} (their login type; with none, the id's sole login
+	 *                is used), {@code permission} (optional, OWNER, EDIT or
+	 *                READ_ONLY; missing or blank keeps the level the person has)
+	 *                and {@code endDate} (optional, an ISO date and time with a
+	 *                zone; missing keeps the end date the person has, and blank
+	 *                removes it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who may not change it
 	 */
 	@POST
 	@Produces("application/json")
@@ -231,14 +239,14 @@ public class InsightAuthorizationResource {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "edit the permission of user " + existingUserId + " on insight "
 				+ insightId + " of project " + projectId, user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
 						throw new IllegalAccessException(ADMINS_ONLY);
 					}
 					SecurityInsightUtils.editInsightUserPermission(user, existingUserId, existingUserType, projectId,
-							insightId, AccessPermissionEnum.require(newPermission), endDate);
+							insightId, AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -247,11 +255,19 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Edit user permission for insight, in bulk
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Changes many people's access to an insight.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
+	 *                a JSON list of rows with {@code userid}, {@code type} (the
+	 *                person's login type) and {@code permission} (optional, OWNER,
+	 *                EDIT or READ_ONLY; a row without it keeps the person's level),
+	 *                and {@code endDate} (optional, for everyone in
+	 *                {@code userpermissions}, an ISO date and time with a zone;
+	 *                missing keeps the end date each person has, and blank removes
+	 *                it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who may not change access to the insight
 	 */
 	@POST
 	@Produces("application/json")
@@ -260,7 +276,7 @@ public class InsightAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request,
 				"edit the permissions of users on insight " + insightId + " of project " + projectId, user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
@@ -269,7 +285,7 @@ public class InsightAuthorizationResource {
 
 					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireEach(requests);
+					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
 					SecurityInsightUtils.editInsightUserPermissions(user, projectId, insightId, requests, endDate);
 
 					Map<String, Object> ret = new HashMap<>();
@@ -428,11 +444,17 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Add user permissions in bulk to insight
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Gives many people access to an insight.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
+	 *                a JSON list of rows with {@code userid}, {@code type} (the
+	 *                person's login type) and {@code permission} (OWNER, EDIT or
+	 *                READ_ONLY), and {@code endDate} (optional, for everyone in
+	 *                {@code userpermissions}, an ISO date and time with a zone;
+	 *                missing or blank, the access never ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 when only admins may give it
 	 */
 	@POST
 	@Produces("application/json")
@@ -441,7 +463,7 @@ public class InsightAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "add users to insight " + insightId + " of project " + projectId,
 				user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
@@ -451,7 +473,7 @@ public class InsightAuthorizationResource {
 					// adding user permissions in bulk
 					List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireEach(permission);
+					AccessPermissionEnum.requireValidLevelNameOnEachRow(permission);
 					SecurityInsightUtils.addInsightUserPermissions(user, projectId, insightId, permission, endDate);
 
 					Map<String, Object> ret = new HashMap<>();
@@ -495,11 +517,19 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * approval of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Approves requests for access to an insight.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code insightId}, {@code requests}, a JSON
+	 *                list of rows with {@code requestid}, {@code userid},
+	 *                {@code type} (the person's login type) and {@code permission}
+	 *                (OWNER, EDIT or READ_ONLY), and {@code endDate} (optional, for
+	 *                everyone in {@code requests}, an ISO date and time with a
+	 *                zone; missing, the people with access keep the end date they
+	 *                have and the others get access that never ends; blank gives
+	 *                everyone access that never ends)
+	 * @return 200 when the requests are approved, 400 with the reason when they
+	 *         cannot be, and 403 for a user who may not approve them
 	 */
 	@POST
 	@Produces("application/json")
@@ -508,7 +538,7 @@ public class InsightAuthorizationResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request,
 				"approve requests for access to insight " + insightId + " of project " + projectId, user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
@@ -518,7 +548,7 @@ public class InsightAuthorizationResource {
 					// adding user permissions and updating user access requests in bulk
 					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
 					SecurityInsightUtils.approveInsightUserAccessRequests(user, projectId, insightId,
-							AccessPermissionEnum.requireEach(requests), endDate);
+							AccessPermissionEnum.requireValidLevelNameOnEachRow(requests), endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);

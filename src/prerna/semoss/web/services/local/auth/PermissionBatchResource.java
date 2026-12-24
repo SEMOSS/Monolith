@@ -90,10 +90,12 @@ public class PermissionBatchResource {
 
 	/**
 	 * Who can use a project or an engine now, or who is in or manages a custom
-	 * group, in the shape batches use, and what the signed in user may change.
+	 * group, in the shape batches use, and what the signed in user may change. Each
+	 * member of a group is returned with the date their membership ends.
 	 *
 	 * @param resourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
 	 *                     {@code TEAM_MANAGERS}
+	 * @param id           the id of the project, engine or custom group
 	 */
 	@GET
 	@Produces("application/json")
@@ -144,12 +146,17 @@ public class PermissionBatchResource {
 
 	/**
 	 * The people to copy from a project, engine or custom group into another, with
-	 * the access each has on both.
+	 * the access each has on both. Each member of a group is returned with the date
+	 * their membership ends.
 	 *
 	 * @param sourceResourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
 	 *                           {@code TEAM_MANAGERS}
+	 * @param sourceId           the id of the project, engine or custom group to
+	 *                           copy from
 	 * @param targetResourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
 	 *                           {@code TEAM_MANAGERS}
+	 * @param targetId           the id of the project, engine or custom group to
+	 *                           copy into
 	 */
 	@GET
 	@Produces("application/json")

@@ -230,10 +230,11 @@ class CatalogDependencyAuthorizationResourceTest {
 		Map<String, Object> outcome = Map.of("accessGranted", List.of("m1"));
 		try (Statics statics = new Statics()) {
 			statics.catalog.when(() -> SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "p1", "bob",
-					"NATIVE", "READ_ONLY", "2027-01-01")).thenReturn(outcome);
+					"NATIVE", "READ_ONLY", "2027-01-01T00:00:00+05:00")).thenReturn(outcome);
 
-			Response response = resource.propagateCatalogDependencyPermission(requestFor(user), form("id", "bob",
-					"type", "NATIVE", "catalogId", "p1", "permission", "READ_ONLY", "endDate", "2027-01-01"));
+			Response response = resource.propagateCatalogDependencyPermission(requestFor(user),
+					form("id", "bob", "type", "NATIVE", "catalogId", "p1", "permission", "READ_ONLY", "endDate",
+							"2027-01-01T00:00:00+05:00"));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("accessGranted", List.of("m1")), body(response));

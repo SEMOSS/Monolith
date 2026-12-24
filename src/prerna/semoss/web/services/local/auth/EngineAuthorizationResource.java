@@ -265,7 +265,7 @@ public class EngineAuthorizationResource {
 		String action = "read their permission on engine " + engine;
 		return ResourceUtility.respond(request, action, user -> {
 			AccessPermissionEnum level = SecurityEngineUtils.getCurrentUserEngineLevel(user, engine);
-			String permission = level == null ? null : level.getPermission();
+			String permission = level == null ? null : level.getLevelName();
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityEngineUtils.engineIsDiscoverable(engine)) {
@@ -315,16 +315,18 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Add a user to an engine. A model's usage limit is sent as {@code usageLimit}
-	 * (JSON, empty for no limit defined); without it the person gets no limit. Only
-	 * the model's owners give a limit.
+	 * Gives a person access to an engine. Only a model's owners give a usage limit.
 	 *
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code engineId}, {@code id} (the person), {@code type} (their
+	 *                login type; with none, the id's sole login is used),
+	 *                {@code permission} (OWNER, EDIT or READ_ONLY), {@code endDate}
+	 *                (optional, an ISO date and time with a zone; missing or blank,
+	 *                the access never ends) and {@code usageLimit} (optional, a
+	 *                model's usage limit as JSON; missing or empty, the person gets
+	 *                no limit)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who may not give it
 	 */
 	@POST
 	@Produces("application/json")
@@ -334,7 +336,7 @@ public class EngineAuthorizationResource {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
 		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request, "add user " + newUserId + " to engine " + engineId, user -> {
@@ -345,7 +347,7 @@ public class EngineAuthorizationResource {
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			String level = AccessPermissionEnum.require(permission);
+			String level = AccessPermissionEnum.requireValidLevelName(permission);
 			SecurityEngineUtils.addEngineUser(user, newUserId, newUserType, engineId, level, endDate,
 					SecurityModelUsageLimitUtils.readJson(usageLimit));
 			Map<String, Object> ret = new HashMap<>();
@@ -355,13 +357,20 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Add user permissions in bulk to a engine. Each row of {@code userpermissions}
-	 * can carry a model's usage limit as {@code usageLimit}, which only the model's
-	 * owners give; a row without it gives no limit.
+	 * Gives many people access to an engine. Only a model's owners give a usage
+	 * limit.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code engineId} and {@code userpermissions}, a JSON list of
+	 *                rows with {@code userid}, {@code type} (the person's login
+	 *                type; with none, the id's sole login is used),
+	 *                {@code permission} (OWNER, EDIT or READ_ONLY), and optionally
+	 *                {@code endDate} (an ISO date and time with a zone; a row
+	 *                without it gives access that never ends) and
+	 *                {@code usageLimit} (a model's usage limit; a row without it
+	 *                gives no limit)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who may not give access to the engine
 	 */
 	@POST
 	@Produces("application/json")
@@ -375,7 +384,7 @@ public class EngineAuthorizationResource {
 			}
 			// adding user permissions in bulk
 			List<Map<String, Object>> permission = AccessPermissionEnum
-					.requireEach(new Gson().fromJson(form.getFirst("userpermissions"), List.class));
+					.requireValidLevelNameOnEachRow(new Gson().fromJson(form.getFirst("userpermissions"), List.class));
 			// users picked from the Microsoft directory may not be in the security db yet
 			if (MicrosoftGraphUserLookup.isEnabled()) {
 				MicrosoftGraphUserLookup.addMissingUsers(user, permission);
@@ -390,17 +399,21 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Edit user permission for an engine. A model's usage limit is sent as
-	 * {@code usageLimit} (JSON, empty for no limit defined); a form without it,
-	 * such as a change of level only, leaves the limit as it is. Only the model's
-	 * owners change a limit.
+	 * Changes a person's access to an engine. Only a model's owners change a usage
+	 * limit.
 	 *
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code engineId}, {@code id} (the person), {@code type} (their
+	 *                login type; with none, the id's sole login is used),
+	 *                {@code permission} (optional, OWNER, EDIT or READ_ONLY;
+	 *                missing or blank keeps the level the person has),
+	 *                {@code endDate} (optional, an ISO date and time with a zone;
+	 *                missing keeps the end date the person has, and blank removes
+	 *                it, so the access never ends) and {@code usageLimit}
+	 *                (optional, a model's usage limit as JSON; missing keeps the
+	 *                limit the person has, and empty removes it)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who may not change it
 	 */
 	@POST
 	@Produces("application/json")
@@ -410,7 +423,7 @@ public class EngineAuthorizationResource {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
 		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 
 		// Whether the field was sent at all picks the save: an empty value removes
 		// the limit, and a form without the field keeps it
@@ -421,7 +434,7 @@ public class EngineAuthorizationResource {
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			String level = AccessPermissionEnum.require(newPermission);
+			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission);
 			if (usageLimitSent) {
 				SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId, level,
 						endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
@@ -436,15 +449,21 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Edit user permission for an engine, in bulk. Each row of
-	 * {@code userpermissions} can carry a model's usage limit as
-	 * {@code usageLimit}, which only the model's owners change; a row without it
-	 * keeps the person's limit, and a row whose {@code usageLimit} is null removes
-	 * it.
+	 * Changes many people's access to an engine. Only a model's owners change a
+	 * usage limit.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code engineId} and {@code userpermissions}, a JSON list of
+	 *                rows with {@code userid}, {@code type} (the person's login
+	 *                type; with none, the id's sole login is used), and optionally
+	 *                {@code permission} (OWNER, EDIT or READ_ONLY; a row without it
+	 *                keeps the person's level), {@code endDate} (an ISO date and
+	 *                time with a zone; a row without it keeps the person's end
+	 *                date, and null or blank removes it) and {@code usageLimit} (a
+	 *                model's usage limit; a row without it keeps the person's
+	 *                limit, and null removes it)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who may not change access to the engine
 	 */
 	@POST
 	@Produces("application/json")
@@ -458,7 +477,8 @@ public class EngineAuthorizationResource {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
-			SecurityEngineUtils.editEngineUserPermissions(user, engineId, AccessPermissionEnum.requireEach(requests));
+			SecurityEngineUtils.editEngineUserPermissions(user, engineId,
+					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests));
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -559,7 +579,11 @@ public class EngineAuthorizationResource {
 	 * @param form    {@code engineId}, {@code granteeEngineId},
 	 *                {@code granteeEngineType} (the grantee's catalog type,
 	 *                {@code PROJECT} for an app), {@code permission} (READ_ONLY or
-	 *                EDIT), and optionally {@code endDate} and {@code usageLimit}
+	 *                EDIT; missing or blank keeps the level the grantee has, and is
+	 *                refused when it has none), {@code endDate} (optional, an ISO
+	 *                date and time with a zone; missing keeps the end date the
+	 *                grantee has, and blank removes it, so the access never ends)
+	 *                and {@code usageLimit} (optional)
 	 * @return 200 when the permission is saved, 400 with the reason when it cannot
 	 *         be, and 403 for a user who is not an owner of the engine
 	 */
@@ -572,15 +596,14 @@ public class EngineAuthorizationResource {
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
 		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		boolean givesUsageLimit = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
-		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to engine "
-				+ engineId;
+		String action = "set the access of " + granteeEngineType + " " + granteeEngineId + " to engine " + engineId;
 		return ResourceUtility.respond(request, action, user -> {
 			// The owner check and the admin-only add setting are both applied when
 			// SecurityEngineUtils saves the change
-			String level = AccessPermissionEnum.require(permission);
+			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
 			if (givesUsageLimit) {
 				SecurityEngineUtils.setEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId,
 						level, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
@@ -742,11 +765,19 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * approval of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Approves requests for access to an engine.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code engineId}, {@code requests}, a JSON list of rows with
+	 *                {@code requestid}, {@code userid}, {@code type} (the person's
+	 *                login type) and {@code permission} (OWNER, EDIT or READ_ONLY),
+	 *                and {@code endDate} (optional, for everyone in
+	 *                {@code requests}, an ISO date and time with a zone; missing,
+	 *                the people with access keep the end date they have and the
+	 *                others get access that never ends; blank gives everyone access
+	 *                that never ends)
+	 * @return 200 when the requests are approved, 400 with the reason when they
+	 *         cannot be, and 403 for a user who may not approve them
 	 */
 	@POST
 	@Produces("application/json")
@@ -754,7 +785,7 @@ public class EngineAuthorizationResource {
 	public Response approveEngineUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		String endDate = null; // form.getFirst("endDate");
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "approve access requests for engine " + engineId, user -> {
 			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
@@ -762,7 +793,7 @@ public class EngineAuthorizationResource {
 			}
 			// adding user permissions and updating user access requests in bulk
 			List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
-			AccessPermissionEnum.requireEach(requests);
+			AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
 			SecurityEngineUtils.approveEngineUserAccessRequests(user, engineId, requests, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);

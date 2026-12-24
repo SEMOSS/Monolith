@@ -91,7 +91,7 @@ public class GroupEngineAuthorizationResource {
 					Integer permissionCode = SecurityGroupEngineUtils.getGroupDatabasePermission(groupToRead,
 							typeToRead, engineToRead);
 					String permission = permissionCode == null ? null
-							: AccessPermissionEnum.getPermissionValueById(permissionCode);
+							: AccessPermissionEnum.getLevelNameByIdOrReadOnly(permissionCode);
 
 					Map<String, String> ret = new HashMap<>();
 					ret.put("permission", permission);
@@ -115,14 +115,15 @@ public class GroupEngineAuthorizationResource {
 		String type = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(form.getFirst("type")));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request, "add group " + groupId + " to engine " + engineId, user -> {
 			String group = ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED);
 			String groupType = ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED);
 			String engine = ValueUtils.requireNonBlank(engineId, "The engineId cannot be null or empty");
-			String level = AccessPermissionEnum.require(ValueUtils.requireNonBlank(permission, PERMISSION_REQUIRED));
+			String level = AccessPermissionEnum
+					.requireValidLevelName(ValueUtils.requireNonBlank(permission, PERMISSION_REQUIRED));
 			if (usageLimitSent) {
 				SecurityGroupEngineUtils.addEngineGroupPermission(user, group, groupType, engine, level, endDate,
 						SecurityModelUsageLimitUtils.readJson(usageLimit));
@@ -137,11 +138,17 @@ public class GroupEngineAuthorizationResource {
 	}
 
 	/**
-	 * Edit group permission for an app
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Changes the access a group has to an engine.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code groupId}, {@code type} (the group's type),
+	 *                {@code appId} (the engine), {@code permission} (optional,
+	 *                OWNER, EDIT or READ_ONLY; missing or blank keeps the level the
+	 *                group has) and {@code endDate} (optional, an ISO date and time
+	 *                with a zone; missing keeps the end date the group has, and
+	 *                blank removes it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who is not an owner of the engine
 	 */
 	@POST
 	@Produces("application/json")
@@ -151,16 +158,14 @@ public class GroupEngineAuthorizationResource {
 		String type = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(form.getFirst("type")));
 		String appId = WebUtility.inputSanitizer(form.getFirst("appId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "edit the permission of group " + groupId + " on engine " + appId,
 				user -> {
 					SecurityGroupEngineUtils.editDatabaseGroupPermission(user,
 							ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED),
 							ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
 							ValueUtils.requireNonBlank(appId, APP_ID_REQUIRED),
-							AccessPermissionEnum.require(
-									ValueUtils.requireNonBlank(newPermission, PERMISSION_REQUIRED)),
-							endDate);
+							AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
