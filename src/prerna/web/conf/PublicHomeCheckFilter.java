@@ -31,6 +31,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -55,15 +56,20 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectPortalsHelper;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.git.ProjectSpace;
 import prerna.web.services.util.WebUtility;
 
 public class PublicHomeCheckFilter implements Filter {
 
 	private static final Logger classLogger = LogManager.getLogger(PublicHomeCheckFilter.class);
+
+	/** Between the project id and the branch name in the address of a preview. */
+	private static final String BRANCHES_PATH = "/branches/";
 
 	private static final String PUBLISH_PORTAL_OPERATION = "publish portal";
 
@@ -115,6 +121,14 @@ public class PublicHomeCheckFilter implements Filter {
 		// Security checks
 		if (!performSecurityChecks(projectId, session, request, response)) {
 			return; // Access denied
+		}
+
+		// the container has decoded this path and taken any ".." out of it
+		String branchPrefix = "/" + publicHomeFolder + "/" + projectId + BRANCHES_PATH;
+		String path = request.getServletPath();
+		if (path != null && path.startsWith(branchPrefix)) {
+			serveBranchPreview(projectId, path.substring(branchPrefix.length()), session, context, request, response);
+			return;
 		}
 
 		try (PlatformOperation operation = PlatformOperation.begin(PUBLISH_PORTAL_OPERATION)) {
@@ -173,6 +187,65 @@ public class PublicHomeCheckFilter implements Filter {
 		}
 
 		handleExistingPublish(project, fullUrl, publicHomeFolder, request, response, arg2, realPath, context);
+	}
+
+	/**
+	 * Serves a page of a branch that is not published, straight from the branch's
+	 * folder, to users who can edit the project. The address is
+	 * {@code <projectId>/branches/<branch>/portals/<file>}.
+	 *
+	 * @param projectId the project
+	 * @param rest      the address after {@code branches/}
+	 * @param session   the visitor's session, or null when they have none
+	 * @param context   the servlet context
+	 * @param request   the request
+	 * @param response  the response
+	 * @throws IOException when the file cannot be written to the response
+	 */
+	private void serveBranchPreview(String projectId, String rest, HttpSession session, ServletContext context,
+			HttpServletRequest request, HttpServletResponse response) throws IOException {
+		User user = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
+		if (user == null || !SecurityProjectUtils.userCanEditProject(user, projectId)) {
+			prerna.usertracking.UserAuditTrailUtils.recordFailure(user, AuditEventType.PROJECT_VIEW,
+					AuditTargetType.PROJECT, projectId, new IllegalAccessException("Branch preview denied"), 403);
+			sendError(request, response, HttpServletResponse.SC_FORBIDDEN,
+					"Only people who can edit this project can preview its branches.");
+			return;
+		}
+
+		String portals = "/" + Constants.PORTALS_FOLDER + "/";
+		int at = rest.indexOf(portals);
+		if (at < 0) {
+			sendError(request, response, 404, "Could not find the requested resource");
+			return;
+		}
+		File file;
+		ProjectSpace space;
+		try {
+			space = ProjectSpace.parse(projectId + "::" + rest.substring(0, at));
+			Path pages = Paths.get(space.assetsFolder(), Constants.PORTALS_FOLDER).toRealPath();
+			file = WebUtility.resolveWithin(pages, rest.substring(at + portals.length())).toFile();
+			if (file.isDirectory()) {
+				file = WebUtility.resolveWithin(pages, pages.relativize(file.toPath().resolve("index.html")).toString())
+						.toFile();
+			}
+		} catch (IOException | IllegalArgumentException | SecurityException e) {
+			sendError(request, response, 404, "Could not find the requested resource");
+			return;
+		}
+		if (!file.isFile()) {
+			sendError(request, response, 404, "Could not find the requested resource");
+			return;
+		}
+
+		if (file.getName().equals("index.html")) {
+			byte[] page = ProjectPortalsHelper.previewIndexHtml(file, space).getBytes(StandardCharsets.UTF_8);
+			response.setContentType("text/html; charset=UTF-8");
+			response.setContentLengthLong(page.length);
+			response.getOutputStream().write(page);
+			return;
+		}
+		serveFileWithHeaders(file, context, request, response);
 	}
 
 	/**
