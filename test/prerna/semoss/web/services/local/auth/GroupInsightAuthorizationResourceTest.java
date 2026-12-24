@@ -78,7 +78,7 @@ class GroupInsightAuthorizationResourceTest {
 			Response response = resource.getGroupInsightPermission(requestFor(user), "Sales", "CUSTOM", "p1", "i1");
 
 			assertEquals(200, response.getStatus());
-			assertEquals(Map.of("permission", AccessPermissionEnum.READ_ONLY.getPermission()), body(response));
+			assertEquals(Map.of("permission", AccessPermissionEnum.READ_ONLY.getLevelName()), body(response));
 		}
 	}
 
@@ -114,14 +114,14 @@ class GroupInsightAuthorizationResourceTest {
 	void addsAGroupToTheInsightWithItsProviderLabel() throws Exception {
 		User user = signedIn("alice");
 		MultivaluedMap<String, String> form = form("groupId", "Sales", "type", "ms", "projectId", "p1", "insightId",
-				"i1", "permission", "EDIT", "endDate", "2027-01-01");
+				"i1", "permission", "EDIT", "endDate", "2027-01-01T00:00:00+05:00");
 		try (Statics statics = new Statics()) {
 			Response response = resource.addGroupInsightPermission(requestFor(user), form);
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
 			statics.groups.verify(() -> SecurityGroupInsightsUtils.addInsightGroupPermission(user, "Sales",
-					"MICROSOFT", "p1", "i1", "EDIT", "2027-01-01"));
+					"MICROSOFT", "p1", "i1", "EDIT", "2027-01-01T00:00:00+05:00"));
 		}
 	}
 
@@ -161,11 +161,25 @@ class GroupInsightAuthorizationResourceTest {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
 			Response response = resource.editGroupInsightPermission(requestFor(user), form("groupId", "Sales", "type",
-					"CUSTOM", "projectId", "p1", "insightId", "i1", "permission", "READ_ONLY", "endDate", "2027-01-01"));
+					"CUSTOM", "projectId", "p1", "insightId", "i1", "permission", "READ_ONLY", "endDate",
+					"2027-01-01T00:00:00+05:00"));
 
 			assertEquals(200, response.getStatus());
 			statics.groups.verify(() -> SecurityGroupInsightsUtils.editInsightGroupPermission(user, "Sales", "CUSTOM",
-					"p1", "i1", "READ_ONLY", "2027-01-01"));
+					"p1", "i1", "READ_ONLY", "2027-01-01T00:00:00+05:00"));
+		}
+	}
+
+	@Test
+	void anEditPassesOnABlankEndDateSoItIsRemoved() throws Exception {
+		User user = signedIn("alice");
+		try (Statics statics = new Statics()) {
+			Response response = resource.editGroupInsightPermission(requestFor(user), form("groupId", "Sales", "type",
+					"CUSTOM", "projectId", "p1", "insightId", "i1", "permission", "READ_ONLY", "endDate", " "));
+
+			assertEquals(200, response.getStatus());
+			statics.groups.verify(() -> SecurityGroupInsightsUtils.editInsightGroupPermission(user, "Sales", "CUSTOM",
+					"p1", "i1", "READ_ONLY", ""));
 		}
 	}
 

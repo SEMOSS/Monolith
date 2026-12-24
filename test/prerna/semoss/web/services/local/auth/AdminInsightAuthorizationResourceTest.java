@@ -39,6 +39,7 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -74,6 +75,9 @@ import prerna.util.Constants;
 import prerna.util.Utility;
 
 class AdminInsightAuthorizationResourceTest {
+
+	/** An end date with an offset, whose + the endpoints must keep */
+	private static final String END_DATE = "2030-01-31T23:59:59+05:00";
 
 	@FunctionalInterface
 	interface Endpoint {
@@ -174,7 +178,7 @@ class AdminInsightAuthorizationResourceTest {
 	}
 
 	static Stream<Arguments> unknownLevels() {
-		List<Named<LevelWrite>> writes = List.of(
+		List<Named<LevelWrite>> gives = List.of(
 				write("addInsightUserPermission",
 						(r, q, l) -> r.addInsightUserPermission(q,
 								form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", l))),
@@ -186,12 +190,6 @@ class AdminInsightAuthorizationResourceTest {
 								form("projectId", "p1", "insightId", "i1", "permission", l))),
 				write("addAllUsers",
 						(r, q, l) -> r.addAllUsers(q, form("projectId", "p1", "insightId", "i1", "permission", l))),
-				write("editInsightUserPermission",
-						(r, q, l) -> r.editInsightUserPermission(q,
-								form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", l))),
-				write("editInsightUserPermissions",
-						(r, q, l) -> r.editInsightUserPermissions(q,
-								form("projectId", "p1", "insightId", "i1", "userpermissions", rows(l)))),
 				write("updateInsightUserPermissions",
 						(r, q, l) -> r.updateAppUserPermissions(q,
 								form("projectId", "p1", "insightId", "i1", "permission", l))),
@@ -200,8 +198,19 @@ class AdminInsightAuthorizationResourceTest {
 								form("projectId", "p1", "insightId", "i1", "userpermissions", rows(l)))),
 				write("approveInsightUserAccessRequest", (r, q, l) -> r.approveInsightUserAccessRequest(q,
 						form("projectId", "p1", "insightId", "i1", "requests", rows(l)))));
-		return writes.stream()
-				.flatMap(write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level)));
+		// an edit that sends no level keeps the one there is, so only an unknown one is
+		// refused
+		List<Named<LevelWrite>> edits = List.of(
+				write("editInsightUserPermission",
+						(r, q, l) -> r.editInsightUserPermission(q,
+								form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", l))),
+				write("editInsightUserPermissions", (r, q, l) -> r.editInsightUserPermissions(q,
+						form("projectId", "p1", "insightId", "i1", "userpermissions", rows(l)))));
+		return Stream.concat(
+				gives.stream().flatMap(
+						write -> Stream.of(null, "", "OWNR", "7", "admin").map(level -> Arguments.of(write, level))),
+				edits.stream()
+						.flatMap(write -> Stream.of("OWNR", "7", "admin").map(level -> Arguments.of(write, level))));
 	}
 
 	@ParameterizedTest
@@ -226,6 +235,97 @@ class AdminInsightAuthorizationResourceTest {
 			assertEquals(200, response.getStatus());
 			verify(f.utils).editInsightUserPermission("u1", null, "p1", "i1", "OWNER", f.user, null);
 		}
+	}
+
+	@FunctionalInterface
+	interface EndDateWrite {
+		Response call(AdminInsightAuthorizationResource resource, HttpServletRequest request, String endDate)
+				throws Exception;
+	}
+
+	private static Named<EndDateWrite> endDateWrite(String name, EndDateWrite call) {
+		return Named.of(name, call);
+	}
+
+	/** The endpoints that give access or change everyone's, with an end date */
+	static Stream<Named<EndDateWrite>> endDateWrites() {
+		return Stream.of(
+				endDateWrite("addInsightUserPermission",
+						(r, q, d) -> r.addInsightUserPermission(q,
+								form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate",
+										d))),
+				endDateWrite("grantAllProjectInsights",
+						(r, q, d) -> r.grantAllProjectInsights(q,
+								form("projectId", "p1", "userId", "u1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("grantNewUsersInsightAccess",
+						(r, q, d) -> r.grantNewUsersInsightAccess(q,
+								form("projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("addAllUsers",
+						(r, q, d) -> r.addAllUsers(q,
+								form("projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("updateInsightUserPermissions",
+						(r, q, d) -> r.updateAppUserPermissions(q,
+								form("projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate", d))),
+				endDateWrite("addInsightUserPermissions", (r, q, d) -> r.addInsightUserPermissions(q,
+						form("projectId", "p1", "insightId", "i1", "userpermissions", rows("EDIT"), "endDate", d))));
+	}
+
+	/**
+	 * The endpoints that edit the access of people they name, or approve their
+	 * access requests, with an end date
+	 */
+	static Stream<Named<EndDateWrite>> endDateEdits() {
+		return Stream.of(
+				endDateWrite("editInsightUserPermission",
+						(r, q, d) -> r.editInsightUserPermission(q,
+								form("id", "u1", "projectId", "p1", "insightId", "i1", "permission", "EDIT", "endDate",
+										d))),
+				endDateWrite("editInsightUserPermissions",
+						(r, q, d) -> r.editInsightUserPermissions(q,
+								form("projectId", "p1", "insightId", "i1", "userpermissions", rows("EDIT"), "endDate",
+										d))),
+				endDateWrite("approveInsightUserAccessRequest", (r, q, d) -> r.approveInsightUserAccessRequest(q,
+						form("projectId", "p1", "insightId", "i1", "requests", rows("EDIT"), "endDate", d))));
+	}
+
+	@ParameterizedTest
+	@MethodSource({ "endDateWrites", "endDateEdits" })
+	void savesTheEndDateItIsSent(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminInsightAuthorizationResource(), f.request, END_DATE));
+
+			assertEquals(1, savesWith(f.utils, END_DATE));
+		}
+	}
+
+	@ParameterizedTest
+	@MethodSource("endDateWrites")
+	void readsABlankEndDateAsNone(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminInsightAuthorizationResource(), f.request, " "));
+
+			assertEquals(1, Mockito.mockingDetails(f.utils).getInvocations().size());
+			assertEquals(0, savesWith(f.utils, " "));
+			assertEquals(0, savesWith(f.utils, ""));
+		}
+	}
+
+	@ParameterizedTest
+	@MethodSource("endDateEdits")
+	void anEditPassesOnABlankEndDateSoItIsRemoved(EndDateWrite write) throws Exception {
+		try (Fixture f = Fixture.asAdmin()) {
+			assertSuccess(write.call(new AdminInsightAuthorizationResource(), f.request, " "));
+
+			assertEquals(1, savesWith(f.utils, ""));
+		}
+	}
+
+	/**
+	 * Counts the calls to the admin utilities that were given the end date.
+	 */
+	private static long savesWith(SecurityAdminUtils utils, String endDate) {
+		return Mockito.mockingDetails(utils).getInvocations().stream()
+				.filter(call -> Arrays.asList(call.getArguments()).contains(endDate)).count();
 	}
 
 	static Stream<Named<Endpoint>> endpoints() {
@@ -400,7 +500,7 @@ class AdminInsightAuthorizationResourceTest {
 					form("projectId", "p1", "userId", "u1", "permission", "READ_ONLY"));
 
 			assertSuccess(response);
-			verify(f.utils).grantAllProjectInsights("p1", "u1", null, "READ_ONLY", f.user);
+			verify(f.utils).grantAllProjectInsights("p1", "u1", null, "READ_ONLY", f.user, null);
 		}
 	}
 

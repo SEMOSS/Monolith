@@ -178,6 +178,11 @@ These endpoints read and set limits that are not part of a grant. Requests witho
 | `POST /Monolith/api/auth/admin/modelUsage/setPlatformDefault` | Form `usageLimit`, empty to remove it; answers as the read | Admins |
 | `GET /Monolith/api/auth/admin/modelUsage/getTeamTotal` | `groupId`, `type`; `{"usageLimit"}`: the team's total across all models | Admins |
 | `POST /Monolith/api/auth/admin/modelUsage/setTeamTotal` | Form `groupId`, `type`, `usageLimit`, empty to remove it; answers as the read | Admins |
+| `GET /Monolith/api/auth/group/getTeamTotal` | `groupId`; `{"usageLimit"}`: a custom team's total across all models | The team's managers |
+
+The endpoints that edit access (`edit...UserPermission(s)` for projects, engines and insights, `editGroup...Permission` for teams, and `setEngineGranteePermission` and `setProjectGranteePermission` for apps and engines, under `/Monolith/api/auth` and `/Monolith/api/auth/admin`) take `permission`, `endDate` or both (the team endpoints under `/admin` take the level's number, 1 to 3). The one left out stays as it is, and an empty `endDate` removes the end date. A request with neither, and no `usageLimit`, gets `400`. An engine's bulk edit reads both from each row of `userpermissions`; a project's or an insight's reads `permission` from each row and one `endDate` for all of them from the form. An `endDate` is an ISO date and time with a zone, in the future. An Author's (`OWNER`) access never ends, so an `endDate` with that permission, or for a person or a team that has it, gets `400`, and making someone an Author removes the end date they have.
+
+A `CHANGE` in a [permission batch](../src/prerna/semoss/web/services/local/auth/PermissionBatchResource.java) works the same way: `to` holds only what changes, what it leaves out stays as it is, and `"endDate": null` or `"usageLimit": null` removes that one.
 
 Limits on grants are set through [permission batches](../src/prerna/semoss/web/services/local/auth/PermissionBatchResource.java) (`usageLimit` on a grant) and through these endpoints:
 

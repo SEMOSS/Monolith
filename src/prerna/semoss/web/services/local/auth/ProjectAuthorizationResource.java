@@ -242,7 +242,7 @@ public class ProjectAuthorizationResource {
 		String action = "read their permission on project " + project;
 		return ResourceUtility.respond(request, action, user -> {
 			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, project);
-			String permission = level == null ? null : level.getPermission();
+			String permission = level == null ? null : level.getLevelName();
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityProjectUtils.projectIsDiscoverable(project)) {
@@ -291,14 +291,16 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Add a user to an app
-	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
+	 * Gives a person access to a project.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
+	 *                (their login type; with none, the id's sole login is used),
+	 *                {@code permission} (OWNER, EDIT or READ_ONLY) and
+	 *                {@code endDate} (optional, an ISO date and time with a zone;
+	 *                missing or blank, the access never ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who may not give it
 	 */
 	@POST
 	@Produces("application/json")
@@ -308,7 +310,7 @@ public class ProjectAuthorizationResource {
 		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "add user " + newUserId + " to project " + projectId, user -> {
 			// SecurityProjectUtils leaves the admin-only add setting to its
 			// endpoints, so it is checked here, by the project's type; the user's own
@@ -317,7 +319,7 @@ public class ProjectAuthorizationResource {
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			String level = AccessPermissionEnum.require(permission);
+			String level = AccessPermissionEnum.requireValidLevelName(permission);
 			SecurityProjectUtils.addProjectUser(user, newUserId, newUserType, projectId, level, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -326,14 +328,19 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Edit user permission for a project
-	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
+	 * Changes a person's access to a project.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
+	 *                (their login type; with none, the id's sole login is used),
+	 *                {@code permission} (optional, OWNER, EDIT or READ_ONLY;
+	 *                missing or blank keeps the level the person has) and
+	 *                {@code endDate} (optional, an ISO date and time with a zone;
+	 *                missing keeps the end date the person has, and blank removes
+	 *                it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 when the user may not change it or the person has no
+	 *         access
 	 */
 	@POST
 	@Produces("application/json")
@@ -344,14 +351,14 @@ public class ProjectAuthorizationResource {
 		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "edit user " + existingUserId + " on project " + projectId, user -> {
 			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			SecurityProjectUtils.editProjectUserPermission(user, existingUserId, existingUserType, projectId,
-					AccessPermissionEnum.require(newPermission), endDate);
+					AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -359,11 +366,19 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Edit user permission for project, in bulk
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Changes many people's access to a project.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
+	 *                rows with {@code userid}, {@code type} (the person's login
+	 *                type) and {@code permission} (optional, OWNER, EDIT or
+	 *                READ_ONLY; a row without it keeps the person's level), and
+	 *                {@code endDate} (optional, for everyone in
+	 *                {@code userpermissions}, an ISO date and time with a zone;
+	 *                missing keeps the end date each person has, and blank removes
+	 *                it, so the access never ends)
+	 * @return 200 when the access is changed, 400 with the reason when it cannot
+	 *         be, and 403 for a user who may not change access to the project
 	 */
 	@POST
 	@Produces("application/json")
@@ -371,14 +386,14 @@ public class ProjectAuthorizationResource {
 	public Response editProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "edit user permissions on project " + projectId, user -> {
 			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
-			AccessPermissionEnum.requireEach(requests);
+			AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
 			SecurityProjectUtils.editProjectUserPermissions(user, projectId, requests, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -597,11 +612,19 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * approval of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Approves requests for access to a project.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code requests}, a JSON list of rows with
+	 *                {@code requestid}, {@code userid}, {@code type} (the person's
+	 *                login type) and {@code permission} (OWNER, EDIT or READ_ONLY),
+	 *                and {@code endDate} (optional, for everyone in
+	 *                {@code requests}, an ISO date and time with a zone; missing,
+	 *                the people with access keep the end date they have and the
+	 *                others get access that never ends; blank gives everyone access
+	 *                that never ends)
+	 * @return 200 when the requests are approved, 400 with the reason when they
+	 *         cannot be, and 403 for a user who may not approve them
 	 */
 	@POST
 	@Produces("application/json")
@@ -609,7 +632,7 @@ public class ProjectAuthorizationResource {
 	public Response approveProjectUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "approve access requests for project " + projectId, user -> {
 			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
@@ -617,7 +640,7 @@ public class ProjectAuthorizationResource {
 			}
 			// adding user permissions and updating user access requests in bulk
 			List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
-			AccessPermissionEnum.requireEach(requests);
+			AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
 			SecurityProjectUtils.approveProjectUserAccessRequests(user, projectId, requests, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -654,11 +677,17 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Add user permissions in bulk to a project
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Gives many people access to a project.
+	 *
+	 * @param request the request, whose session holds the user
+	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
+	 *                rows with {@code userid}, {@code type} (the person's login
+	 *                type) and {@code permission} (OWNER, EDIT or READ_ONLY), and
+	 *                {@code endDate} (optional, for everyone in
+	 *                {@code userpermissions}, an ISO date and time with a zone;
+	 *                missing or blank, the access never ends)
+	 * @return 200 when the access is given, 400 with the reason when it cannot be,
+	 *         and 403 for a user who may not give access to the project
 	 */
 	@POST
 	@Produces("application/json")
@@ -666,7 +695,7 @@ public class ProjectAuthorizationResource {
 	public Response addProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respond(request, "add users to project " + projectId, user -> {
 			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
@@ -674,7 +703,7 @@ public class ProjectAuthorizationResource {
 			}
 			// adding user permissions in bulk
 			List<Map<String, String>> permission = AccessPermissionEnum
-					.requireEach(new Gson().fromJson(form.getFirst("userpermissions"), List.class));
+					.requireValidLevelNameOnEachRow(new Gson().fromJson(form.getFirst("userpermissions"), List.class));
 			// users picked from the Microsoft directory may not be in the security db yet
 			if (MicrosoftGraphUserLookup.isEnabled()) {
 				MicrosoftGraphUserLookup.addMissingUsers(user, permission);
@@ -748,8 +777,11 @@ public class ProjectAuthorizationResource {
 	 * @param request the request, whose session holds the user
 	 * @param form    {@code projectId}, {@code granteeEngineId},
 	 *                {@code granteeEngineType} ({@code PROJECT}),
-	 *                {@code permission} (READ_ONLY or EDIT), and optionally
-	 *                {@code endDate}
+	 *                {@code permission} (READ_ONLY or EDIT; missing or blank keeps
+	 *                the level the grantee has, and is refused when it has none)
+	 *                and {@code endDate} (optional, an ISO date and time with a
+	 *                zone; missing keeps the end date the grantee has, and blank
+	 *                removes it, so the access never ends)
 	 * @return 200 when the permission is saved, 400 with the reason when it cannot
 	 *         be, and 403 for a user who is not an owner of the project
 	 */
@@ -762,13 +794,12 @@ public class ProjectAuthorizationResource {
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
 		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
-		String action = "give " + granteeEngineType + " " + granteeEngineId + " " + permission + " access to project "
-				+ projectId;
+		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String action = "set the access of " + granteeEngineType + " " + granteeEngineId + " to project " + projectId;
 		return ResourceUtility.respond(request, action, user -> {
 			// The owner check and the admin-only add setting are both applied when
 			// SecurityProjectUtils saves the change
-			String level = AccessPermissionEnum.require(permission);
+			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
 			SecurityProjectUtils.setProjectGranteePermission(user, granteeEngineId, granteeEngineType, projectId, level,
 					endDate);
 			Map<String, Object> ret = new HashMap<>();
