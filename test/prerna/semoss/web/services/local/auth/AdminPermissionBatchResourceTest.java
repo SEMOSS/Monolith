@@ -159,8 +159,8 @@ class AdminPermissionBatchResourceTest {
 				endpoint("getPermissionsToCopy", (r, q) -> r.getPermissionsToCopy(q, "PROJECT", "p1", "PROJECT", "p2")),
 				endpoint("getEffectivePermissions", (r, q) -> r.getEffectivePermissions(q, "ENGINE", "e1")),
 				endpoint("getUsageLimitPath", (r, q) -> r.getUsageLimitPath(q, "e1", "u1", "NATIVE")),
-				endpoint("getAllGranteePermissions",
-						(r, q) -> r.getAllGranteePermissions(q, null, null, null, null, null, 0, 0)));
+				endpoint("getAllDelegatedPermissions",
+						(r, q) -> r.getAllDelegatedPermissions(q, null, null, null, null, null, 0, 0)));
 	}
 
 	@ParameterizedTest
@@ -281,13 +281,13 @@ class AdminPermissionBatchResourceTest {
 	void listsEveryPermissionEnginesAndProjectsGiveInAdminMode() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
 			f.batches
-					.when(() -> SecurityAccessPermissionBatchUtils.getAllGranteePermissions(eq(f.utils), eq(f.user),
+					.when(() -> SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(eq(f.utils), eq(f.user),
 							argThat(query -> "claims".equals(query.search()) && "PROJECT".equals(query.targetKind())
 									&& "SKILL".equals(query.targetType()) && "PROJECT".equals(query.granteeKind())
 									&& query.granteeType() == null && query.limit() == 25 && query.offset() == 50)))
 					.thenReturn(Map.of("grants", List.of(), "total", 0));
 
-			Response response = new AdminPermissionBatchResource().getAllGranteePermissions(f.request, "claims",
+			Response response = new AdminPermissionBatchResource().getAllDelegatedPermissions(f.request, "claims",
 					"PROJECT", "SKILL", "PROJECT", null, 25, 50);
 
 			assertEquals(200, response.getStatus());

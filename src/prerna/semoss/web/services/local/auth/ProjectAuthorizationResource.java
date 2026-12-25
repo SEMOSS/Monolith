@@ -73,9 +73,23 @@ public class ProjectAuthorizationResource {
 
 	/**
 	 * Get the projects the user has access to
-	 * 
-	 * @param request
-	 * @return
+	 *
+	 * @param request             the request, whose session holds the signed in
+	 *                            user
+	 * @param projectFilter       keep only these project ids; null or empty for
+	 *                            every project
+	 * @param searchTerm          keep only the projects whose id, name, or display
+	 *                            name matches; null or blank for no search
+	 * @param limit               the most projects to return, or null for no limit
+	 * @param offset              how many projects to skip, or null for none
+	 * @param favoritesOnly       true to keep only the favorites of the user
+	 * @param metaKeys            the metadata keys to add to each project; null or
+	 *                            empty for all of them, and markdown is never added
+	 * @param noMeta              true to leave the metadata out
+	 * @param includeUserTracking has no effect; projects are listed the same with
+	 *                            or without it
+	 * @return the response: one map per project, with its details and metadata, and
+	 *         the user's level on it
 	 */
 	@GET
 	@Produces("application/json")
@@ -152,6 +166,17 @@ public class ProjectAuthorizationResource {
 		});
 	}
 
+	/**
+	 * Lists the projects the user has access to, with the filters sent as a form.
+	 * It takes a filter on metadata, {@code metaFilters}, as a JSON object of
+	 * metadata keys and values.
+	 *
+	 * @param request the request, whose session holds the signed in user and whose
+	 *                form holds the filters: filterWord, limit, offset, projectId,
+	 *                metaKeys, metaFilters, noMeta and userT
+	 * @return the response: one map per project, with its details and metadata, and
+	 *         the user's level on it
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("getProjects")
@@ -227,11 +252,15 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Get the user app permission level
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Gets the signed in user's current level on a project, which they have
+	 * directly, through a team or because it is public.
+	 *
+	 * @param request    the request, whose session holds the signed in user
+	 * @param projectId  the project
+	 * @param searchTerm not used
+	 * @return the response: the level's name as {@code permission}, or {@code
+	 *         DISCOVERABLE} when the user has none and the project is discoverable;
+	 *         an error when neither is so
 	 */
 	@GET
 	@Produces("application/json")
@@ -260,10 +289,18 @@ public class ProjectAuthorizationResource {
 
 	/**
 	 * Get the project users and their permissions
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 *
+	 * @param request    the request, whose session holds the signed in user
+	 * @param projectId  the project
+	 * @param userId     used as the search text when there is no {@code searchTerm}
+	 * @param searchTerm text to find in the id, name, username or email; null or
+	 *                   blank for no search
+	 * @param permission the level to keep, by name; null or blank for every level,
+	 *                   and a name that is not a level is read as Read-Only
+	 * @param limit      the most people to return, or 0 or less for all
+	 * @param offset     the people to skip, or 0 or less for none
+	 * @return the response: a page of the people as {@code members}, and how many
+	 *         match in all as {@code totalMembers}
 	 */
 	@GET
 	@Produces("application/json")
@@ -403,13 +440,13 @@ public class ProjectAuthorizationResource {
 
 	/**
 	 * Remove user permission for an app
-	 * 
+	 *
 	 * The person is {@code id}, with their login type as {@code type}; with no
 	 * type, the id's sole login is used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code id}, {@code type} and {@code projectId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -494,11 +531,14 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Get the app as being global (read only) for the entire semoss instance
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Sets whether a project is public, which lets everyone on this SEMOSS instance
+	 * read it. Only an owner of the project can, and the catalog settings can limit
+	 * it to admins. A Digital Twin cannot be made public.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and {@code public} as true to make it
+	 *                public; anything else makes it private
+	 * @return the response, with {@code success} as true
 	 */
 	@POST
 	@Produces("application/json")
@@ -520,11 +560,15 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Set the project as being discoverable for the entire semoss instance
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Sets whether a project is discoverable, which lets people on this SEMOSS
+	 * instance with no access see it and ask for access. Only an owner of the
+	 * project can, and the catalog settings can limit it to admins. A Digital Twin
+	 * cannot be made discoverable.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and {@code discoverable} as true to make it
+	 *                discoverable; anything else makes it not discoverable
+	 * @return the response, with {@code success} as true
 	 */
 	@POST
 	@Produces("application/json")
@@ -546,11 +590,13 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Set the app visibility for the user to be seen
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Shows or hides a project in the signed in user's own list. Nobody else's list
+	 * changes.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and {@code visibility} as true to show it;
+	 *                anything else hides it
+	 * @return the response: true when the choice was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -566,11 +612,13 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * Set the app as favorited by the user
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Adds a project to the favorites of the signed in user, or takes it out of
+	 * them.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and {@code isFavorite} as true to add it;
+	 *                anything else takes it out
+	 * @return the response: true when the choice was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -587,10 +635,20 @@ public class ProjectAuthorizationResource {
 
 	/**
 	 * Get users with no access to a given app
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 *
+	 * @param request       the request, whose session holds the signed in user
+	 * @param projectId     the project
+	 * @param searchTerm    text to find in the id, name, username or email; null or
+	 *                      blank for no search
+	 * @param limit         the most people to return, or 0 or less for all; in the
+	 *                      Microsoft directory, the page size
+	 * @param offset        the people to skip; in the Microsoft directory, 0 starts
+	 *                      the search and anything else continues it
+	 * @param msGraphLookup whether to search the Microsoft directory instead of the
+	 *                      accounts in SEMOSS; null or blank searches it when it is
+	 *                      available, and a server without it searches the accounts
+	 * @return the response: a row for each person with no access, with their id,
+	 *         login type, username, name and email
 	 */
 	@GET
 	@Produces("application/json")
@@ -649,11 +707,13 @@ public class ProjectAuthorizationResource {
 	}
 
 	/**
-	 * deny of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Denies requests for access to a project. Only an owner of the project can,
+	 * and the catalog settings can limit it to admins.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and the ids of the requests as a JSON list
+	 *                in {@code requestids}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -718,14 +778,14 @@ public class ProjectAuthorizationResource {
 
 	/**
 	 * Remove user permissions for an project, in bulk
-	 * 
+	 *
 	 * {@code ids} lists the people, each a user id or an object with an {@code id}
 	 * and a {@code type}, their login type; with no type, the id's sole login is
 	 * used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code ids} as a JSON list, and {@code projectId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -760,12 +820,12 @@ public class ProjectAuthorizationResource {
 	 */
 	@GET
 	@Produces("application/json")
-	@Path("getProjectGranteePermissions")
-	public Response getProjectGranteePermissions(@Context HttpServletRequest request,
+	@Path("getProjectDelegatedPermissions")
+	public Response getProjectDelegatedPermissions(@Context HttpServletRequest request,
 			@QueryParam("projectId") String projectId) {
 		String id = WebUtility.inputSanitizer(projectId);
 		return ResourceUtility.respond(request, "list the apps and engines project " + id + " gives a permission to",
-				user -> SecurityProjectUtils.getProjectGranteePermissions(user, id));
+				user -> SecurityProjectUtils.getProjectDelegatedPermissions(user, id));
 	}
 
 	/**
@@ -787,8 +847,8 @@ public class ProjectAuthorizationResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("setProjectGranteePermission")
-	public Response setProjectGranteePermission(@Context HttpServletRequest request,
+	@Path("setProjectDelegatedPermission")
+	public Response setProjectDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -800,8 +860,8 @@ public class ProjectAuthorizationResource {
 			// The owner check and the admin-only add setting are both applied when
 			// SecurityProjectUtils saves the change
 			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
-			SecurityProjectUtils.setProjectGranteePermission(user, granteeEngineId, granteeEngineType, projectId, level,
-					endDate);
+			SecurityProjectUtils.setProjectDelegatedPermission(user, granteeEngineId, granteeEngineType, projectId,
+					level, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -820,8 +880,8 @@ public class ProjectAuthorizationResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("removeProjectGranteePermission")
-	public Response removeProjectGranteePermission(@Context HttpServletRequest request,
+	@Path("removeProjectDelegatedPermission")
+	public Response removeProjectDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -829,7 +889,7 @@ public class ProjectAuthorizationResource {
 		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to project "
 				+ projectId;
 		return ResourceUtility.respond(request, action, user -> {
-			SecurityProjectUtils.removeProjectGranteePermission(user, granteeEngineId, granteeEngineType, projectId);
+			SecurityProjectUtils.removeProjectDelegatedPermission(user, granteeEngineId, granteeEngineType, projectId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;

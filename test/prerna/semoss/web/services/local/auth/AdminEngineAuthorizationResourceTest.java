@@ -301,8 +301,8 @@ class AdminEngineAuthorizationResourceTest {
 				endDateWrite("editEngineUserPermission",
 						(r, q, d) -> r.editEngineUserPermission(q,
 								form("id", "u1", "engineId", "e1", "permission", "EDIT", "endDate", d))),
-				endDateWrite("setEngineGranteePermission",
-						(r, q, d) -> r.setEngineGranteePermission(q,
+				endDateWrite("setEngineDelegatedPermission",
+						(r, q, d) -> r.setEngineDelegatedPermission(q,
 								form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT",
 										"permission", "EDIT", "endDate", d))),
 				endDateWrite("approveEngineUserAccessRequest", (r, q, d) -> r.approveEngineUserAccessRequest(q,
@@ -353,7 +353,7 @@ class AdminEngineAuthorizationResourceTest {
 		return Stream.of(
 				endpoint("getEngines GET",
 						(r, q) -> r.getEnginesGET(q, null, null, null, null, null, null, null, null, null, null, null,
-								null)),
+								null, null)),
 				endpoint("getEngines POST", (r, q) -> r.getEnginesPOST(q)),
 				endpoint("getAllUserEngines", (r, q) -> r.getAllUserEngines(q, null, "u1", null, null, 0, 0)),
 				endpoint("getUserEnginesNoCredentials",
@@ -417,7 +417,7 @@ class AdminEngineAuthorizationResourceTest {
 				MockedConstruction<AdminMyEnginesReactor> reactors = reactorsReturning(
 						List.of(Map.of("database_id", "e1")))) {
 			Response response = new AdminEngineAuthorizationResource().getEnginesGET(f.request, List.of("e1"),
-					List.of("MODEL"), "chat", 10, 20, List.of("tag"), true, false, " jdoe ", List.of(1, 2),
+					List.of("MODEL"), "chat", 10, 20, List.of("tag"), true, false, " jdoe ", " NATIVE ", List.of(1, 2),
 					"[{\"id\":\"c1\",\"type\":\"NATIVE\"}]", true);
 
 			assertEquals(200, response.getStatus());
@@ -435,6 +435,7 @@ class AdminEngineAuthorizationResourceTest {
 			assertEquals(List.of(true), noun(nouns, ReactorKeysEnum.NO_META.getKey()));
 			assertEquals(List.of(false), noun(nouns, ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey()));
 			assertEquals(List.of("jdoe"), noun(nouns, "permissionUser"));
+			assertEquals(List.of("NATIVE"), noun(nouns, "permissionUserType"));
 			assertEquals(List.of(1, 2), noun(nouns, "effectivePermissions"));
 			assertEquals(List.of(Map.of("id", "c1", "type", "NATIVE")), noun(nouns, "createdBy"));
 			assertEquals(List.of(true), noun(nouns, "createdByMe"));
@@ -446,12 +447,12 @@ class AdminEngineAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin();
 				MockedConstruction<AdminMyEnginesReactor> reactors = reactorsReturning(List.of())) {
 			new AdminEngineAuthorizationResource().getEnginesGET(f.request, List.of(), List.of(), null, null, null,
-					null, null, null, "  ", List.of(), " ", null);
+					null, null, null, "  ", " ", List.of(), " ", null);
 
 			NounStore nouns = reactors.constructed().get(0).getNounStore();
 			for (String key : List.of(ReactorKeysEnum.FILTER_WORD.getKey(), ReactorKeysEnum.LIMIT.getKey(),
 					ReactorKeysEnum.ENGINE.getKey(), ReactorKeysEnum.ENGINE_TYPE.getKey(), "permissionUser",
-					"effectivePermissions", "createdBy", "createdByMe")) {
+					"permissionUserType", "effectivePermissions", "createdBy", "createdByMe")) {
 				assertNull(nouns.getNoun(key), key);
 			}
 		}
@@ -464,7 +465,8 @@ class AdminEngineAuthorizationResourceTest {
 			when(f.request.getParameterMap()).thenReturn(Map.of("filterWord", new String[] { "chat" }, "limit",
 					new String[] { "10" }, "engineId", new String[] { "e1", "e2" }, "engineTypes",
 					new String[] { "MODEL" }, "metaFilters", new String[] { "{\"tag\":\"x\"}" }, "permissionUser",
-					new String[] { " jdoe " }, "effectivePermissions", new String[] { "1", " 3" }, "createdBy",
+					new String[] { " jdoe " }, "permissionUserType", new String[] { " NATIVE " },
+					"effectivePermissions", new String[] { "1", " 3" }, "createdBy",
 					new String[] { "[{\"id\":\"c1\",\"type\":\"NATIVE\"}]" }, "createdByMe",
 					new String[] { " TRUE " }));
 
@@ -478,9 +480,32 @@ class AdminEngineAuthorizationResourceTest {
 			assertEquals(List.of("MODEL"), noun(nouns, ReactorKeysEnum.ENGINE_TYPE.getKey()));
 			assertEquals(List.of(Map.of("tag", "x")), noun(nouns, ReactorKeysEnum.META_FILTERS.getKey()));
 			assertEquals(List.of("jdoe"), noun(nouns, "permissionUser"));
+			assertEquals(List.of("NATIVE"), noun(nouns, "permissionUserType"));
 			assertEquals(List.of(1, 3), noun(nouns, "effectivePermissions"));
 			assertEquals(List.of(Map.of("id", "c1", "type", "NATIVE")), noun(nouns, "createdBy"));
 			assertEquals(List.of(true), noun(nouns, "createdByMe"));
+		}
+	}
+
+	@Test
+	void answersAFilterThatCannotBeUsedWith400() throws Exception {
+		String reason = "The login type of the permission user is required with their id";
+		try (Fixture f = Fixture.asAdmin();
+				MockedConstruction<AdminMyEnginesReactor> reactors = Mockito
+						.mockConstruction(AdminMyEnginesReactor.class, (reactor, context) -> {
+							when(reactor.getNounStore()).thenReturn(new NounStore("all"));
+							when(reactor.execute()).thenThrow(new IllegalArgumentException(reason));
+						})) {
+			when(f.request.getParameterMap()).thenReturn(Map.of("permissionUser", new String[] { "jdoe" }));
+
+			Response get = new AdminEngineAuthorizationResource().getEnginesGET(f.request, null, null, null, null, null,
+					null, null, null, "jdoe", null, null, null, null);
+			Response post = new AdminEngineAuthorizationResource().getEnginesPOST(f.request);
+
+			for (Response response : List.of(get, post)) {
+				assertEquals(400, response.getStatus());
+				assertEquals(reason, errorMessage(response));
+			}
 		}
 	}
 
@@ -839,22 +864,22 @@ class AdminEngineAuthorizationResourceTest {
 		}
 	}
 
-	static Stream<Named<Endpoint>> granteePermissionAndSmssEndpoints() {
-		return Stream.of(endpoint("getEngineGranteePermissions", (r, q) -> r.getEngineGranteePermissions(q, "e1")),
-				endpoint("setEngineGranteePermission",
-						(r, q) -> r.setEngineGranteePermission(q,
+	static Stream<Named<Endpoint>> delegatedPermissionAndSmssEndpoints() {
+		return Stream.of(endpoint("getEngineDelegatedPermissions", (r, q) -> r.getEngineDelegatedPermissions(q, "e1")),
+				endpoint("setEngineDelegatedPermission",
+						(r, q) -> r.setEngineDelegatedPermission(q,
 								form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT",
 										"permission", "EDIT"))),
-				endpoint("removeEngineGranteePermission",
-						(r, q) -> r.removeEngineGranteePermission(q,
+				endpoint("removeEngineDelegatedPermission",
+						(r, q) -> r.removeEngineDelegatedPermission(q,
 								form("engineId", "e1", "granteeEngineId", "vectors1", "granteeEngineType", "VECTOR"))),
 				endpoint("updateSmssFile",
 						(r, q) -> r.updateSmssFile(q, form("engineId", "e1", "smss", "ENGINE\te1"))));
 	}
 
 	@ParameterizedTest
-	@MethodSource("granteePermissionAndSmssEndpoints")
-	void answersANonAdminWith403BeforeChangingAGranteePermissionOrAnSmss(Endpoint endpoint) throws Exception {
+	@MethodSource("delegatedPermissionAndSmssEndpoints")
+	void answersANonAdminWith403BeforeChangingADelegatedPermissionOrAnSmss(Endpoint endpoint) throws Exception {
 		try (Fixture f = new Fixture(signedIn("jdoe"), false);
 				MockedStatic<EngineRouteResource> saves = Mockito.mockStatic(EngineRouteResource.class)) {
 			Response response = endpoint.call(new AdminEngineAuthorizationResource(), f.request);
@@ -867,8 +892,8 @@ class AdminEngineAuthorizationResourceTest {
 	}
 
 	@ParameterizedTest
-	@MethodSource("granteePermissionAndSmssEndpoints")
-	void answersASignedOutCallerWith401BeforeChangingAGranteePermissionOrAnSmss(Endpoint endpoint) throws Exception {
+	@MethodSource("delegatedPermissionAndSmssEndpoints")
+	void answersASignedOutCallerWith401BeforeChangingADelegatedPermissionOrAnSmss(Endpoint endpoint) throws Exception {
 		try (Fixture f = new Fixture(null, false);
 				MockedStatic<EngineRouteResource> saves = Mockito.mockStatic(EngineRouteResource.class)) {
 			Response response = endpoint.call(new AdminEngineAuthorizationResource(), f.request);
@@ -886,9 +911,9 @@ class AdminEngineAuthorizationResourceTest {
 			List<Map<String, Object>> grantees = List.of(
 					Map.of("subject", Map.of("id", "app1", "type", "PROJECT", "name", "Claims")),
 					Map.of("subject", Map.of("id", "vectors1", "type", "VECTOR", "name", "Claims Vectors")));
-			when(f.utils.getEngineGranteePermissions("e1")).thenReturn(grantees);
+			when(f.utils.getEngineDelegatedPermissions("e1")).thenReturn(grantees);
 
-			Response response = new AdminEngineAuthorizationResource().getEngineGranteePermissions(f.request, "e1");
+			Response response = new AdminEngineAuthorizationResource().getEngineDelegatedPermissions(f.request, "e1");
 
 			assertEquals(200, response.getStatus());
 			JsonObject app = body(response).getAsJsonArray().get(0).getAsJsonObject().getAsJsonObject("subject");
@@ -901,12 +926,12 @@ class AdminEngineAuthorizationResourceTest {
 	@Test
 	void givesAnAppAPermissionOnAnEngineAndKeepsItsLimitWhenNoLimitIsSent() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			Response response = new AdminEngineAuthorizationResource().setEngineGranteePermission(f.request,
+			Response response = new AdminEngineAuthorizationResource().setEngineDelegatedPermission(f.request,
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission",
 							" edit "));
 
 			assertSuccess(response);
-			verify(f.utils).setEngineGranteePermission("app1", "PROJECT", "e1", "EDIT", f.user, null);
+			verify(f.utils).setEngineDelegatedPermission("app1", "PROJECT", "e1", "EDIT", f.user, null);
 			f.limits.verifyNoInteractions();
 		}
 	}
@@ -917,12 +942,12 @@ class AdminEngineAuthorizationResourceTest {
 			ModelUsageLimit limit = ModelUsageLimit.unlimited();
 			f.limits.when(() -> SecurityModelUsageLimitUtils.readJson(USAGE_LIMIT_JSON)).thenReturn(limit);
 
-			Response response = new AdminEngineAuthorizationResource().setEngineGranteePermission(f.request,
+			Response response = new AdminEngineAuthorizationResource().setEngineDelegatedPermission(f.request,
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission",
 							"READ_ONLY", "endDate", "2027-01-01T00:00:00Z", "usageLimit", USAGE_LIMIT_JSON));
 
 			assertSuccess(response);
-			verify(f.utils).setEngineGranteePermission("app1", "PROJECT", "e1", "READ_ONLY", f.user,
+			verify(f.utils).setEngineDelegatedPermission("app1", "PROJECT", "e1", "READ_ONLY", f.user,
 					"2027-01-01T00:00:00Z", limit);
 		}
 	}
@@ -930,12 +955,12 @@ class AdminEngineAuthorizationResourceTest {
 	@Test
 	void givesAnotherEngineAPermissionAndKeepsItsLimitWhenNoLimitIsSent() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			Response response = new AdminEngineAuthorizationResource().setEngineGranteePermission(f.request,
+			Response response = new AdminEngineAuthorizationResource().setEngineDelegatedPermission(f.request,
 					form("engineId", "model1", "granteeEngineId", "vectors1", "granteeEngineType", "VECTOR",
 							"permission", "READ_ONLY"));
 
 			assertSuccess(response);
-			verify(f.utils).setEngineGranteePermission("vectors1", "VECTOR", "model1", "READ_ONLY", f.user, null);
+			verify(f.utils).setEngineDelegatedPermission("vectors1", "VECTOR", "model1", "READ_ONLY", f.user, null);
 			f.limits.verifyNoInteractions();
 		}
 	}
@@ -946,20 +971,20 @@ class AdminEngineAuthorizationResourceTest {
 			ModelUsageLimit limit = ModelUsageLimit.unlimited();
 			f.limits.when(() -> SecurityModelUsageLimitUtils.readJson(USAGE_LIMIT_JSON)).thenReturn(limit);
 
-			Response response = new AdminEngineAuthorizationResource().setEngineGranteePermission(f.request,
+			Response response = new AdminEngineAuthorizationResource().setEngineDelegatedPermission(f.request,
 					form("engineId", "model1", "granteeEngineId", "guard1", "granteeEngineType", "GUARDRAIL",
 							"permission", "READ_ONLY", "usageLimit", USAGE_LIMIT_JSON));
 
 			assertSuccess(response);
-			verify(f.utils).setEngineGranteePermission("guard1", "GUARDRAIL", "model1", "READ_ONLY", f.user, null,
+			verify(f.utils).setEngineDelegatedPermission("guard1", "GUARDRAIL", "model1", "READ_ONLY", f.user, null,
 					limit);
 		}
 	}
 
 	@Test
-	void refusesALevelThatIsNotOneForAGranteePermission() throws Exception {
+	void refusesALevelThatIsNotOneForADelegatedPermission() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			Response response = new AdminEngineAuthorizationResource().setEngineGranteePermission(f.request, form(
+			Response response = new AdminEngineAuthorizationResource().setEngineDelegatedPermission(f.request, form(
 					"engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission", "OWNR"));
 
 			assertEquals(400, response.getStatus());
@@ -968,13 +993,13 @@ class AdminEngineAuthorizationResourceTest {
 	}
 
 	@Test
-	void answersAGranteePermissionThatCannotBeSavedWith400AndItsMessage() throws Exception {
+	void answersADelegatedPermissionThatCannotBeSavedWith400AndItsMessage() throws Exception {
 		String message = "An app or engine can be given Read-Only or Editor access to an engine, not Author access";
 		try (Fixture f = Fixture.asAdmin()) {
-			doThrow(new IllegalArgumentException(message)).when(f.utils).setEngineGranteePermission("app1", "PROJECT",
+			doThrow(new IllegalArgumentException(message)).when(f.utils).setEngineDelegatedPermission("app1", "PROJECT",
 					"e1", "OWNER", f.user, null);
 
-			Response response = new AdminEngineAuthorizationResource().setEngineGranteePermission(f.request,
+			Response response = new AdminEngineAuthorizationResource().setEngineDelegatedPermission(f.request,
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission",
 							"OWNER"));
 
@@ -986,22 +1011,22 @@ class AdminEngineAuthorizationResourceTest {
 	@Test
 	void takesAwayTheAccessOfAnAppToAnEngine() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			Response response = new AdminEngineAuthorizationResource().removeEngineGranteePermission(f.request,
+			Response response = new AdminEngineAuthorizationResource().removeEngineDelegatedPermission(f.request,
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT"));
 
 			assertSuccess(response);
-			verify(f.utils).removeEngineGranteePermission("app1", "PROJECT", "e1", f.user);
+			verify(f.utils).removeEngineDelegatedPermission("app1", "PROJECT", "e1", f.user);
 		}
 	}
 
 	@Test
 	void takesAwayTheAccessOfAnotherEngineToAnEngine() throws Exception {
 		try (Fixture f = Fixture.asAdmin()) {
-			Response response = new AdminEngineAuthorizationResource().removeEngineGranteePermission(f.request,
+			Response response = new AdminEngineAuthorizationResource().removeEngineDelegatedPermission(f.request,
 					form("engineId", "model1", "granteeEngineId", "vectors1", "granteeEngineType", "VECTOR"));
 
 			assertSuccess(response);
-			verify(f.utils).removeEngineGranteePermission("vectors1", "VECTOR", "model1", f.user);
+			verify(f.utils).removeEngineDelegatedPermission("vectors1", "VECTOR", "model1", f.user);
 		}
 	}
 

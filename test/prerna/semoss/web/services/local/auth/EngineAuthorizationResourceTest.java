@@ -645,9 +645,10 @@ class EngineAuthorizationResourceTest {
 		List<Map<String, Object>> grantees = List.of(Map.of("subject", Map.of("id", "app1", "type", "PROJECT")),
 				Map.of("subject", Map.of("id", "vectors1", "type", "VECTOR")));
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.getEngineGranteePermissions(user, "e1")).thenReturn(grantees);
+			statics.engine.when(() -> SecurityEngineUtils.getEngineDelegatedPermissions(user, "e1"))
+					.thenReturn(grantees);
 
-			Response response = resource.getEngineGranteePermissions(requestFor(user), "e1");
+			Response response = resource.getEngineDelegatedPermissions(requestFor(user), "e1");
 
 			assertEquals(200, response.getStatus());
 			assertEquals(grantees, body(response));
@@ -659,10 +660,10 @@ class EngineAuthorizationResourceTest {
 		User user = signedIn("mallory");
 		String message = "Only this engine's editors and owners can see which apps and engines can use it";
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.getEngineGranteePermissions(user, "e1"))
+			statics.engine.when(() -> SecurityEngineUtils.getEngineDelegatedPermissions(user, "e1"))
 					.thenThrow(new IllegalAccessException(message));
 
-			Response response = resource.getEngineGranteePermissions(requestFor(user), "e1");
+			Response response = resource.getEngineDelegatedPermissions(requestFor(user), "e1");
 
 			assertEquals(403, response.getStatus());
 			assertEquals(message, errorOf(response));
@@ -673,13 +674,13 @@ class EngineAuthorizationResourceTest {
 	void givesAnAppAPermissionOnAnEngineAndKeepsItsLimitWhenNoLimitIsSent() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "e1",
+			Response response = resource.setEngineDelegatedPermission(requestFor(user), form("engineId", "e1",
 					"granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission", " edit "));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.engine.verify(
-					() -> SecurityEngineUtils.setEngineGranteePermission(user, "app1", "PROJECT", "e1", "EDIT", null));
+			statics.engine.verify(() -> SecurityEngineUtils.setEngineDelegatedPermission(user, "app1", "PROJECT", "e1",
+					"EDIT", null));
 			statics.limits.verifyNoInteractions();
 		}
 	}
@@ -691,12 +692,12 @@ class EngineAuthorizationResourceTest {
 		try (Statics statics = new Statics()) {
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
 
-			Response response = resource.setEngineGranteePermission(requestFor(user),
+			Response response = resource.setEngineDelegatedPermission(requestFor(user),
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission",
 							"READ_ONLY", "endDate", "2027-01-01T00:00:00+05:00", "usageLimit", "{}"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.setEngineGranteePermission(user, "app1", "PROJECT", "e1",
+			statics.engine.verify(() -> SecurityEngineUtils.setEngineDelegatedPermission(user, "app1", "PROJECT", "e1",
 					"READ_ONLY", "2027-01-01T00:00:00+05:00", limit));
 		}
 	}
@@ -705,11 +706,11 @@ class EngineAuthorizationResourceTest {
 	void givesAnotherEngineAPermissionAndKeepsItsLimitWhenNoLimitIsSent() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "model1",
+			Response response = resource.setEngineDelegatedPermission(requestFor(user), form("engineId", "model1",
 					"granteeEngineId", "vectors1", "granteeEngineType", "VECTOR", "permission", "READ_ONLY"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.setEngineGranteePermission(user, "vectors1", "VECTOR",
+			statics.engine.verify(() -> SecurityEngineUtils.setEngineDelegatedPermission(user, "vectors1", "VECTOR",
 					"model1", "READ_ONLY", null));
 			statics.limits.verifyNoInteractions();
 		}
@@ -722,12 +723,12 @@ class EngineAuthorizationResourceTest {
 		try (Statics statics = new Statics()) {
 			statics.limits.when(() -> SecurityModelUsageLimitUtils.readJson("{}")).thenReturn(limit);
 
-			Response response = resource.setEngineGranteePermission(requestFor(user),
+			Response response = resource.setEngineDelegatedPermission(requestFor(user),
 					form("engineId", "model1", "granteeEngineId", "guard1", "granteeEngineType", "GUARDRAIL",
 							"permission", "READ_ONLY", "usageLimit", "{}"));
 
 			assertEquals(200, response.getStatus());
-			statics.engine.verify(() -> SecurityEngineUtils.setEngineGranteePermission(user, "guard1", "GUARDRAIL",
+			statics.engine.verify(() -> SecurityEngineUtils.setEngineDelegatedPermission(user, "guard1", "GUARDRAIL",
 					"model1", "READ_ONLY", null, limit));
 		}
 	}
@@ -738,10 +739,10 @@ class EngineAuthorizationResourceTest {
 		String message = "Only this engine's owners can change which apps and engines can use it.";
 		try (Statics statics = new Statics()) {
 			statics.engine.when(
-					() -> SecurityEngineUtils.setEngineGranteePermission(user, "app1", "PROJECT", "e1", "EDIT", null))
+					() -> SecurityEngineUtils.setEngineDelegatedPermission(user, "app1", "PROJECT", "e1", "EDIT", null))
 					.thenThrow(new IllegalAccessException(message));
 
-			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "e1",
+			Response response = resource.setEngineDelegatedPermission(requestFor(user), form("engineId", "e1",
 					"granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission", "EDIT"));
 
 			assertEquals(403, response.getStatus());
@@ -750,10 +751,10 @@ class EngineAuthorizationResourceTest {
 	}
 
 	@Test
-	void refusesALevelThatIsNotOneForAGranteePermissionWith400() throws Exception {
+	void refusesALevelThatIsNotOneForADelegatedPermissionWith400() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.setEngineGranteePermission(requestFor(user), form("engineId", "e1",
+			Response response = resource.setEngineDelegatedPermission(requestFor(user), form("engineId", "e1",
 					"granteeEngineId", "app1", "granteeEngineType", "PROJECT", "permission", "OWNR"));
 
 			assertEquals(400, response.getStatus());
@@ -765,13 +766,13 @@ class EngineAuthorizationResourceTest {
 	void takesAwayTheAccessOfAnAppToAnEngine() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.removeEngineGranteePermission(requestFor(user),
+			Response response = resource.removeEngineDelegatedPermission(requestFor(user),
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT"));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
 			statics.engine
-					.verify(() -> SecurityEngineUtils.removeEngineGranteePermission(user, "app1", "PROJECT", "e1"));
+					.verify(() -> SecurityEngineUtils.removeEngineDelegatedPermission(user, "app1", "PROJECT", "e1"));
 		}
 	}
 
@@ -779,24 +780,25 @@ class EngineAuthorizationResourceTest {
 	void takesAwayTheAccessOfAnotherEngineToAnEngine() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.removeEngineGranteePermission(requestFor(user),
+			Response response = resource.removeEngineDelegatedPermission(requestFor(user),
 					form("engineId", "model1", "granteeEngineId", "vectors1", "granteeEngineType", "VECTOR"));
 
 			assertEquals(200, response.getStatus());
 			statics.engine.verify(
-					() -> SecurityEngineUtils.removeEngineGranteePermission(user, "vectors1", "VECTOR", "model1"));
+					() -> SecurityEngineUtils.removeEngineDelegatedPermission(user, "vectors1", "VECTOR", "model1"));
 		}
 	}
 
 	@Test
-	void answersAGranteePermissionThatIsNotThereWith400AndItsMessage() throws Exception {
+	void answersADelegatedPermissionThatIsNotThereWith400AndItsMessage() throws Exception {
 		User user = signedIn("alice");
 		String message = "This app or engine does not currently have access to the engine.";
 		try (Statics statics = new Statics()) {
-			statics.engine.when(() -> SecurityEngineUtils.removeEngineGranteePermission(user, "app1", "PROJECT", "e1"))
+			statics.engine
+					.when(() -> SecurityEngineUtils.removeEngineDelegatedPermission(user, "app1", "PROJECT", "e1"))
 					.thenThrow(new IllegalArgumentException(message));
 
-			Response response = resource.removeEngineGranteePermission(requestFor(user),
+			Response response = resource.removeEngineDelegatedPermission(requestFor(user),
 					form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT"));
 
 			assertEquals(400, response.getStatus());
