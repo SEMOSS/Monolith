@@ -157,8 +157,8 @@ class AccessEditEndpointsTest {
 						(request, level, endDate) -> new ProjectAuthorizationResource().editProjectUserPermissions(
 								request, form("projectId", "p1", "userpermissions", rows(level), "endDate", endDate)),
 						(user, edit) -> Arrays.asList(user, "p1", savedRows(edit), edit.savedEndDate())),
-				endpoint("project/setProjectGranteePermission", "setProjectGranteePermission",
-						(request, level, endDate) -> new ProjectAuthorizationResource().setProjectGranteePermission(
+				endpoint("project/setProjectDelegatedPermission", "setProjectDelegatedPermission",
+						(request, level, endDate) -> new ProjectAuthorizationResource().setProjectDelegatedPermission(
 								request,
 								form("projectId", "p1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT",
 										"permission", level, "endDate", endDate)),
@@ -174,8 +174,8 @@ class AccessEditEndpointsTest {
 						(request, level, endDate) -> new EngineAuthorizationResource().editEngineUserPermissions(
 								request, form("engineId", "e1", "userpermissions", engineRows(level, endDate))),
 						(user, edit) -> Arrays.asList(user, "e1", savedEngineRows(edit))),
-				endpoint("engine/setEngineGranteePermission", "setEngineGranteePermission",
-						(request, level, endDate) -> new EngineAuthorizationResource().setEngineGranteePermission(
+				endpoint("engine/setEngineDelegatedPermission", "setEngineDelegatedPermission",
+						(request, level, endDate) -> new EngineAuthorizationResource().setEngineDelegatedPermission(
 								request,
 								form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT",
 										"permission", level, "endDate", endDate)),
@@ -226,9 +226,9 @@ class AccessEditEndpointsTest {
 						(request, level, endDate) -> new AdminProjectAuthorizationResource().editProjectUserPermissions(
 								request, form("projectId", "p1", "userpermissions", rows(level), "endDate", endDate)),
 						(user, edit) -> Arrays.asList("p1", savedRows(edit), user, edit.savedEndDate())),
-				endpoint("admin/project/setProjectGranteePermission", "setProjectGranteePermission",
+				endpoint("admin/project/setProjectDelegatedPermission", "setProjectDelegatedPermission",
 						(request, level, endDate) -> new AdminProjectAuthorizationResource()
-								.setProjectGranteePermission(request,
+								.setProjectDelegatedPermission(request,
 										form("projectId", "p1", "granteeEngineId", "app1", "granteeEngineType",
 												"PROJECT", "permission", level, "endDate", endDate)),
 						(user, edit) -> Arrays.asList("app1", "PROJECT", "p1", edit.savedLevel(), user,
@@ -244,11 +244,11 @@ class AccessEditEndpointsTest {
 						(request, level, endDate) -> new AdminEngineAuthorizationResource().editEngineUserPermissions(
 								request, form("engineId", "e1", "userpermissions", engineRows(level, endDate))),
 						(user, edit) -> Arrays.asList("e1", savedEngineRows(edit), user)),
-				endpoint("admin/engine/setEngineGranteePermission", "setEngineGranteePermission",
-						(request, level, endDate) -> new AdminEngineAuthorizationResource().setEngineGranteePermission(
-								request,
-								form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType", "PROJECT",
-										"permission", level, "endDate", endDate)),
+				endpoint("admin/engine/setEngineDelegatedPermission", "setEngineDelegatedPermission",
+						(request, level, endDate) -> new AdminEngineAuthorizationResource()
+								.setEngineDelegatedPermission(request,
+										form("engineId", "e1", "granteeEngineId", "app1", "granteeEngineType",
+												"PROJECT", "permission", level, "endDate", endDate)),
 						(user, edit) -> Arrays.asList("app1", "PROJECT", "e1", edit.savedLevel(), user,
 								edit.savedEndDate())),
 				endpoint("admin/insight/editInsightUserPermission", "editInsightUserPermission",
@@ -330,15 +330,15 @@ class AccessEditEndpointsTest {
 				Named.<EditRequest>of("engine/editEngineUserPermission",
 						(request, level, endDate) -> new EngineAuthorizationResource().editEngineUserPermission(request,
 								form(person))),
-				Named.<EditRequest>of("engine/setEngineGranteePermission",
+				Named.<EditRequest>of("engine/setEngineDelegatedPermission",
 						(request, level, endDate) -> new EngineAuthorizationResource()
-								.setEngineGranteePermission(request, form(app))),
+								.setEngineDelegatedPermission(request, form(app))),
 				Named.<EditRequest>of("admin/engine/editEngineUserPermission",
 						(request, level, endDate) -> new AdminEngineAuthorizationResource()
 								.editEngineUserPermission(request, form(person))),
-				Named.<EditRequest>of("admin/engine/setEngineGranteePermission",
+				Named.<EditRequest>of("admin/engine/setEngineDelegatedPermission",
 						(request, level, endDate) -> new AdminEngineAuthorizationResource()
-								.setEngineGranteePermission(request, form(app))));
+								.setEngineDelegatedPermission(request, form(app))));
 	}
 
 	@ParameterizedTest

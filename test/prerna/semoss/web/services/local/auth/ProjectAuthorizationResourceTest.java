@@ -709,10 +709,10 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("alice");
 		List<Map<String, Object>> grantees = List.of(Map.of("subject", Map.of("id", "agent1", "type", "PROJECT")));
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.getProjectGranteePermissions(user, "skill1"))
+			statics.project.when(() -> SecurityProjectUtils.getProjectDelegatedPermissions(user, "skill1"))
 					.thenReturn(grantees);
 
-			Response response = resource.getProjectGranteePermissions(requestFor(user), "skill1");
+			Response response = resource.getProjectDelegatedPermissions(requestFor(user), "skill1");
 
 			assertEquals(200, response.getStatus());
 			assertEquals(grantees, body(response));
@@ -724,10 +724,10 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("mallory");
 		String message = "Only this project's editors and owners can see which apps and engines can use it";
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.getProjectGranteePermissions(user, "skill1"))
+			statics.project.when(() -> SecurityProjectUtils.getProjectDelegatedPermissions(user, "skill1"))
 					.thenThrow(new IllegalAccessException(message));
 
-			Response response = resource.getProjectGranteePermissions(requestFor(user), "skill1");
+			Response response = resource.getProjectDelegatedPermissions(requestFor(user), "skill1");
 
 			assertEquals(403, response.getStatus());
 			assertEquals(message, errorOf(response));
@@ -738,12 +738,12 @@ class ProjectAuthorizationResourceTest {
 	void givesAnAgentAPermissionOnASkill() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.setProjectGranteePermission(requestFor(user), form("projectId", "skill1",
+			Response response = resource.setProjectDelegatedPermission(requestFor(user), form("projectId", "skill1",
 					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", " read_only "));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
-			statics.project.verify(() -> SecurityProjectUtils.setProjectGranteePermission(user, "agent1", "PROJECT",
+			statics.project.verify(() -> SecurityProjectUtils.setProjectDelegatedPermission(user, "agent1", "PROJECT",
 					"skill1", "READ_ONLY", null));
 		}
 	}
@@ -753,10 +753,10 @@ class ProjectAuthorizationResourceTest {
 		User user = signedIn("mallory");
 		String message = "Only this project's owners can change which apps and engines can use it.";
 		try (Statics statics = new Statics()) {
-			statics.project.when(() -> SecurityProjectUtils.setProjectGranteePermission(user, "agent1", "PROJECT",
+			statics.project.when(() -> SecurityProjectUtils.setProjectDelegatedPermission(user, "agent1", "PROJECT",
 					"skill1", "EDIT", null)).thenThrow(new IllegalAccessException(message));
 
-			Response response = resource.setProjectGranteePermission(requestFor(user), form("projectId", "skill1",
+			Response response = resource.setProjectDelegatedPermission(requestFor(user), form("projectId", "skill1",
 					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", "EDIT"));
 
 			assertEquals(403, response.getStatus());
@@ -768,11 +768,11 @@ class ProjectAuthorizationResourceTest {
 	void refusesALevelThatIsNotOneForAProjectGranteeWith400() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.setProjectGranteePermission(requestFor(user), form("projectId", "skill1",
+			Response response = resource.setProjectDelegatedPermission(requestFor(user), form("projectId", "skill1",
 					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", "OWNR"));
 
 			assertEquals(400, response.getStatus());
-			statics.project.verify(() -> SecurityProjectUtils.setProjectGranteePermission(any(), anyString(),
+			statics.project.verify(() -> SecurityProjectUtils.setProjectDelegatedPermission(any(), anyString(),
 					anyString(), anyString(), anyString(), any()), Mockito.never());
 		}
 	}
@@ -781,13 +781,13 @@ class ProjectAuthorizationResourceTest {
 	void takesAwayTheAccessOfAnAgentToASkill() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.removeProjectGranteePermission(requestFor(user),
+			Response response = resource.removeProjectDelegatedPermission(requestFor(user),
 					form("projectId", "skill1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT"));
 
 			assertEquals(200, response.getStatus());
 			assertEquals(Map.of("success", true), body(response));
 			statics.project.verify(
-					() -> SecurityProjectUtils.removeProjectGranteePermission(user, "agent1", "PROJECT", "skill1"));
+					() -> SecurityProjectUtils.removeProjectDelegatedPermission(user, "agent1", "PROJECT", "skill1"));
 		}
 	}
 

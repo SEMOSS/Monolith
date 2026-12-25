@@ -111,6 +111,20 @@ class AdminConfigServiceTest {
 	}
 
 	@Test
+	void tellsWhyAnAdminCouldNotBeRegistered() throws Exception {
+		try (Statics statics = new Statics(false)) {
+			statics.update.when(() -> SecurityUpdateUtils.registerInitialAdmin("alice"))
+					.thenThrow(new IllegalArgumentException("An error occurred adding the user"));
+
+			Response response = service.setInitialAdmins(request("[\"alice\"]"), mock(HttpServletResponse.class));
+
+			assertEquals(400, response.getStatus());
+			assertEquals("An error occurred adding the user",
+					json(response).get(Constants.ERROR_MESSAGE).getAsString());
+		}
+	}
+
+	@Test
 	void registersNobodyWithoutIds() throws Exception {
 		try (Statics statics = new Statics(false)) {
 			Response response = service.setInitialAdmins(request(""), mock(HttpServletResponse.class));

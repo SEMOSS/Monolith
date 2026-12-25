@@ -166,13 +166,13 @@ class PermissionBatchResourceTest {
 		User user = signedIn("alice");
 		Map<String, Object> grants = Map.of("grants", List.of());
 		try (Statics statics = new Statics()) {
-			statics.batches.when(() -> SecurityAccessPermissionBatchUtils.getAllGranteePermissions(eq(user),
+			statics.batches.when(() -> SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(eq(user),
 					argThat(query -> "claims".equals(query.search()) && "ENGINE".equals(query.targetKind())
 							&& "MODEL".equals(query.targetType()) && "PROJECT".equals(query.granteeKind())
 							&& "WORKSPACE".equals(query.granteeType()) && query.limit() == 10 && query.offset() == 0)))
 					.thenReturn(grants);
 
-			Response response = resource.getAllGranteePermissions(requestFor(user), "claims", "engine", "MODEL",
+			Response response = resource.getAllDelegatedPermissions(requestFor(user), "claims", "engine", "MODEL",
 					"PROJECT", "WORKSPACE", 10, 0);
 
 			assertEquals(200, response.getStatus());
@@ -184,8 +184,8 @@ class PermissionBatchResourceTest {
 	void refusesAKindThatIsNeitherAProjectNorAnEngineWith400() throws Exception {
 		User user = signedIn("alice");
 		try (Statics statics = new Statics()) {
-			Response response = resource.getAllGranteePermissions(requestFor(user), null, "FOLDER", null, null, null, 0,
-					0);
+			Response response = resource.getAllDelegatedPermissions(requestFor(user), null, "FOLDER", null, null, null,
+					0, 0);
 
 			assertEquals(400, response.getStatus());
 		}
