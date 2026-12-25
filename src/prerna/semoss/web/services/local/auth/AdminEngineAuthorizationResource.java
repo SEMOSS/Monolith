@@ -83,10 +83,40 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	protected ServletContext context;
 
 	/**
-	 * Get the engines the user has access to
-	 * 
-	 * @param request
-	 * @return
+	 * Lists every engine on the server for an admin, sorted by name.
+	 *
+	 * @param request              the request, whose session holds the signed in
+	 *                             user
+	 * @param engineFilter         keep only these engine ids; null or empty for
+	 *                             every engine
+	 * @param engineTypes          keep only the engines of these types; null or
+	 *                             empty for every type
+	 * @param searchTerm           keep only the engines whose id, name, or display
+	 *                             name matches; null or blank for no search
+	 * @param limit                the most engines to return, or null for no limit
+	 * @param offset               how many engines to skip, or null for none
+	 * @param metaKeys             the metadata keys to add to each engine; null or
+	 *                             empty for all of them, and markdown is never
+	 *                             added
+	 * @param noMeta               true to leave the metadata out
+	 * @param includeUserTracking  true to add how many upvotes each engine has and
+	 *                             whether the user gave one
+	 * @param permissionUser       the user id whose level on each engine is added
+	 *                             and checked by {@code effectivePermissions}; null
+	 *                             or blank for none
+	 * @param permissionUserType   the login type of {@code permissionUser}, such as
+	 *                             {@code NATIVE}; required with it
+	 * @param effectivePermissions keep only the engines on which permissionUser has
+	 *                             one of these level ids now; null or empty for no
+	 *                             filter
+	 * @param createdBy            keep only the engines made by one of these
+	 *                             people, as a JSON list of objects with an
+	 *                             {@code id} and a login {@code type}; null or
+	 *                             blank for no filter
+	 * @param createdByMe          true to keep the engines the admin made, along
+	 *                             with those of {@code createdBy}
+	 * @return the response: one map per engine, with its details and metadata; or
+	 *         400 with the reason when a filter cannot be used
 	 */
 	@GET
 	@Produces("application/json")
@@ -98,6 +128,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 //			@QueryParam("metaFilters") Map<String, Object> metaFilters,
 			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking,
 			@QueryParam("permissionUser") String permissionUser,
+			@QueryParam("permissionUserType") String permissionUserType,
 			@QueryParam("effectivePermissions") List<Integer> effectivePermissions,
 			@QueryParam("createdBy") String createdBy, @QueryParam("createdByMe") Boolean createdByMe) {
 		engineFilter = WebUtility.inputSanitizer(engineFilter);
@@ -180,6 +211,11 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			struct.add(new NounMetadata(permissionUser.trim(), PixelDataType.CONST_STRING));
 			reactor.getNounStore().addNoun("permissionUser", struct);
 		}
+		if (permissionUserType != null && !permissionUserType.trim().isEmpty()) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(permissionUserType.trim(), PixelDataType.CONST_STRING));
+			reactor.getNounStore().addNoun("permissionUserType", struct);
+		}
 		if (effectivePermissions != null && !effectivePermissions.isEmpty()) {
 			GenRowStruct struct = new GenRowStruct();
 			for (Integer permission : effectivePermissions) {
@@ -200,10 +236,22 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			reactor.getNounStore().addNoun("createdByMe", struct);
 		}
 
-		NounMetadata outputNoun = reactor.execute();
-		return WebUtility.getResponse(outputNoun.getValue(), 200);
+		return listEngines(reactor);
 	}
 
+	/**
+	 * Lists every engine on the server for an admin, sorted by name, with the
+	 * filters sent as a form. It takes a filter on metadata, {@code metaFilters},
+	 * as a JSON object of metadata keys and values.
+	 *
+	 * @param request the request, whose session holds the signed in user and whose
+	 *                form holds the filters: filterWord, limit, offset, engineId,
+	 *                engineTypes, metaKeys, metaFilters, noMeta, userT,
+	 *                permissionUser and the permissionUserType required with it,
+	 *                effectivePermissions, createdBy and createdByMe
+	 * @return the response: one map per engine, with its details and metadata; or
+	 *         400 with the reason when a filter cannot be used
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("getEngines")
@@ -299,6 +347,12 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			struct.add(new NounMetadata(parameterMap.get("permissionUser")[0].trim(), PixelDataType.CONST_STRING));
 			reactor.getNounStore().addNoun("permissionUser", struct);
 		}
+		if (parameterMap.containsKey("permissionUserType") && parameterMap.get("permissionUserType") != null
+				&& parameterMap.get("permissionUserType").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(parameterMap.get("permissionUserType")[0].trim(), PixelDataType.CONST_STRING));
+			reactor.getNounStore().addNoun("permissionUserType", struct);
+		}
 		if (parameterMap.containsKey("effectivePermissions") && parameterMap.get("effectivePermissions") != null
 				&& parameterMap.get("effectivePermissions").length > 0) {
 			GenRowStruct struct = new GenRowStruct();
@@ -323,8 +377,24 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			reactor.getNounStore().addNoun("createdByMe", struct);
 		}
 
-		NounMetadata outputNoun = reactor.execute();
-		return WebUtility.getResponse(outputNoun.getValue(), 200);
+		return listEngines(reactor);
+	}
+
+	/**
+	 * Runs the reactor that lists the engines and answers with what it lists.
+	 *
+	 * @param reactor the reactor, with the admin and the filters set on it
+	 * @return the response: one map per engine; or 400 with the reason when a
+	 *         filter cannot be used, such as a {@code permissionUser} with no
+	 *         {@code permissionUserType}
+	 */
+	private static Response listEngines(AdminMyEnginesReactor reactor) {
+		try {
+			return WebUtility.getResponse(reactor.execute().getValue(), 200);
+		} catch (IllegalArgumentException e) {
+			classLogger.warn("Unable to list all engines: {}", e.getMessage());
+			return ResourceUtility.errorResponse(e.getMessage(), 400);
+		}
 	}
 
 	/**
@@ -333,6 +403,18 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 *
 	 * The person is {@code userId}, with their login type as {@code userType}; with
 	 * no type, the grants of every login of the id are read.
+	 *
+	 * @param request     the request, whose session holds the signed in user
+	 * @param userId      the person's user id
+	 * @param userType    the person's login type, such as {@code NATIVE}; null or
+	 *                    blank for every login of the id
+	 * @param engineTypes keep only the engines of these types; null or empty for
+	 *                    every type
+	 * @param searchTerm  keep only the engines whose id, name, or display name
+	 *                    matches; null or blank for no search
+	 * @param limit       the most engines to return, or 0 or less for all
+	 * @param offset      the engines to skip, or 0 or less for none
+	 * @return the response: a row for each grant, with the engine and the level
 	 */
 	@GET
 	@Path("/getAllUserEngines")
@@ -367,6 +449,19 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 *
 	 * The person is {@code userId}, with their login type as {@code userType}; with
 	 * no type, the grants of every login of the id are read.
+	 *
+	 * @param request     the request, whose session holds the signed in user
+	 * @param userId      the person's user id
+	 * @param userType    the person's login type, such as {@code NATIVE}; null or
+	 *                    blank for every login of the id
+	 * @param engineTypes keep only the engines of these types; null or empty for
+	 *                    every type
+	 * @param searchTerm  keep only the engines whose id, name, or display name
+	 *                    matches; null or blank for no search
+	 * @param limit       the most engines to return, or 0 or less for all
+	 * @param offset      the engines to skip, or 0 or less for none
+	 * @return the response: a row for each engine the person has no access to, with
+	 *         its id, names and type
 	 */
 	@GET
 	@Path("/getUserEnginesNoCredentials")
@@ -517,13 +612,17 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 * Get the engine users and their permissions. On a model, each row has its
 	 * {@code usage_limit}.
 	 *
-	 * @param request
-	 * @param engineId
-	 * @param userId
-	 * @param permission
-	 * @param limit
-	 * @param offset
-	 * @return
+	 * @param request    the request, whose session holds the signed in user
+	 * @param engineId   the engine
+	 * @param userId     used as the search text when there is no {@code searchTerm}
+	 * @param searchTerm text to find in the id, name, username or email; null or
+	 *                   blank for no search
+	 * @param permission the level to keep, by name; null or blank for every level,
+	 *                   and a name that is not a level is read as Read-Only
+	 * @param limit      the most people to return, or 0 or less for all
+	 * @param offset     the people to skip, or 0 or less for none
+	 * @return the response: a page of the people as {@code members}, and how many
+	 *         match in all as {@code totalMembers}
 	 */
 	@GET
 	@Produces("application/json")
@@ -573,13 +672,13 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 */
 	@GET
 	@Produces("application/json")
-	@Path("getEngineGranteePermissions")
-	public Response getEngineGranteePermissions(@Context HttpServletRequest request,
+	@Path("getEngineDelegatedPermissions")
+	public Response getEngineDelegatedPermissions(@Context HttpServletRequest request,
 			@QueryParam("engineId") String engineId) {
 		String id = WebUtility.inputSanitizer(engineId);
 		return ResourceUtility.respondAsAdmin(request,
 				"list the apps and engines engine " + id + " gives a permission to", SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getEngineGranteePermissions(id));
+				(user, adminUtils) -> adminUtils.getEngineDelegatedPermissions(id));
 	}
 
 	/**
@@ -602,8 +701,8 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("setEngineGranteePermission")
-	public Response setEngineGranteePermission(@Context HttpServletRequest request,
+	@Path("setEngineDelegatedPermission")
+	public Response setEngineDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -617,11 +716,11 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
 					if (givesUsageLimit) {
-						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level, user,
-								endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
+						adminUtils.setEngineDelegatedPermission(granteeEngineId, granteeEngineType, engineId, level,
+								user, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
 					} else {
-						adminUtils.setEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, level, user,
-								endDate);
+						adminUtils.setEngineDelegatedPermission(granteeEngineId, granteeEngineType, engineId, level,
+								user, endDate);
 					}
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -641,8 +740,8 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("removeEngineGranteePermission")
-	public Response removeEngineGranteePermission(@Context HttpServletRequest request,
+	@Path("removeEngineDelegatedPermission")
+	public Response removeEngineDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -650,7 +749,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		return ResourceUtility.respondAsAdmin(request,
 				"take away the access of " + granteeEngineType + " " + granteeEngineId + " to engine " + engineId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.removeEngineGranteePermission(granteeEngineId, granteeEngineType, engineId, user);
+					adminUtils.removeEngineDelegatedPermission(granteeEngineId, granteeEngineType, engineId, user);
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
 					return ret;
@@ -1053,13 +1152,13 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 
 	/**
 	 * Remove user permission for a engine
-	 * 
+	 *
 	 * The person is {@code id}, with their login type as {@code type}; with no
 	 * type, the id's sole login is used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code id}, {@code type} and {@code engineId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -1104,14 +1203,14 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 
 	/**
 	 * Remove user permissions for a engine, in bulk
-	 * 
+	 *
 	 * {@code ids} lists the people, each a user id or an object with an {@code id}
 	 * and a {@code type}, their login type; with no type, the id's sole login is
 	 * used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code ids} as a JSON list, and {@code engineId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -1125,7 +1224,7 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
 		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to remove usersfrom having access to engine {} when not an admin",
+			classLogger.warn("User is trying to remove users from having access to engine {} when not an admin",
 					engineId);
 			classLogger.error("Failed to remove engine user permissions.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -1150,6 +1249,14 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 		return WebUtility.getResponse(ret, 200);
 	}
 
+	/**
+	 * Sets whether an engine is public, as an admin.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and {@code public} as true to make it
+	 *                public; anything else makes it private
+	 * @return the response: {@code success} as true when the change was saved
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("setEngineGlobal")
@@ -1159,13 +1266,13 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isPublic = Boolean.parseBoolean(form.getFirst("public"));
-		String logPublic = isPublic ? " public " : " private";
+		String logPublic = isPublic ? "public" : "private";
 
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
 		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to set the engine {}{} when not an admin", engineId, logPublic);
+			classLogger.warn("User is trying to set the engine {} {} when not an admin", engineId, logPublic);
 			classLogger.error("Failed to update engine global.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
@@ -1190,11 +1297,14 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Set the engine as being discoverable for the entire semoss instance
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Sets whether an engine is discoverable to everyone on this SEMOSS instance,
+	 * as an admin. People with no access can see a discoverable engine and ask for
+	 * access.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and {@code discoverable} as true to make it
+	 *                discoverable; anything else makes it not discoverable
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -1205,13 +1315,13 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
-		String logDiscoverable = isDiscoverable ? " discoverable " : " not discoverable";
+		String logDiscoverable = isDiscoverable ? "discoverable" : "not discoverable";
 
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
 		} catch (IllegalAccessException e) {
-			classLogger.warn("User is trying to set the engine {}{} when not an admin", engineId, logDiscoverable);
+			classLogger.warn("User is trying to set the engine {} {} when not an admin", engineId, logDiscoverable);
 			classLogger.error("Failed to update engine discoverable.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
@@ -1237,10 +1347,20 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 
 	/**
 	 * Get users with no access to a given engine
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 *
+	 * @param request       the request, whose session holds the signed in user
+	 * @param engineId      the engine
+	 * @param searchTerm    text to find in the id, name, username or email; null or
+	 *                      blank for no search
+	 * @param limit         the most people to return, or 0 or less for all; in the
+	 *                      Microsoft directory, the page size
+	 * @param offset        the people to skip; in the Microsoft directory, 0 starts
+	 *                      the search and anything else continues it
+	 * @param msGraphLookup whether to search the Microsoft directory instead of the
+	 *                      accounts in SEMOSS; null or blank searches it when it is
+	 *                      available, and a server without it searches the accounts
+	 * @return the response: a row for each person with no access, with their id,
+	 *         login type, username, name and email
 	 */
 	@GET
 	@Produces("application/json")
@@ -1349,11 +1469,13 @@ public class AdminEngineAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Admin deny of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Denies requests for access to an engine, as an admin. They are marked as
+	 * denied by the primary login of the admin.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and the ids of the requests as a JSON list
+	 *                in {@code requestIds}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")

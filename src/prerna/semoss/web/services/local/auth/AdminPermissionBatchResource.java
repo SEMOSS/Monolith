@@ -36,7 +36,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
-import prerna.auth.access.GranteePermissionQuery;
+import prerna.auth.access.DelegatedPermissionQuery;
 import prerna.auth.utils.EffectivePermissionUtils;
 import prerna.auth.utils.SecurityAccessPermissionBatchUtils;
 import prerna.auth.utils.SecurityAdminUtils;
@@ -57,6 +57,11 @@ public class AdminPermissionBatchResource {
 
 	/**
 	 * Validates batches without saving them.
+	 *
+	 * @param request the request, whose session holds the signed in admin; its form
+	 *                field {@code batches} is the batches as JSON
+	 * @return for each batch, its target and each change's index, whether it is
+	 *         allowed, and why not when it is not
 	 */
 	@POST
 	@Produces("application/json")
@@ -71,6 +76,10 @@ public class AdminPermissionBatchResource {
 	/**
 	 * Saves batches in one transaction, or none of them when any change cannot be
 	 * made.
+	 *
+	 * @param request the request, whose session holds the signed in admin; its form
+	 *                field {@code batches} is the batches as JSON
+	 * @return how many targets and changes were saved, or the reasons nothing was
 	 */
 	@POST
 	@Produces("application/json")
@@ -86,6 +95,7 @@ public class AdminPermissionBatchResource {
 	 * Every permission any engine or project gives an app, an agent or an engine,
 	 * in admin mode, each one changeable.
 	 *
+	 * @param request     the request, whose session holds the signed in admin
 	 * @param search      text the name or id of the target or grantee contains
 	 * @param targetKind  PROJECT or ENGINE, what gives the permission, or none for
 	 *                    either
@@ -100,8 +110,8 @@ public class AdminPermissionBatchResource {
 	 */
 	@GET
 	@Produces("application/json")
-	@Path("/getAllGranteePermissions")
-	public Response getAllGranteePermissions(@Context HttpServletRequest request, @QueryParam("search") String search,
+	@Path("/getAllDelegatedPermissions")
+	public Response getAllDelegatedPermissions(@Context HttpServletRequest request, @QueryParam("search") String search,
 			@QueryParam("targetKind") String targetKind, @QueryParam("targetType") String targetType,
 			@QueryParam("granteeKind") String granteeKind, @QueryParam("granteeType") String granteeType,
 			@QueryParam("limit") int limit, @QueryParam("offset") int offset) {
@@ -112,9 +122,9 @@ public class AdminPermissionBatchResource {
 		String grantee = WebUtility.inputSanitizer(granteeType);
 		return ResourceUtility.respondAsAdmin(request, "list every permission engines and projects give as an admin",
 				SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> SecurityAccessPermissionBatchUtils.getAllGranteePermissions(adminUtils, user,
-						new GranteePermissionQuery(searchTerm, targetKindName, target, granteeKindName, grantee, limit,
-								offset)));
+				(user, adminUtils) -> SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(adminUtils, user,
+						new DelegatedPermissionQuery(searchTerm, targetKindName, target, granteeKindName, grantee,
+								limit, offset)));
 	}
 
 	/**
@@ -122,9 +132,11 @@ public class AdminPermissionBatchResource {
 	 * group. Each member of a group is returned with the date their membership
 	 * ends.
 	 *
-	 * @param resourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
-	 *                     {@code TEAM_MANAGERS}
+	 * @param request      the request, whose session holds the signed in admin
+	 * @param resourceType PROJECT, ENGINE, TEAM or TEAM_MANAGERS
 	 * @param id           the id of the project, engine or custom group
+	 * @return the people, teams and grantees with their access, and what an admin
+	 *         may change
 	 */
 	@GET
 	@Produces("application/json")
@@ -139,6 +151,19 @@ public class AdminPermissionBatchResource {
 
 	/**
 	 * The people to copy from a project, engine or custom group into another.
+	 *
+	 * @param request            the request, whose session holds the signed in
+	 *                           admin
+	 * @param sourceResourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
+	 *                           {@code TEAM_MANAGERS}
+	 * @param sourceId           the id of the project, engine or custom group to
+	 *                           copy from
+	 * @param targetResourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
+	 *                           {@code TEAM_MANAGERS}
+	 * @param targetId           the id of the project, engine or custom group to
+	 *                           copy into
+	 * @return one row for each person, with their access on the source and on the
+	 *         target
 	 */
 	@GET
 	@Produces("application/json")
@@ -159,7 +184,10 @@ public class AdminPermissionBatchResource {
 	/**
 	 * Everyone who can use a project or an engine in the end, one row per person.
 	 *
+	 * @param request      the request, whose session holds the signed in admin
 	 * @param resourceType {@code PROJECT} or {@code ENGINE}
+	 * @param id           the id of the project or engine
+	 * @return one row for each person, with their access and where it comes from
 	 */
 	@GET
 	@Produces("application/json")
@@ -177,9 +205,11 @@ public class AdminPermissionBatchResource {
 	 * How usage limits apply to one person on a model, with every step's rules and
 	 * each team's total.
 	 *
+	 * @param request  the request, whose session holds the signed in admin
 	 * @param engineId the model
 	 * @param userId   the person
 	 * @param userType the person's login type, required
+	 * @return the path, with what each rule has used
 	 */
 	@GET
 	@Produces("application/json")

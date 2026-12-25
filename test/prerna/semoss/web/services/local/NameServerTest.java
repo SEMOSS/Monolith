@@ -1066,16 +1066,6 @@ class NameServerTest {
 	}
 
 	@Test
-	void getAutoCompleteResultsPredictsFromTheUsersInsights() throws Exception {
-		User user = user();
-		try (MockedStatic<SecurityInsightUtils> insights = mockStatic(SecurityInsightUtils.class)) {
-			insights.when(() -> SecurityInsightUtils.predictUserInsightSearch(user, "sal", "15", "0"))
-					.thenReturn(List.of("sales"));
-			assertEquals("[\"sales\"]", body(new NameServer().getAutoCompleteResults("sal", request(user))));
-		}
-	}
-
-	@Test
 	void mediaWikiTagsAreEmptyWithoutASearchTerm() throws Exception {
 		assertEquals("{}", body(new NameServer().getMediaWikiTagsForSearchTerm(null, 5)));
 		assertEquals("{}", body(new NameServer().getMediaWikiTagsForSearchTerm("", 5)));

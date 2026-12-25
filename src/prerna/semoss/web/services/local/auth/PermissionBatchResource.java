@@ -38,7 +38,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
-import prerna.auth.access.GranteePermissionQuery;
+import prerna.auth.access.DelegatedPermissionQuery;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.auth.utils.EffectivePermissionUtils;
 import prerna.auth.utils.SecurityAccessPermissionBatchUtils;
@@ -64,6 +64,11 @@ public class PermissionBatchResource {
 
 	/**
 	 * Validates batches without saving them.
+	 *
+	 * @param request the request, whose session holds the signed in user; its form
+	 *                field {@code batches} is the batches as JSON
+	 * @return for each batch, its target and each change's index, whether it is
+	 *         allowed, and why not when it is not
 	 */
 	@POST
 	@Produces("application/json")
@@ -78,6 +83,10 @@ public class PermissionBatchResource {
 	/**
 	 * Saves batches in one transaction, or none of them when any change cannot be
 	 * made.
+	 *
+	 * @param request the request, whose session holds the signed in user; its form
+	 *                field {@code batches} is the batches as JSON
+	 * @return how many targets and changes were saved, or the reasons nothing was
 	 */
 	@POST
 	@Produces("application/json")
@@ -93,9 +102,11 @@ public class PermissionBatchResource {
 	 * group, in the shape batches use, and what the signed in user may change. Each
 	 * member of a group is returned with the date their membership ends.
 	 *
-	 * @param resourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
-	 *                     {@code TEAM_MANAGERS}
+	 * @param request      the request, whose session holds the signed in user
+	 * @param resourceType PROJECT, ENGINE, TEAM or TEAM_MANAGERS
 	 * @param id           the id of the project, engine or custom group
+	 * @return the people, teams and grantees with their access, and what the user
+	 *         may change
 	 */
 	@GET
 	@Produces("application/json")
@@ -113,6 +124,7 @@ public class PermissionBatchResource {
 	 * lists them all. Each entry has its {@code target}, {@code subject},
 	 * {@code access} and {@code canChange}, true for the target's owners.
 	 *
+	 * @param request     the request, whose session holds the signed in user
 	 * @param search      text the name or id of the target or grantee contains
 	 * @param targetKind  PROJECT or ENGINE, what gives the permission, or none for
 	 *                    either
@@ -127,8 +139,8 @@ public class PermissionBatchResource {
 	 */
 	@GET
 	@Produces("application/json")
-	@Path("/getAllGranteePermissions")
-	public Response getAllGranteePermissions(@Context HttpServletRequest request, @QueryParam("search") String search,
+	@Path("/getAllDelegatedPermissions")
+	public Response getAllDelegatedPermissions(@Context HttpServletRequest request, @QueryParam("search") String search,
 			@QueryParam("targetKind") String targetKind, @QueryParam("targetType") String targetType,
 			@QueryParam("granteeKind") String granteeKind, @QueryParam("granteeType") String granteeType,
 			@QueryParam("limit") int limit, @QueryParam("offset") int offset) {
@@ -137,11 +149,10 @@ public class PermissionBatchResource {
 		String target = WebUtility.inputSanitizer(targetType);
 		String granteeKindName = WebUtility.inputSanitizer(granteeKind);
 		String grantee = WebUtility.inputSanitizer(granteeType);
-		return ResourceUtility
-				.respond(request, "list the permissions engines and projects give",
-						user -> SecurityAccessPermissionBatchUtils.getAllGranteePermissions(user,
-								new GranteePermissionQuery(searchTerm, targetKindName, target, granteeKindName, grantee,
-										limit, offset)));
+		return ResourceUtility.respond(request, "list the permissions engines and projects give",
+				user -> SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(user,
+						new DelegatedPermissionQuery(searchTerm, targetKindName, target, granteeKindName, grantee,
+								limit, offset)));
 	}
 
 	/**
@@ -149,6 +160,7 @@ public class PermissionBatchResource {
 	 * the access each has on both. Each member of a group is returned with the date
 	 * their membership ends.
 	 *
+	 * @param request            the request, whose session holds the signed in user
 	 * @param sourceResourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
 	 *                           {@code TEAM_MANAGERS}
 	 * @param sourceId           the id of the project, engine or custom group to
@@ -157,6 +169,8 @@ public class PermissionBatchResource {
 	 *                           {@code TEAM_MANAGERS}
 	 * @param targetId           the id of the project, engine or custom group to
 	 *                           copy into
+	 * @return one row for each person, with their access on the source and on the
+	 *         target
 	 */
 	@GET
 	@Produces("application/json")
@@ -175,7 +189,10 @@ public class PermissionBatchResource {
 	 * Everyone who can use a project or an engine in the end, one row per person,
 	 * with the access they get directly and through each custom group.
 	 *
+	 * @param request      the request, whose session holds the signed in user
 	 * @param resourceType {@code PROJECT} or {@code ENGINE}
+	 * @param id           the id of the project or engine
+	 * @return one row for each person, with their access and where it comes from
 	 */
 	@GET
 	@Produces("application/json")
@@ -195,9 +212,11 @@ public class PermissionBatchResource {
 	 * {@code rules} and say {@code "rulesHidden": true}, and team steps leave out
 	 * {@code teamTotal}, since those limits count use on other models.
 	 *
+	 * @param request  the request, whose session holds the signed in user
 	 * @param engineId the model
 	 * @param userId   the person
 	 * @param userType the person's login type, required
+	 * @return the path, with what each rule has used
 	 */
 	@GET
 	@Produces("application/json")
@@ -215,7 +234,9 @@ public class PermissionBatchResource {
 	 * How usage limits apply to the signed in person on a model, for anyone who can
 	 * use the model.
 	 *
+	 * @param request  the request, whose session holds the signed in user
 	 * @param engineId the model
+	 * @return the path, with what each rule has used
 	 */
 	@GET
 	@Produces("application/json")
@@ -229,6 +250,9 @@ public class PermissionBatchResource {
 	/**
 	 * How usage limits apply to the signed in person on every model they can use,
 	 * for a dashboard of their use.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @return the paths, one for each model
 	 */
 	@GET
 	@Produces("application/json")
@@ -238,6 +262,13 @@ public class PermissionBatchResource {
 				SecurityAccessPermissionBatchUtils::getMyUsageLimitPaths);
 	}
 
+	/**
+	 * Reads the target a request names, ignoring case in its type.
+	 *
+	 * @param resourceType PROJECT, ENGINE, TEAM or TEAM_MANAGERS
+	 * @param id           the id of the project, engine or custom group
+	 * @return the target
+	 */
 	static PermissionTargetResource toTarget(String resourceType, String id) {
 		String value = ValueUtils.requireNonBlank(resourceType, "Must define the type of resource");
 		try {

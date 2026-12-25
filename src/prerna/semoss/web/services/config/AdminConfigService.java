@@ -96,8 +96,15 @@ public class AdminConfigService {
 
 		Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 		List<String> ids = GSON.fromJson(idString, List.class);
-		for (String id : ids) {
-			SecurityUpdateUtils.registerInitialAdmin(id);
+		try {
+			for (String id : ids) {
+				SecurityUpdateUtils.registerInitialAdmin(id);
+			}
+		} catch (IllegalArgumentException e) {
+			classLogger.error("Failed to register the initial admins", e);
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
 		}
 
 		// take the user back to the login page
