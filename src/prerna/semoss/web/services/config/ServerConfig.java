@@ -55,6 +55,7 @@ public record ServerConfig(@Schema(description = "Whether R is enabled", require
 		@Schema(description = "Whether only admins may make projects public", requiredMode = REQUIRED) boolean adminOnlyProjectSetPublic,
 		@Schema(description = "Whether only admins may make projects discoverable", requiredMode = REQUIRED) boolean adminOnlyProjectSetDiscoverable,
 		@Schema(description = "Whether only admins may point a project, of any type, at an external MCP server", requiredMode = REQUIRED) boolean adminOnlyProjectExternalMcp,
+		@Schema(description = "Whether only admins may connect an agent that runs elsewhere, or change where one is", requiredMode = REQUIRED) boolean adminOnlyWorkspaceExternalAgent,
 		@Schema(description = "Whether only admins may add workspaces", requiredMode = REQUIRED) boolean adminOnlyWorkspaceAdd,
 		@Schema(description = "Whether only admins may delete workspaces", requiredMode = REQUIRED) boolean adminOnlyWorkspaceDelete,
 		@Schema(description = "Whether only admins may give access to workspaces", requiredMode = REQUIRED) boolean adminOnlyWorkspaceAddAccess,

@@ -542,6 +542,27 @@ class ProjectResourceTest {
 	}
 
 	@Test
+	void refusesAnyoneChangingWhereAnExternalAgentIsWith403() throws Exception {
+		try (Statics s = new Statics()) {
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			s.admin.when(() -> SecurityAdminUtils.userIsAdmin(this.user)).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			String current = CURRENT_SMSS + "A2A_ENDPOINT\thttps://agent.example.com\n";
+			IProject project = projectWithSmss(smss);
+			Files.writeString(smss, current);
+			project.getSmssProp().put(IProject.A2A_ENDPOINT, "https://agent.example.com");
+			s.utilityValues.put("getProject", project);
+
+			Response response = new ProjectResource()
+					.updateSmssFile(smssRequest(current.replace("agent.example.com", "other.example.com")), "p1");
+
+			assertEquals(403, response.getStatus());
+			assertEquals(current, Files.readString(smss));
+			verify(project, never()).close();
+		}
+	}
+
+	@Test
 	void letsAnAdminAddAnExternalMcpThroughTheAdminSave() throws Exception {
 		try (Statics s = new Statics();
 				MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class)) {

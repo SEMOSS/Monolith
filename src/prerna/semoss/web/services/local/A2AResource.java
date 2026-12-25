@@ -419,8 +419,9 @@ public class A2AResource {
 	}
 
 	/**
-	 * Returns whether a user can use a workspace: it exists, is active, and the
-	 * user can view it.
+	 * Returns whether a user can use a workspace here: it exists, is active, the
+	 * user can view it, and it is an agent of this platform. An external agent is
+	 * itself called over A2A, and is not passed on to other callers.
 	 *
 	 * @param user        the user, or null
 	 * @param workspaceId the workspace id
@@ -429,7 +430,8 @@ public class A2AResource {
 	 */
 	private static boolean canUseWorkspace(User user, String workspaceId, Map<String, Object> row) {
 		return user != null && workspaceId != null && row != null && !Boolean.FALSE.equals(row.get("is_active"))
-				&& SecurityProjectUtils.userCanViewProject(user, workspaceId);
+				&& SecurityProjectUtils.userCanViewProject(user, workspaceId)
+				&& !SecurityProjectUtils.isExternalAgent(workspaceId);
 	}
 
 	private static String workspaceDeniedMessage(String workspaceId) {
