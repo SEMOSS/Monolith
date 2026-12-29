@@ -285,7 +285,17 @@ class WebUtilityTest {
 	@Test
 	void replacesLineBreaksAndEncodesHtmlInResponseStrings() {
 		assertEquals("a_b_c_d_e_f_&lt;x&gt;", WebUtility.cleanHttpResponse("a\nb\rc\td%0ae%0df%09<x>"));
+		assertEquals("a_b_c", WebUtility.cleanHttpResponse("a%0Ab%0Dc"));
 		assertNull(WebUtility.cleanHttpResponse(null));
+	}
+
+	@Test
+	void cleansAResponseStringAsSemossDoes() {
+		// WebUtility keeps its own copy of the method for code scanners
+		for (String message : new String[] { null, "", "plain text", "a\nb\rc\td", "a%0Ab%0ac%0Dd%0de%09f",
+				"%0 %0b %0A0D", "<script>alert('x')</script> & \"quoted\"" }) {
+			assertEquals(Utility.cleanHttpResponse(message), WebUtility.cleanHttpResponse(message));
+		}
 	}
 
 	@Test
@@ -571,6 +581,19 @@ class WebUtilityTest {
 
 		when(request.getHeader("referer")).thenReturn("http://localhost:8080/semoss-ui/packages/client/dist/");
 		assertEquals("http://localhost:8080/semoss-ui/packages/client/dist/#!/", WebUtility.getRefererURL(request));
+		when(request.getHeader("referer")).thenReturn("HTTPS://app.example.com/semoss-ui/");
+		assertEquals("HTTPS://app.example.com/semoss-ui/#!/", WebUtility.getRefererURL(request));
+	}
+
+	@Test
+	void ignoresARefererThatIsNotAWebAddress() {
+		HttpServletRequest request = mock(HttpServletRequest.class);
+		for (String referer : new String[] { "", "file:///etc/hosts", "FILE:///etc/hosts",
+				"view-source:file:///etc/hosts", "/etc/hosts", "httpfile:///etc/hosts", "javascript:alert(1)",
+				"localhost:8080/semoss-ui/" }) {
+			when(request.getHeader("referer")).thenReturn(referer);
+			assertNull(WebUtility.getRefererURL(request), referer);
+		}
 	}
 
 	@Test

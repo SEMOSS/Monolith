@@ -106,7 +106,6 @@ public record ServerConfig(@Schema(description = "Whether R is enabled", require
 
 		@Schema(description = "Whether signing out shows a logout page instead of the login page", requiredMode = REQUIRED) boolean useLogoutPage,
 		@JsonProperty("file-limit") @Schema(description = "Largest file transfer allowed, in megabytes; only present when configured") Integer fileLimit,
-		@Schema(description = "Shared file path; only present when configured") String fileSharedPath,
 		@Schema(description = "Build version of the server; only present when it can be read") VersionInfo version,
 		@Schema(description = "Frame type new insights use, GRID by default", requiredMode = REQUIRED) String defaultFrameType,
 		@Schema(description = "Scripting language new insights use, R by default", requiredMode = REQUIRED) String defaultScriptingLanguage,
