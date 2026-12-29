@@ -151,6 +151,9 @@ class OpenApiExporterTest {
 		assertEquals("array", defined.path("type").asText());
 		assertEquals("string", defined.path("items").path("type").asText());
 		assertEquals("Some tags", defined.path("description").asText());
+		assertEquals(1, defined.path("minItems").asInt(), "what a key says about its values is published");
+		assertTrue(defined.path("uniqueItems").asBoolean());
+		assertEquals("new", defined.path("default").path(0).asText());
 		assertEquals("integer", schemas.path("Reactor.DefinedFixture.Output").path("type").asText());
 		assertEquals("Counts tags", reactors.path("DefinedFixture").path("description").asText());
 

@@ -27,6 +27,8 @@
  *******************************************************************************/
 package openapi.fixtures;
 
+import java.util.List;
+
 import org.json.JSONObject;
 
 import io.swagger.v3.oas.annotations.Hidden;
@@ -78,8 +80,9 @@ public final class FixtureReactors {
 
 		@Override
 		public ReactorDefinition getReactorDefinition() {
-			return super.getReactorDefinition().description("Counts tags")
-					.key("tags", key -> key.list(String.class).description("Some tags"))
+			return super.getReactorDefinition()
+					.description("Counts tags").key("tags", key -> key.list(String.class).description("Some tags")
+							.minItems(1).uniqueItems(true).defaultValue(List.of("new")))
 					.output(Integer.class, "How many");
 		}
 	}

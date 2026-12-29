@@ -503,6 +503,9 @@ public final class OpenApiExporter {
 		for (ReactorContract.Input input : contract.inputs()) {
 			ObjectNode property = schemaFor(input.type(), input.items(), schemas);
 			property.put("description", input.description());
+			// OpenAPI 3.1 schemas are JSON Schema 2020-12, so each keyword goes in as is
+			input.schemaKeywords()
+					.forEach((keyword, value) -> property.set(keyword, Json31.mapper().valueToTree(value)));
 			properties.set(input.name(), property);
 			if (input.required()) {
 				required.add(input.name());
