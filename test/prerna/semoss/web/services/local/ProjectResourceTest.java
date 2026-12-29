@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.semoss.web.services.local;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -604,6 +605,42 @@ class ProjectResourceTest {
 			assertEquals(2, opens[0]);
 			assertEquals(CURRENT_SMSS, Files.readString(smss));
 			s.cluster.verifyNoInteractions();
+		}
+	}
+
+	@Test
+	void savesTextInAnyLanguageTheProjectReadsBack() throws Exception {
+		try (Statics s = new Statics()) {
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			s.utilityValues.put("getProject", projectWithSmss(smss));
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+
+			assertBody(new ProjectResource().updateSmssFile(
+					smssRequest(CURRENT_SMSS + "NOTE\tCaf\u00e9 \u65e5\u672c\n"), "p1"), 200, "\"success\":true");
+
+			assertEquals(CURRENT_SMSS + "NOTE\tCaf\u00e9 \u65e5\u672c\n", Files.readString(smss));
+			// The project loads its smss with this method
+			assertEquals("Caf\u00e9 \u65e5\u672c", Utility.loadProperties(smss.toString()).getProperty("NOTE"));
+		}
+	}
+
+	@Test
+	void restoresEveryByteOfThePreviousProjectSmss() throws Exception {
+		try (Statics s = new Statics()) {
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("p1.smss");
+			IProject project = projectWithSmss(smss);
+			s.utilityValues.put("getProject", project);
+			// Not UTF-8, which a save writes, so putting back only the text would change it
+			byte[] previous = (CURRENT_SMSS + "NOTE\tCaf\u00e9\n").getBytes(StandardCharsets.ISO_8859_1);
+			Files.write(smss, previous);
+			doThrow(new IllegalStateException("bad url")).doNothing().when(project).open(smss.toString());
+
+			assertBody(new ProjectResource().updateSmssFile(smssRequest(CURRENT_SMSS + "NOTE\tnew\n"), "p1"), 400,
+					"An error occurred initializing the new project details. Detailed message = bad url");
+
+			assertArrayEquals(previous, Files.readAllBytes(smss));
 		}
 	}
 
