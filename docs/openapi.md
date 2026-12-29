@@ -95,6 +95,7 @@ public ReactorDefinition getReactorDefinition() {
 | inputs | `keysToGet`, by canonical name (before any `,alias`) |
 | required inputs | `keyRequired`, or `key.required(...)`; with neither, nothing is required, as `organizeKeys()` checks |
 | input types and descriptions | `key(...)`; a key the definition leaves out keeps the shared `ReactorKeysEnum` description and the default type |
+| values an input takes | the JSON Schema keywords set on its key, such as `key.minimum(1)` or `key.allowedValues(...)`, as they are |
 | no inputs | `noKeys()` declares an empty input on purpose |
 | output | `output(...)`, `outputList(...)` or `outputSchema(...)`; without one, any value |
 
@@ -111,7 +112,7 @@ inputs are read. Reactors that still override the deprecated `getReactorDescript
   - Frame-specific reactors, the R, Python, SQL and graph versions `ReactorFactory` keeps per frame type. They share the general reactor's name, which is what Pixel calls.
   - `@Hidden` reactors.
 - **Skipped reactors:** a published reactor whose contract cannot be read (its constructor fails, a key or name is not an identifier, or two classes claim one name) is left out and listed with the reason in `target/generator/skipped.txt`. The list is the same on every run.
-- **Failed exports:** a definition that is wrong fails the export: an empty key or a key listed twice in the reactor's `keysToGet`, a key it describes that is not in `keysToGet`, or `noKeys()` on a reactor with keys. The export reads every reactor first and then lists each wrong definition with the class whose code made the mistake, which may be a parent. A parent describes only the keys all its reactors take; text several reactors share can live in the parent as a constant, and a reactor that does not take its parent's keys starts from `startDefinition()` instead of `super.getReactorDefinition()`.
+- **Failed exports:** a definition that is wrong fails the export: an empty key or a key listed twice in the reactor's `keysToGet`, a key it describes that is not in `keysToGet`, a limit JSON Schema does not allow (such as a negative `minLength`), or `noKeys()` on a reactor with keys. The export reads every reactor first and then lists each wrong definition with the class whose code made the mistake, which may be a parent. A parent describes only the keys all its reactors take; text several reactors share can live in the parent as a constant, and a reactor that does not take its parent's keys starts from `startDefinition()` instead of `super.getReactorDefinition()`.
 - **Flagged contracts:** a reactor with anything inferred gets `"x-semoss-inferred": true`, which the SDK notes in its TSDoc. A reactor with no keys counts as inferred unless its definition says `noKeys()`.
 
 ## MCP
