@@ -30,7 +30,6 @@ package prerna.semoss.web.services.local;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileFilter;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -83,6 +82,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssEditCopy;
+import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -272,10 +272,10 @@ public class ProjectResource {
 					Utility.loadPropertiesString(unconcealedNewSmssContent));
 		}
 
-		// read the current smss as text in case of an error
-		String currentSmssContent = null;
+		// read the bytes of the current smss, to put them back in case of an error
+		byte[] currentSmssContent = null;
 		try {
-			currentSmssContent = new String(Files.readAllBytes(Paths.get(currentSmssFile.toURI())));
+			currentSmssContent = Files.readAllBytes(currentSmssFile.toPath());
 		} catch (IOException e) {
 			throw new IllegalArgumentException(
 					"An error occurred reading the current project smss details. Detailed message = " + e.getMessage());
@@ -284,9 +284,7 @@ public class ProjectResource {
 			// The project is closed, the smss file overwritten, and the project
 			// opened again from the new file so it runs with the new values
 			project.close();
-			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
-				fw.write(unconcealedNewSmssContent);
-			}
+			SmssFile.write(currentSmssFile.toPath(), unconcealedNewSmssContent);
 			project.open(currentSmssFileLocation);
 		} catch (Exception e) {
 			classLogger.error("Failed to apply updated project SMSS for project {}", projectId, e);
@@ -297,12 +295,13 @@ public class ProjectResource {
 				// will ignore this and try to reopen the project
 				classLogger.error("Failed to close project while reverting SMSS update for project {}", projectId, e1);
 			}
-			// The smss text read before the write goes back into the file and the
+			// The smss bytes read before the write go back into the file and the
 			// project is opened from it again; when that fails too, the error says
-			// the project could not be put back in working order
-			currentSmssFile.delete();
-			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
-				fw.write(currentSmssContent);
+			// the project could not be put back in working order. A file that still
+			// holds those bytes is not written again, so the project opens also when
+			// the new text could not be saved, such as on a full disk
+			try {
+				SmssFile.write(currentSmssFile.toPath(), currentSmssContent);
 				project.open(currentSmssFileLocation);
 			} catch (Exception e2) {
 				classLogger.error("Failed to restore original project SMSS for project {}", projectId, e2);

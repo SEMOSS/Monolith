@@ -29,10 +29,8 @@ package prerna.semoss.web.services.local;
 
 import java.io.File;
 import java.io.FileFilter;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -75,6 +73,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssEditCopy;
+import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -506,10 +505,10 @@ public class EngineRouteResource {
 		String unconcealedNewSmssContent = SmssUtilities.unconcealSmssSensitiveInfo(newSmssContent,
 				currentSmssProperties);
 
-		// read the current smss as text in case of an error
-		String currentSmssContent = null;
+		// read the bytes of the current smss, to put them back in case of an error
+		byte[] currentSmssContent = null;
 		try {
-			currentSmssContent = new String(Files.readAllBytes(Paths.get(currentSmssFile.toURI())));
+			currentSmssContent = Files.readAllBytes(currentSmssFile.toPath());
 		} catch (IOException e) {
 			throw new IllegalArgumentException(
 					"An error occurred reading the current engine smss details. Detailed message = " + e.getMessage());
@@ -523,9 +522,7 @@ public class EngineRouteResource {
 					"An error occurred closing the engine. Detailed message = " + e.getMessage());
 		}
 		try {
-			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
-				fw.write(unconcealedNewSmssContent);
-			}
+			SmssFile.write(currentSmssFile.toPath(), unconcealedNewSmssContent);
 			engine.open(currentSmssFileLocation);
 		} catch (Exception e) {
 			classLogger.error(
@@ -538,9 +535,10 @@ public class EngineRouteResource {
 			} catch (IOException e1) {
 				classLogger.error("Failed to close engine '{}' while rolling back smss update", engineId, e1);
 			}
-			currentSmssFile.delete();
-			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
-				fw.write(currentSmssContent);
+			// A file that still holds the old content is not written again, so the engine
+			// opens also when the new text could not be saved, such as on a full disk
+			try {
+				SmssFile.write(currentSmssFile.toPath(), currentSmssContent);
 				engine.open(currentSmssFileLocation);
 			} catch (Exception e2) {
 				classLogger.error(
