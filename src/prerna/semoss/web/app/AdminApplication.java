@@ -37,14 +37,14 @@ import prerna.semoss.web.services.config.AdminConfigService;
 @ApplicationPath("/adminconfig")
 public class AdminApplication extends Application {
 
-	private Set<Class<?>> classes = new HashSet<>();
+	private Set<Object> singletons = new HashSet<Object>();
 
 	public AdminApplication() {
-		classes.add(AdminConfigService.class);
+		singletons.add(new AdminConfigService());
 	}
 
 	@Override
-	public Set<Class<?>> getClasses() {
-		return classes;
+	public Set<Object> getSingletons() {
+		return singletons;
 	}
 }

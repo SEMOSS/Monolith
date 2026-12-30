@@ -135,8 +135,9 @@ public class CodeAssistantFilter implements Filter {
 		if (user != null) {
 			SecurityUserAccessKeyUtils.updateAccessTokenLastUsed(accessKey);
 			HttpSession session = request.getSession(true);
-			WebUtility.setSessionUser(session, user);
+			session.setAttribute(Constants.SESSION_USER, user);
 			session.setAttribute(Constants.SESSION_USER_ID_LOG, user.getPrimaryLoginToken().getId());
+			WebUtility.loggingContextLoginEvent(session);
 
 			classLogger.info("User is logging in for code assistance using provider {} with user access key",
 					user.getPrimaryLoginToken().getProvider());

@@ -34,7 +34,6 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.javatuples.Pair;
 
 import com.google.gson.Gson;
 
@@ -48,7 +47,6 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
-import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
@@ -139,9 +137,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Get the project users and their permissions
 	 * 
-	 * The person is {@code userId}, with their login type as {@code userType}; with
-	 * no type, the grants of every login of the id are read.
-	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -153,7 +148,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -169,7 +163,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		return WebUtility.getResponse(adminUtils.getAllUserInsightAccess(projectId, userId, userType), 200);
+		return WebUtility.getResponse(adminUtils.getAllUserInsightAccess(projectId, userId), 200);
 	}
 
 	/**
@@ -266,16 +260,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Gives a person access to an insight, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
-	 *                {@code type} (their login type; with none, the id's sole login
-	 *                is used), {@code permission} (OWNER, EDIT or READ_ONLY) and
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 401 for a user who is not an admin
+	 * Add a user to an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -285,11 +274,10 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 
 		try {
 			user = ResourceUtility.getUser(request);
@@ -304,8 +292,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			String level = AccessPermissionEnum.requireValidLevelName(permission);
-			adminUtils.addInsightUser(newUserId, newUserType, projectId, insightId, level, user, endDate);
+			adminUtils.addInsightUser(newUserId, projectId, insightId, permission, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to add insight user permission.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -323,17 +310,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Gives a person one level on every insight of a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code userId} (the person),
-	 *                {@code userType} (their login type; with none, the id's sole
-	 *                login is used), {@code permission} (OWNER, EDIT or READ_ONLY)
-	 *                and {@code endDate} (optional, an ISO date and time with a
-	 *                zone; missing or blank, the insights the person has access to
-	 *                keep their end date and the others are given with no end date)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 401 for a user who is not an admin
+	 * Give permission to user for all insights in a project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -343,9 +324,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
@@ -359,8 +338,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.grantAllProjectInsights(projectId, userId, userType,
-					AccessPermissionEnum.requireValidLevelName(permission), user, endDate);
+			adminUtils.grantAllProjectInsights(projectId, userId, permission, user);
 		} catch (Exception e) {
 			classLogger.error("Failed to grant all project insights.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -377,15 +355,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Gives everyone who has no access to an insight one level on it, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code permission}
-	 *                (OWNER, EDIT or READ_ONLY) and {@code endDate} (optional, an
-	 *                ISO date and time with a zone; missing or blank, the access
-	 *                never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 401 for a user who is not an admin
+	 * Give permission to user for all insights in an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -397,7 +371,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
@@ -410,8 +384,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			String level = AccessPermissionEnum.requireValidLevelName(permission);
-			adminUtils.grantNewUsersInsightAccess(projectId, insightId, level, user, endDate);
+			adminUtils.grantNewUsersInsightAccess(projectId, insightId, permission, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to grant new users insight access.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -428,17 +401,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Gives everyone one level on an insight, for an admin: people with no access
-	 * get it, and people with access change to it.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code permission}
-	 *                (OWNER, EDIT or READ_ONLY) and {@code endDate} (optional, an
-	 *                ISO date and time with a zone; missing or blank, the people
-	 *                with access keep the end date they have and the others get
-	 *                access that never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 401 for a user who is not an admin
+	 * Add all users to an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -449,7 +416,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 
 		try {
 			user = ResourceUtility.getUser(request);
@@ -464,8 +431,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			String level = AccessPermissionEnum.requireValidLevelName(permission);
-			adminUtils.addAllInsightUsers(projectId, insightId, level, user, endDate);
+			adminUtils.addAllInsightUsers(projectId, insightId, permission, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to add all users.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -482,18 +448,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Changes a person's access to an insight, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
-	 *                {@code type} (their login type; with none, the id's sole login
-	 *                is used), {@code permission} (optional, OWNER, EDIT or
-	 *                READ_ONLY; missing or blank keeps the level the person has)
-	 *                and {@code endDate} (optional, an ISO date and time with a
-	 *                zone; missing keeps the end date the person has, and blank
-	 *                removes it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 401 for a user who is not an admin
+	 * Edit user permission for an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -504,11 +463,10 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 
 		try {
 			user = ResourceUtility.getUser(request);
@@ -524,9 +482,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			newPermission = AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission);
-			adminUtils.editInsightUserPermission(existingUserId, existingUserType, projectId, insightId, newPermission,
-					user, endDate);
+			adminUtils.editInsightUserPermission(existingUserId, projectId, insightId, newPermission, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to update insight user permission.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -535,8 +491,8 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		// log the operation
-		classLogger.info("User has edited the access of user {} to insight {} in project {}, with {}", existingUserId,
-				insightId, projectId, newPermission == null ? "the level kept" : "level " + newPermission);
+		classLogger.info("User has edited user {} permission to insight {} in project {} with level {}", existingUserId,
+				insightId, projectId, newPermission);
 
 		Map<String, Object> ret = new HashMap<String, Object>();
 		ret.put("success", true);
@@ -544,19 +500,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Changes many people's access to an insight, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
-	 *                a JSON list of rows with {@code userid}, {@code type} (the
-	 *                person's login type) and {@code permission} (optional, OWNER,
-	 *                EDIT or READ_ONLY; a row without it keeps the person's level),
-	 *                and {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing keeps the end date each person has, and blank removes
-	 *                it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 401 for a user who is not an admin
+	 * Edit user permission for insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -567,7 +515,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		SecurityAdminUtils adminUtils = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
@@ -582,7 +530,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 
 		List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
 		try {
-			AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
 			adminUtils.editInsightUserPermissions(projectId, insightId, requests, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to update insight user permissions.", e);
@@ -600,15 +547,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Changes everyone with access to an insight to one level, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code permission}
-	 *                (OWNER, EDIT or READ_ONLY) and {@code endDate} (optional, an
-	 *                ISO date and time with a zone; missing or blank, each person
-	 *                keeps the end date they have)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 401 for a user who is not an admin
+	 * update all user's permission level to new permission level for an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -619,7 +562,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
@@ -632,8 +575,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			String level = AccessPermissionEnum.requireValidLevelName(newPermission);
-			adminUtils.updateInsightUserPermissions(projectId, insightId, level, user, endDate);
+			adminUtils.updateInsightUserPermissions(projectId, insightId, newPermission, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to update app user permissions.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -652,9 +594,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Remove user permission for an insight
 	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -668,7 +607,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
 
@@ -686,7 +624,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		}
 
 		try {
-			adminUtils.removeInsightUser(existingUserId, existingUserType, projectId, insightId);
+			adminUtils.removeInsightUser(existingUserId, projectId, insightId);
 		} catch (Exception e) {
 			classLogger.error("Failed to remove insight user permission.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -792,17 +730,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Gives many people access to an insight, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
-	 *                a JSON list of rows with {@code userid}, {@code type} (the
-	 *                person's login type) and {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY), and {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 401 for a user who is not an admin
+	 * Add user permissions in bulk to an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -813,7 +745,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
@@ -827,7 +759,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		// adding user permissions in bulk
 		List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
 		try {
-			AccessPermissionEnum.requireValidLevelNameOnEachRow(permission);
 			adminUtils.addInsightUserPermissions(projectId, insightId, permission, user, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to add insight user permissions.", e);
@@ -847,10 +778,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	/**
 	 * Remove user permissions for an insight, in bulk
 	 * 
-	 * {@code ids} lists the people, each a user id or an object with an {@code id}
-	 * and a {@code type}, their login type; with no type, the id's sole login is
-	 * used.
-	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -875,9 +802,10 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
 			return WebUtility.getResponse(errorMap, 401);
 		}
+		Gson gson = new Gson();
+		List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
 		try {
-			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
-			adminUtils.removeInsightUsers(logins, projectId, insightId);
+			adminUtils.removeInsightUsers(ids, projectId, insightId);
 		} catch (Exception e) {
 			classLogger.error("Failed to remove insight user permissions.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -894,19 +822,11 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Approves requests for access to an insight, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code insightId}, {@code requests}, a JSON
-	 *                list of rows with {@code requestid}, {@code userid},
-	 *                {@code type} (the person's login type) and {@code permission}
-	 *                (OWNER, EDIT or READ_ONLY), and {@code endDate} (optional, for
-	 *                everyone in {@code requests}, an ISO date and time with a
-	 *                zone; missing, the people with access keep the end date they
-	 *                have and the others get access that never ends; blank gives
-	 *                everyone access that never ends)
-	 * @return 200 when the requests are approved, 400 with the reason when they
-	 *         cannot be, and 401 for a user who is not an admin
+	 * Admin approval of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
@@ -917,7 +837,7 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSQLSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		try {
 			user = ResourceUtility.getUser(request);
 			adminUtils = performAdminCheck(request, user);
@@ -936,7 +856,6 @@ public class AdminInsightAuthorizationResource extends AbstractAdminResource {
 			AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 			String userId = token.getId();
 			String userType = token.getProvider().toString();
-			AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
 			adminUtils.approveInsightUserAccessRequests(userId, userType, projectId, insightId, requests, endDate);
 		} catch (Exception e) {
 			classLogger.error("Failed to approve insight user access request.", e);

@@ -71,7 +71,6 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
-import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.sablecc2.PixelRunner;
@@ -95,9 +94,6 @@ public class OllamaEndpoints {
 
 	private static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.disableHtmlEscaping().create();
-	// Ollama sampling options SEMOSS models take under the same name
-	private static final Set<String> SAMPLING_OPTIONS = Set.of("temperature", "top_p", "stop", "seed",
-			"frequency_penalty", "presence_penalty");
 
 	@POST
 	@Path("/api/chat")
@@ -145,12 +141,12 @@ public class OllamaEndpoints {
 		if (engine == null) {
 			return ModelPixelExecutor.errorResponse(404, "Model not found: " + engineId);
 		}
-		translateOllamaParams(dataMap);
+		sanitizeProviderSpecificParams(dataMap, engine);
 
 		final String SESSION_ID = session.getId();
 		final String JOB_ID = GUID.v7().toUUID().toString();
 
-		Insight insight = resolveInsight(SESSION_ID, user, sanitize(dataMap.remove("insight_id")));
+		Insight insight = resolveInsight(SESSION_ID, sanitize(dataMap.remove("insight_id")));
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not resolve insight context");
@@ -185,24 +181,16 @@ public class OllamaEndpoints {
 
 		if (!stream) {
 			try {
-				AskModelEngineResponse llmResponse = ModelPixelExecutor.askModelSync(engine, insight, room, dataMap);
+				AskModelEngineResponse llmResponse = ModelPixelInvoker.askModelSync(engine, insight, room, dataMap);
 				Map<String, Object> payload = OllamaResponsesHelper.processFullChatResponse(engineId, llmResponse);
 				return WebUtility.getResponse(payload, 200);
 			} catch (Exception e) {
-				ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
-				if (refusal != null) {
-					return usageLimitResponse(refusal);
-				}
 				classLogger.error("Synchronous Ollama /chat call failed for engine '{}': {}", engineId, e.getMessage(),
 						e);
 				return ModelPixelExecutor.errorResponse(400, e.getMessage());
 			}
 		}
 
-		ModelUsageLimitException refusal = ModelPixelExecutor.checkUsageLimitsBeforeStream(user, engine);
-		if (refusal != null) {
-			return usageLimitResponse(refusal);
-		}
 		StreamingOutput output = new StreamingOutput() {
 			@Override
 			@SuppressWarnings("unchecked")
@@ -227,11 +215,9 @@ public class OllamaEndpoints {
 					// polling streaming endpoint until response complete
 					STREAM_COMPLETE_LOOP: while (true) {
 						PixelJobRunner jt = PixelJobManager.getManager().getJob(jobId);
-						// read before the chunks, so a job that has stopped has sent every chunk
-						// this read returns
-						PixelJobStatus jobStatus = jt == null ? PixelJobStatus.UNKNOWN_JOB : jt.getPixelJobStatus();
 						List<Map<String, Object>> partialResponseContent = PixelJobManager.getManager()
 								.getStreamOut(jobId);
+						PixelJobStatus jobStatus = jt == null ? PixelJobStatus.UNKNOWN_JOB : jt.getPixelJobStatus();
 
 						/**
 						 * The partialResponseContent Map<String,Object> values comes from the python
@@ -267,7 +253,7 @@ public class OllamaEndpoints {
 									}
 									continue;
 								}
-								if ("content".equalsIgnoreCase(streamType)) {
+								if (streamType.equalsIgnoreCase("content")) {
 									if (dataMap.containsKey("finish_reason")) {
 										String finishReason = (String) dataMap.get("finish_reason");
 										// this is a map only on finish reason
@@ -282,15 +268,8 @@ public class OllamaEndpoints {
 											started = true;
 										}
 									}
-								} else if ("thinking".equalsIgnoreCase(streamType)) {
-									// thinking is not the answer, so a result that was not streamed is
-									// still sent when the job completes
-									Object thinking = dataMap.get("thinking");
-									if (thinking != null && !thinking.toString().isEmpty()) {
-										OllamaResponsesHelper.writeChatThinkingChunk(engineId, thinking.toString(),
-												writer);
-									}
-								} else if ("tool".equalsIgnoreCase(streamType)) {
+								} else {
+									// assuming only other type is tool at the moment
 									if (dataMap.containsKey("finish_reason")) {
 										// we need to send the aggregated tool chunk
 										if (!currentToolMap.isEmpty()) {
@@ -372,14 +351,6 @@ public class OllamaEndpoints {
 							break STREAM_COMPLETE_LOOP;
 						}
 
-						String failure = ModelPixelExecutor.streamFailureMessage(jobStatus);
-						if (failure != null) {
-							classLogger.warn("Ollama stream for engine '{}' ended with job status {}", engineId,
-									jobStatus);
-							OllamaResponsesHelper.writeStreamError(failure, writer);
-							break STREAM_COMPLETE_LOOP;
-						}
-
 						// small delay
 						try {
 							Thread.sleep(ModelPixelInvoker.STREAM_POLL_INTERVAL_MS);
@@ -398,11 +369,6 @@ public class OllamaEndpoints {
 					classLogger.error("Streaming Ollama /chat call failed for engine '{}': {}", engineId,
 							e.getMessage(), e);
 					throw new WebApplicationException(e, 500);
-				} finally {
-					if (jobId != null) {
-						PixelJobManager.getManager().clearJob(jobId);
-						PixelJobManager.getManager().removeJob(jobId);
-					}
 				}
 			}
 		};
@@ -459,12 +425,12 @@ public class OllamaEndpoints {
 		if (engine == null) {
 			return ModelPixelExecutor.errorResponse(404, "Model not found: " + engineId);
 		}
-		translateOllamaParams(dataMap);
+		sanitizeProviderSpecificParams(dataMap, engine);
 
 		final String SESSION_ID = session.getId();
 		final String JOB_ID = GUID.v7().toUUID().toString();
 
-		Insight insight = resolveInsight(SESSION_ID, user, sanitize(dataMap.remove("insight_id")));
+		Insight insight = resolveInsight(SESSION_ID, sanitize(dataMap.remove("insight_id")));
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not resolve insight context");
@@ -498,24 +464,16 @@ public class OllamaEndpoints {
 
 		if (!stream) {
 			try {
-				AskModelEngineResponse llmResponse = ModelPixelExecutor.askModelSync(engine, insight, room, dataMap);
+				AskModelEngineResponse llmResponse = ModelPixelInvoker.askModelSync(engine, insight, room, dataMap);
 				Map<String, Object> payload = OllamaResponsesHelper.processFullGenerateResponse(engineId, llmResponse);
 				return WebUtility.getResponse(payload, 200);
 			} catch (Exception e) {
-				ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
-				if (refusal != null) {
-					return usageLimitResponse(refusal);
-				}
 				classLogger.error("Synchronous Ollama /generate call failed for engine '{}': {}", engineId,
 						e.getMessage(), e);
 				return ModelPixelExecutor.errorResponse(400, e.getMessage());
 			}
 		}
 
-		ModelUsageLimitException refusal = ModelPixelExecutor.checkUsageLimitsBeforeStream(user, engine);
-		if (refusal != null) {
-			return usageLimitResponse(refusal);
-		}
 		StreamingOutput output = new StreamingOutput() {
 			@Override
 			@SuppressWarnings("unchecked")
@@ -534,11 +492,9 @@ public class OllamaEndpoints {
 					// polling streaming endpoint until response complete
 					STREAM_COMPLETE_LOOP: while (true) {
 						PixelJobRunner jt = PixelJobManager.getManager().getJob(jobId);
-						// read before the chunks, so a job that has stopped has sent every chunk
-						// this read returns
-						PixelJobStatus jobStatus = jt == null ? PixelJobStatus.UNKNOWN_JOB : jt.getPixelJobStatus();
 						List<Map<String, Object>> partialResponseContent = PixelJobManager.getManager()
 								.getStreamOut(jobId);
+						PixelJobStatus jobStatus = jt == null ? PixelJobStatus.UNKNOWN_JOB : jt.getPixelJobStatus();
 
 						/**
 						 * The partialResponseContent Map<String,Object> values comes from the python
@@ -574,7 +530,7 @@ public class OllamaEndpoints {
 									}
 									continue;
 								}
-								if ("content".equalsIgnoreCase(streamType)) {
+								if (streamType.equalsIgnoreCase("content")) {
 									if (dataMap.containsKey("finish_reason")) {
 										String finishReason = (String) dataMap.get("finish_reason");
 										// this is a map only on finish reason
@@ -637,14 +593,6 @@ public class OllamaEndpoints {
 							break STREAM_COMPLETE_LOOP;
 						}
 
-						String failure = ModelPixelExecutor.streamFailureMessage(jobStatus);
-						if (failure != null) {
-							classLogger.warn("Ollama stream for engine '{}' ended with job status {}", engineId,
-									jobStatus);
-							OllamaResponsesHelper.writeStreamError(failure, writer);
-							break STREAM_COMPLETE_LOOP;
-						}
-
 						// small delay
 						try {
 							Thread.sleep(ModelPixelInvoker.STREAM_POLL_INTERVAL_MS);
@@ -655,19 +603,14 @@ public class OllamaEndpoints {
 					}
 				} catch (IOException ioe) {
 					if (!WebUtility.handleStreamingException(ioe, classLogger, engineId, null, null)) {
-						classLogger.error("Streaming Ollama /generate call failed for engine '{}': {}", engineId,
+						classLogger.error("Streaming Ollama /chat call failed for engine '{}': {}", engineId,
 								ioe.getMessage(), ioe);
 						throw new WebApplicationException(ioe, 500);
 					}
 				} catch (Exception e) {
-					classLogger.error("Streaming Ollama /generate call failed for engine '{}': {}", engineId,
+					classLogger.error("Streaming Ollama /chat call failed for engine '{}': {}", engineId,
 							e.getMessage(), e);
 					throw new WebApplicationException(e, 500);
-				} finally {
-					if (jobId != null) {
-						PixelJobManager.getManager().clearJob(jobId);
-						PixelJobManager.getManager().removeJob(jobId);
-					}
 				}
 			}
 		};
@@ -714,12 +657,12 @@ public class OllamaEndpoints {
 		if (engine == null) {
 			return ModelPixelExecutor.errorResponse(404, "Model not found: " + engineId);
 		}
-		removeOllamaParams(dataMap);
+		sanitizeProviderSpecificParams(dataMap, engine);
 
 		final String SESSION_ID = session.getId();
 		final String JOB_ID = GUID.v7().toUUID().toString();
 
-		Insight insight = resolveInsight(SESSION_ID, user, sanitize(dataMap.remove("insight_id")));
+		Insight insight = resolveInsight(SESSION_ID, sanitize(dataMap.remove("insight_id")));
 		if (insight == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Could not resolve insight context");
@@ -742,28 +685,9 @@ public class OllamaEndpoints {
 					stringsToEncode.size() == 1);
 			return WebUtility.getResponse(payload, 200);
 		} catch (Exception e) {
-			ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
-			if (refusal != null) {
-				return usageLimitResponse(refusal);
-			}
 			classLogger.error("Ollama /embeddings call failed for engine '{}': {}", engineId, e.getMessage(), e);
 			return ModelPixelExecutor.errorResponse(400, e.getMessage());
 		}
-	}
-
-	/**
-	 * The response for a call a usage limit refused, with an Ollama error body and
-	 * the code from {@link ModelPixelExecutor#usageLimitCode}.
-	 *
-	 * @param refusal the refusal
-	 * @return the response
-	 */
-	private static Response usageLimitResponse(ModelUsageLimitException refusal) {
-		Map<String, Object> body = new HashMap<>();
-		body.put("error", refusal.getMessage());
-		body.put("code", ModelPixelExecutor.usageLimitCode(refusal));
-		body.put(Constants.ERROR_MESSAGE, refusal.getMessage());
-		return ModelPixelExecutor.usageLimitResponse(refusal, body);
 	}
 
 	private Map<String, Object> readRequestData(HttpServletRequest request) throws IOException {
@@ -779,18 +703,7 @@ public class OllamaEndpoints {
 		}.getType());
 	}
 
-	/**
-	 * Returns the insight a request runs in: the one it names, when it is the
-	 * caller's ({@link ResourceUtility#getCallerInsight}), or else the session's
-	 * first insight, made when the session has none.
-	 *
-	 * @param sessionId the caller's session id
-	 * @param user      the signed in user making the request
-	 * @param insightId the insight id the request sent, or null
-	 * @return the insight, or null when the named one is not open or is not the
-	 *         caller's
-	 */
-	private Insight resolveInsight(String sessionId, User user, String insightId) {
+	private Insight resolveInsight(String sessionId, String insightId) {
 		Insight insight;
 		if (insightId == null || insightId.isEmpty()) {
 			Set<String> sessionInsights = InsightStore.getInstance().getInsightIDsForSession(sessionId);
@@ -803,10 +716,8 @@ public class OllamaEndpoints {
 				insight = InsightStore.getInstance().get(existingId);
 			}
 		} else {
-			insight = ResourceUtility.getCallerInsight(insightId, user);
-			if (insight != null) {
-				InsightStore.getInstance().addToSessionHash(sessionId, insightId);
-			}
+			insight = InsightStore.getInstance().get(insightId);
+			InsightStore.getInstance().addToSessionHash(sessionId, insightId);
 		}
 		return insight;
 	}
@@ -818,54 +729,20 @@ public class OllamaEndpoints {
 		return WebUtility.inputSanitizer(input.toString());
 	}
 
-	/**
-	 * Moves an Ollama request's settings into the SEMOSS model parameters: the
-	 * sampling options SEMOSS models take, {@code num_predict} as
-	 * {@code max_tokens}, and {@code think} as SEMOSS thinking and effort. A
-	 * parameter the request also sets at the top level keeps that value. Options
-	 * with no SEMOSS counterpart, and {@code keep_alive}, which only applies to an
-	 * Ollama server, are dropped.
-	 *
-	 * @param dataMap the request body, changed in place
-	 */
-	static void translateOllamaParams(Map<String, Object> dataMap) {
-		Object options = dataMap.get("options");
-		Object think = dataMap.get("think");
-		removeOllamaParams(dataMap);
-		if (options instanceof Map<?, ?> optionMap) {
-			for (String option : SAMPLING_OPTIONS) {
-				Object value = optionMap.get(option);
-				if (value != null) {
-					dataMap.putIfAbsent(option, value);
-				}
-			}
-			// a negative num_predict means no limit, which is the SEMOSS default
-			if (optionMap.get("num_predict") instanceof Number numPredict && numPredict.longValue() > 0) {
-				dataMap.putIfAbsent("max_tokens", numPredict.longValue());
-			}
+	private void sanitizeProviderSpecificParams(Map<String, Object> dataMap, IModelEngine engine) {
+		String modelType = null;
+		try {
+			modelType = engine.getModelType() == null ? null : engine.getModelType().toString();
+		} catch (Exception e) {
+			classLogger.warn("Unable to determine model type for provider-specific param sanitization: {}",
+					e.getMessage(), e);
 		}
-		if (think instanceof Boolean enabled) {
-			dataMap.putIfAbsent("thinking", enabled);
-		} else if (think instanceof String level && !level.isBlank()) {
-			String value = level.trim().toLowerCase();
-			if ("true".equals(value) || "false".equals(value)) {
-				dataMap.putIfAbsent("thinking", Boolean.parseBoolean(value));
-			} else {
-				// Ollama names a thinking level in place of true
-				dataMap.putIfAbsent("thinking", true);
-				dataMap.putIfAbsent("effort", value);
-			}
-		}
-	}
 
-	/**
-	 * Removes the Ollama-only request settings, which SEMOSS models do not take.
-	 *
-	 * @param dataMap the request body, changed in place
-	 */
-	private static void removeOllamaParams(Map<String, Object> dataMap) {
-		dataMap.remove("options");
-		dataMap.remove("think");
-		dataMap.remove("keep_alive");
+		boolean isOllamaModel = modelType != null && modelType.toUpperCase().contains("OLLAMA");
+		if (!isOllamaModel) {
+			dataMap.remove("options");
+			dataMap.remove("think");
+			dataMap.remove("keep_alive");
+		}
 	}
 }

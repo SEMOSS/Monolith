@@ -86,7 +86,7 @@ public class FunctionEngineResource {
 	}
 
 	/**
-	 * GetFunctionEngineDefinition(engine=[functionId])
+	 * GetFunctionEngineDefintion(engine=[functionId])
 	 */
 	@GET
 	@Path("/definition")
@@ -94,7 +94,7 @@ public class FunctionEngineResource {
 	public Response getDefinition(@Context HttpServletRequest request, @PathParam("functionId") String functionId) {
 		functionId = WebUtility.inputSanitizer(functionId);
 
-		String pixel = "GetFunctionEngineDefinition(engine=" + EngineRouteResource.GSON.toJson(functionId) + ")";
+		String pixel = "GetFunctionEngineDefintion(engine=" + EngineRouteResource.GSON.toJson(functionId) + ")";
 		return ResourceUtility.runPixel(request, pixel);
 	}
 

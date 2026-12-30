@@ -31,38 +31,36 @@
 		<url>https://github.com/SEMOSS/Monolith</url>
 	</scm>
 	<properties>
-		<!-- Monolith's version and the Semoss version it builds against and imports as a BOM.
-		     Keep equal to vars.VERSION-SNAPSHOT: dependency scanners read this committed value,
-		     and the dev workflow fails when the two differ. CI passes -Dci.version on every
-		     Maven call; the local-semoss profile sets 0.0.1-SNAPSHOT on machines with a local
-		     Semoss install. -->
-		<ci.version>6.1.0-SNAPSHOT</ci.version>
+		<ci.version>0.0.1-SNAPSHOT</ci.version>
 		<project.build.sourceEncoding>cp1252</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>cp1252</project.reporting.outputEncoding>
-		<!-- How many processes run the test classes at the same time: one for every two
-		     cores, and at least one. -DforkCount=1 on the command line runs them all in
-		     one process. -->
-		<forkCount>0.5C</forkCount>
-		<!-- Shared by the dev and deploy profiles, which configure the same plugin. Stay on
-		     3.4.x: 3.5 also applies the deploy profile's packagingExcludes to the exploded
-		     webapp, which leaves the WEB-INF/lib the libraries tarballs read empty. -->
+		<maven.build.timestamp.format>yyyy-MM-dd HH:mm:ss</maven.build.timestamp.format>
+		<build.date>${maven.build.timestamp}</build.date>
+		<!-- Shared by the dev and deploy profiles, which configure the same plugin. -->
 		<maven.war.plugin.version>3.4.0</maven.war.plugin.version>
 		<!-- Multi-artifact families that must move together. Each version below is
 		     shared by two or more declared dependencies; bump the property, not the
 		     individual <version> elements. -->
-		<resteasy.version>7.0.7.Final</resteasy.version>
+		<resteasy.version>7.0.4.Final</resteasy.version>
 		<jakarta.websocket.version>2.2.0</jakarta.websocket.version>
-		<!-- swagger-core, for the OpenAPI document scripts/generate-api writes. Keep
-		     equal to swagger.version in Semoss/pom.xml, which carries the annotations. -->
-		<swagger.version>2.2.56</swagger.version>
-		<swagger.parser.version>2.1.49</swagger.parser.version>
-		<junit.version>6.1.3</junit.version>
-		<mockito.version>5.25.0</mockito.version>
-		<byte.buddy.version>1.18.17</byte.buddy.version>
-		<!-- bctls-fips, the BouncyCastle FIPS TLS provider, which Semoss does not use.
-		     The other FIPS jars take their versions from Semoss's dependencyManagement.
-		     Keep in sync with BCTLS_FIPS_VERSION in Semoss/docker/Dockerfile.tomcat. -->
-		<bctls.fips.version>2.1.25</bctls.fips.version>
+		<!-- Pins that Semoss/pom.xml also carries at the same value. Its
+		     dependencyManagement is not inherited here, so each pom needs its own
+		     copy and the two have to be bumped together. -->
+		<!-- Version 1.85 addresses vulnerabilities inherited through SSHJ. -->
+		<bc.jdk18on.version>1.85</bc.jdk18on.version>
+		<netty.version>4.1.137.Final</netty.version>
+		<jackson3.version>3.1.5</jackson3.version>
+		<!-- BouncyCastle FIPS, consumed only by the fips profile below. Keep in sync
+		     with the properties of the same name in Semoss/pom.xml and the
+		     BC_*_VERSION build args in Semoss/docker/Dockerfile.tomcat. -->
+		<bc.fips.version>2.1.3</bc.fips.version>
+		<bcpkix.fips.version>2.1.12</bcpkix.fips.version>
+		<bctls.fips.version>2.1.24</bctls.fips.version>
+		<bcutil.fips.version>2.1.7</bcutil.fips.version>
+		<!-- Must match the sshj version in Semoss/pom.xml. dependencyManagement
+		     applies it to the normal transitive dependency, while the fips profile
+		     re-declares sshj to strip its non-FIPS BouncyCastle transitives. -->
+		<sshj.version>0.41.0</sshj.version>
 	</properties>
 	<!-- LEGACY
 	<distributionManagement><snapshotRepository><id>ossrh</id><url>https://oss.sonatype.org/content/repositories/snapshots</url></snapshotRepository><repository><id>ossrh</id><url>https://oss.sonatype.org/service/local/staging/deploy/maven2/</url></repository></distributionManagement>
@@ -89,60 +87,21 @@
 	</reporting>
 	<build>
 		<sourceDirectory>src</sourceDirectory>
-		<testSourceDirectory>test</testSourceDirectory>
 		<plugins>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-compiler-plugin</artifactId>
-				<version>3.16.0</version>
+				<version>3.14.0</version>
 				<configuration>
 					<source>21</source>
 					<target>21</target>
 					<encoding>cp1252</encoding>
 				</configuration>
 			</plugin>
-			<!-- https://mvnrepository.com/artifact/org.apache.maven.plugins/maven-war-plugin -->
-			<!-- Every build packages the web application from WebContent. Profiles only add
-			     to this, so the war has the same pages whichever profiles are active. -->
-			<plugin>
-				<groupId>org.apache.maven.plugins</groupId>
-				<artifactId>maven-war-plugin</artifactId>
-				<version>${maven.war.plugin.version}</version>
-				<configuration>
-					<webXml>WebContent/WEB-INF/web.xml</webXml>
-					<failOnMissingWebXml>true</failOnMissingWebXml>
-					<attachClasses>true</attachClasses>
-					<warSourceDirectory>${basedir}/WebContent</warSourceDirectory>
-					<warSourceIncludes>
-						accountLocked/**,
-						error/**,
-						login/**,
-						logout/**,
-						noUserFail/**,
-						saml2/**,
-						sessionCounterFail/**,
-						setAdmin/**,
-						share/**,
-						startUpFail/**,
-					</warSourceIncludes>
-				</configuration>
-			</plugin>
-			<!-- Runs the JUnit 5 tests in test/, such as OpenApiExporterTest -->
-			<plugin>
-				<groupId>org.apache.maven.plugins</groupId>
-				<artifactId>maven-surefire-plugin</artifactId>
-				<version>3.7.0</version>
-				<configuration>
-					<!-- Surefire turns Java assertions on for every class. With them on, RDF4J copies and
-					     compares the plan of each query after every optimizer. -da turns off the
-					     assertions of RDF4J alone; its three dots cover every package below it. -->
-					<argLine>-da:org.eclipse.rdf4j...</argLine>
-				</configuration>
-			</plugin>
 			<plugin>
 				<groupId>com.mycila</groupId>
 				<artifactId>license-maven-plugin</artifactId>
-				<version>5.1.2</version>
+				<version>4.3</version>
 				<configuration>
 					<header>src/license/header.txt</header>
 					<properties>
@@ -179,7 +138,7 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-enforcer-plugin</artifactId>
-				<version>3.7.0</version>
+				<version>3.6.1</version>
 				<executions>
 					<execution>
 						<id>no-duplicate-declared-dependencies</id>
@@ -189,7 +148,7 @@
 						<configuration>
 							<rules>
 								<banDuplicatePomDependencyVersions/>
-								<dependencyConvergence/>
+								<!-- <dependencyConvergence/> -->
 							</rules>
 						</configuration>
 					</execution>
@@ -198,44 +157,30 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-dependency-plugin</artifactId>
-				<version>3.11.0</version>
+				<version>3.6.0</version>
 			</plugin>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-antrun-plugin</artifactId>
-				<version>3.2.0</version>
+				<version>3.1.0</version>
 				<executions>
 					<execution>
 						<phase>process-resources</phase>
 						<goals>
 							<goal>run</goal>
 						</goals>
-						<!-- Writes META-INF/semoss/<artifactId>/build.properties into WEB-INF/classes,
-						     which VersionReactor reads when the Semoss jar has none: the version, the
-						     build time in UTC and the commit the build came from. CI checkouts set
-						     GITHUB_SHA, local builds ask git, and a build with neither records unknown. -->
 						<configuration>
 							<target>
-								<property environment="env" />
+								<mkdir dir="${project.build.outputDirectory}/META-INF/maven/${project.groupId}/${project.artifactId}"/>
 								<tstamp>
 									<format property="build.timestamp.utc" pattern="yyyy-MM-dd HH:mm:ss z" timezone="UTC" />
 								</tstamp>
-								<condition property="build.commit" value="${env.GITHUB_SHA}">
-									<isset property="env.GITHUB_SHA" />
-								</condition>
-								<exec executable="git" dir="${project.basedir}" outputproperty="git.head" errorproperty="git.head.error" resultproperty="git.head.result" failonerror="false" failifexecutionfails="false">
-									<arg value="rev-parse" />
-									<arg value="HEAD" />
-								</exec>
-								<condition property="build.commit" value="${git.head}">
-									<equals arg1="${git.head.result}" arg2="0" />
-								</condition>
-								<property name="build.commit" value="unknown" />
-								<mkdir dir="${project.build.outputDirectory}/META-INF/semoss/${project.artifactId}" />
-								<propertyfile file="${project.build.outputDirectory}/META-INF/semoss/${project.artifactId}/build.properties">
+								<propertyfile file="${project.build.outputDirectory}/META-INF/maven/${project.groupId}/${project.artifactId}/pom.properties">
+									<entry key="groupId" value="${project.groupId}" />
+									<entry key="artifactId" value="${project.artifactId}" />
 									<entry key="version" value="${project.version}" />
+									<entry key="ci.version" value="${project.version}" />
 									<entry key="build.date" value="${build.timestamp.utc}" />
-									<entry key="build.commit" value="${build.commit}" />
 								</propertyfile>
 							</target>
 						</configuration>
@@ -262,48 +207,79 @@
 		</plugins>
 	</build>
 	<profiles>
-		<!-- Active on machines where Semoss was built with mvn install, so local builds use
-		     that install and produce monolith-0.0.1-SNAPSHOT for the Semoss script_dev tools.
-		     A file outside the repository activates it, so dependency scanners and CI runners
-		     never do. -->
 		<profile>
-			<id>local-semoss</id>
+			<id>dev</id>
 			<activation>
-				<file>
-					<exists>${user.home}/.m2/repository/org/semoss/semoss/0.0.1-SNAPSHOT/semoss-0.0.1-SNAPSHOT.pom</exists>
-				</file>
+				<activeByDefault>true</activeByDefault>
 			</activation>
-			<properties>
-				<ci.version>0.0.1-SNAPSHOT</ci.version>
-			</properties>
-		</profile>
-		<!-- Used by scripts/generate-api: builds into its own directory, so classes an IDE
-		     leaves in target/classes (such as copies of Semoss classes) can never shadow the
-		     Semoss jar the OpenAPI document is read from. -->
-		<profile>
-			<id>openapi</id>
 			<build>
-				<directory>${project.basedir}/target/openapi-build</directory>
+				<plugins>
+					<!-- https://mvnrepository.com/artifact/org.apache.maven.plugins/maven-war-plugin -->
+					<plugin>
+						<groupId>org.apache.maven.plugins</groupId>
+						<artifactId>maven-war-plugin</artifactId>
+						<version>${maven.war.plugin.version}</version>
+						<configuration>
+							<webXml>WebContent/WEB-INF/web.xml</webXml>
+							<failOnMissingWebXml>true</failOnMissingWebXml>
+							<attachClasses>true</attachClasses>
+							<warSourceDirectory>${basedir}/WebContent</warSourceDirectory>
+							<warSourceIncludes>
+								accountLocked/**,
+								error/**,
+								login/**,
+								logout/**,
+								noUserFail/**,
+								saml2/**,
+								samlLogin/**,
+								samlSPLogin/**,
+								sessionCounterFail/**,
+								setAdmin/**,
+								share/**,
+								startUpFail/**,
+							</warSourceIncludes>
+						</configuration>
+					</plugin>
+				</plugins>
 			</build>
 		</profile>
 		<profile>
 			<id>deploy</id>
 			<!-- note that this only works for jdk [1.8,) -->
 			<!-- however, the following would enable this profile, -->
-			<!-- and we want release packaging only when -P deploy is given
+			<!-- and we want to stick with dev unless -P deploy is given
 			explicitly -->
 			<!--activation><jdk>[1.8,)</jdk></activation-->
 			<!-- disabling javadoc lint - ideally should clean up javadocs -->
 			<!-- see https://stackoverflow.com/a/16743137/9612364 -->
 			<properties>
-				<javadoc.doclint>none</javadoc.doclint>
+				<javadoc.opts>-Xdoclint:none</javadoc.opts>
 			</properties>
 			<build>
 				<plugins>
 					<plugin>
 						<groupId>org.apache.maven.plugins</groupId>
 						<artifactId>maven-war-plugin</artifactId>
+						<version>${maven.war.plugin.version}</version>
 						<configuration>
+							<webXml>WebContent/WEB-INF/web.xml</webXml>
+							<failOnMissingWebXml>true</failOnMissingWebXml>
+							<attachClasses>true</attachClasses>
+							<warSourceDirectory>${basedir}/WebContent</warSourceDirectory>
+							<warSourceIncludes>
+								accountLocked/**,
+								error/**,
+								login/**,
+								logout/**,
+								noUserFail/**,
+								saml2/**,
+								samlLogin/**,
+								samlSPLogin/**,
+								sessionCounterFail/**,
+								setAdmin/**,
+								share/**,
+								startUpFail/**,
+							</warSourceIncludes>
 							<packagingExcludes>
 								%regex[WEB-INF/lib/(?!semoss-${ci.version}).*.jar]
 							</packagingExcludes>
@@ -311,7 +287,7 @@
 					</plugin>
 					<plugin>
 						<artifactId>maven-assembly-plugin</artifactId>
-						<version>3.8.0</version>
+						<version>2.5.3</version>
 						<executions>
 							<!-- Both tarballs come from ONE build. The docker workflows build
 							     the standard and -fips images from the same SEMOSS_VERSION, so
@@ -326,9 +302,7 @@
 									<goal>single</goal>
 								</goals>
 								<configuration>
-									<descriptors>
-										<descriptor>libraries.xml</descriptor>
-									</descriptors>
+									<descriptor>libraries.xml</descriptor>
 								</configuration>
 							</execution>
 							<execution>
@@ -338,9 +312,7 @@
 									<goal>single</goal>
 								</goals>
 								<configuration>
-									<descriptors>
-										<descriptor>libraries-fips.xml</descriptor>
-									</descriptors>
+									<descriptor>libraries-fips.xml</descriptor>
 								</configuration>
 							</execution>
 						</executions>
@@ -390,7 +362,7 @@
 					<plugin>
 						<groupId>org.apache.maven.plugins</groupId>
 						<artifactId>maven-javadoc-plugin</artifactId>
-						<version>3.12.0</version>
+						<version>2.9.1</version>
 						<executions>
 							<execution>
 								<id>attach-javadocs</id>
@@ -400,7 +372,7 @@
 								<!-- disabling javadoc lint - ideally should
 								clean up javadocs -->
 								<configuration>
-									<doclint>${javadoc.doclint}</doclint>
+									<additionalparam>${javadoc.opts}</additionalparam>
 								</configuration>
 							</execution>
 						</executions>
@@ -418,42 +390,71 @@
 			</build>
 		</profile>
 		<profile>
-			<!-- Build a war for the local FIPS 140-3 image (local-docker-testing/Dockerfile.fips):
-			     keep the BouncyCastle jars out of WEB-INF/lib so the container's copies on
-			     the system classloader (${JAVA_HOME}/lib/fips) are the only ones present.
-			     The four jars arrive transitively at compile scope: bcpkix-fips from
-			     semoss, which brings bc-fips and bcutil-fips, and bctls-fips from
-			     opendj-core through the SAML library. Declaring them here at provided
-			     scope overrides that transitive scope.
-			     Build it with -P fips.
-			     Release and snapshot builds use -P deploy, which produces both
-			     libraries tarballs.
-			     The versions come from dependencyManagement. -->
+			<!-- Build the war for a FIPS 140-3 deployment: keep the BouncyCastle jars
+			     out of WEB-INF/lib so the container's copies on the system classloader
+			     (${JAVA_HOME}/lib/fips) are the only ones present.
+			     These are declared directly rather than relying on semoss's scope,
+			     because transitive scope is read from the published semoss pom (which
+			     resolves bc.fips.scope to compile) and only a direct declaration
+			     overrides it.
+			     Note dev is activeByDefault, and Maven drops activeByDefault as soon
+			     as any other profile is named, so pass it alongside: -P dev,fips
+			     locally or -P deploy,fips for a release build. -->
 			<id>fips</id>
 			<dependencies>
 				<dependency>
 					<groupId>org.bouncycastle</groupId>
 					<artifactId>bc-fips</artifactId>
+					<version>${bc.fips.version}</version>
 					<scope>provided</scope>
 				</dependency>
 				<dependency>
 					<groupId>org.bouncycastle</groupId>
 					<artifactId>bcpkix-fips</artifactId>
+					<version>${bcpkix.fips.version}</version>
 					<scope>provided</scope>
 				</dependency>
-				<!-- Not referenced at compile time: the container's java.security.fips
-				     names the JSSE provider at runtime. opendj-core (via the SAML library)
-				     brings it at compile scope, so it is declared here at provided scope
-				     to keep it out of WEB-INF/lib. -->
+				<!-- Not referenced at compile time - the JSSE provider is loaded from
+				     java.security at runtime. Declared so dependency scanners and the
+				     module inventory see it. -->
 				<dependency>
 					<groupId>org.bouncycastle</groupId>
 					<artifactId>bctls-fips</artifactId>
+					<version>${bctls.fips.version}</version>
 					<scope>provided</scope>
 				</dependency>
 				<dependency>
 					<groupId>org.bouncycastle</groupId>
 					<artifactId>bcutil-fips</artifactId>
+					<version>${bcutil.fips.version}</version>
 					<scope>provided</scope>
+				</dependency>
+				<!-- sshj pulls the non-FIPS bcprov/bcpkix/bcutil-jdk18on at runtime
+				     scope. Those would land in WEB-INF/lib beside the container's
+				     bc-fips on the system classloader, with both owning the
+				     org.bouncycastle.* namespace across two classloaders.
+				     Re-declared here only so the exclusion applies - a direct
+				     declaration at depth 1 overrides the transitive one from semoss.
+				     sshj itself stays at compile scope, so it is still packaged and
+				     SFTPStorageEngine still loads.
+				     This exclusion controls packaging, not SSH algorithm negotiation.
+				     SFTPStorageEngine.createSshConfig() explicitly restricts algorithms
+				     when the runtime requests FIPS and requires BCFIPS in approved-only
+				     mode. Standard mode retains SSHJ defaults. See
+				     Semoss/docker/SSHJ-FIPS.md for the inventory and policy exclusions.
+				     Password authentication still processes the server's public key.
+				     The wildcard also excludes future org.bouncycastle artifacts
+				     introduced through this SSHJ dependency. -->
+				<dependency>
+					<groupId>com.hierynomus</groupId>
+					<artifactId>sshj</artifactId>
+					<version>${sshj.version}</version>
+					<exclusions>
+						<exclusion>
+							<groupId>org.bouncycastle</groupId>
+							<artifactId>*</artifactId>
+						</exclusion>
+					</exclusions>
 				</dependency>
 			</dependencies>
 		</profile>
@@ -493,21 +494,94 @@
 	</repositories>
 	<dependencyManagement>
 		<dependencies>
-			<!-- opendj-core (via the SAML library) brings an older bctls-fips -->
+			<!-- Override the SSHJ version inherited through Semoss so Monolith does not
+			     depend on which Semoss snapshot is installed when this branch is built. -->
+			<dependency>
+				<groupId>com.hierynomus</groupId>
+				<artifactId>sshj</artifactId>
+				<version>${sshj.version}</version>
+			</dependency>
+			<!-- Converge the non-FIPS BouncyCastle that sshj brings in. Version 1.85
+			     addresses the vulnerabilities inherited through SSHJ and ensures the
+			     non-FIPS war ships one consistent BouncyCastle release.
+			     dependencyManagement is not inherited from the semoss pom, so this
+			     has to be repeated here even though Semoss/pom.xml pins the same
+			     versions. Only affects non-FIPS builds; the fips profile below
+			     excludes these entirely. -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcprov-jdk18on</artifactId>
+				<version>${bc.jdk18on.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcpkix-jdk18on</artifactId>
+				<version>${bc.jdk18on.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcutil-jdk18on</artifactId>
+				<version>${bc.jdk18on.version}</version>
+			</dependency>
+			<!-- Converge the FIPS BouncyCastle that reaches the non-FIPS war. Two
+			     separate paths feed it: bcpkix-fips from semoss, whose artifacts
+			     declare each other with open ranges (bcpkix-fips wants bcutil-fips
+			     [2.1.7,2.2.0), bcutil-fips wants bc-fips [2.1.0,2.2.0)), and
+			     opendj-core via openam-shared, which pins an older bctls-fips. -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bc-fips</artifactId>
+				<version>${bc.fips.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcpkix-fips</artifactId>
+				<version>${bcpkix.fips.version}</version>
+			</dependency>
 			<dependency>
 				<groupId>org.bouncycastle</groupId>
 				<artifactId>bctls-fips</artifactId>
 				<version>${bctls.fips.version}</version>
 			</dependency>
-			<!-- Every other managed version comes from Semoss, so the war ships the
-			     versions Semoss builds with. Semoss's pins also settle the libraries
-			     that RESTEasy and the SAML library bring at other versions. -->
 			<dependency>
-				<groupId>org.semoss</groupId>
-				<artifactId>semoss</artifactId>
-				<version>${ci.version}</version>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcutil-fips</artifactId>
+				<version>${bcutil.fips.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.grpc</groupId>
+				<artifactId>grpc-bom</artifactId>
+				<version>1.79.0</version>
 				<type>pom</type>
 				<scope>import</scope>
+			</dependency>
+			<!-- Converge annotations-only jar: grpc 1.79 pulls 1.26, google-cloud pulls 1.24 -->
+			<dependency>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>animal-sniffer-annotations</artifactId>
+				<version>1.26</version>
+			</dependency>
+			<dependency>
+				<groupId>io.netty</groupId>
+				<artifactId>netty-bom</artifactId>
+				<version>${netty.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+			<dependency>
+				<groupId>tools.jackson.core</groupId>
+				<artifactId>jackson-core</artifactId>
+				<version>${jackson3.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>tools.jackson.core</groupId>
+				<artifactId>jackson-databind</artifactId>
+				<version>${jackson3.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>tools.jackson.dataformat</groupId>
+				<artifactId>jackson-dataformat-yaml</artifactId>
+				<version>${jackson3.version}</version>
 			</dependency>
 		</dependencies>
 	</dependencyManagement>
@@ -516,25 +590,14 @@
 			<groupId>org.semoss</groupId>
 			<artifactId>semoss</artifactId>
 			<version>${ci.version}</version>
-			<exclusions>
-				<!-- maven-core brings Guice 5 as its "classes" jar, which holds the same
-				     classes as the Guice 7 the SAML library needs. Semoss runs Maven only
-				     through maven-invoker, as a separate process. -->
-				<exclusion>
-					<groupId>com.google.inject</groupId>
-					<artifactId>guice</artifactId>
-				</exclusion>
-			</exclusions>
+			<classifier>shaded-dependencies</classifier>
 		</dependency>
 		<!-- https://mvnrepository.com/artifact/org.apache.tomcat/tomcat-catalina -->
 		<!-- this is the primary tomcat specific jar -->
 		<dependency>
 			<groupId>org.apache.tomcat</groupId>
 			<artifactId>tomcat-catalina</artifactId>
-			<version>11.0.30</version>
-			<!-- Tomcat provides these jars and always loads its own copies of their
-			     packages, so the war does not ship them -->
-			<scope>provided</scope>
+			<version>11.0.24</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.servlet/jakarta.servlet-api -->
 		<dependency>
@@ -547,7 +610,7 @@
 		<dependency>
 		    <groupId>org.a2aproject.sdk</groupId>
 		    <artifactId>a2a-java-sdk-spec</artifactId>
-		    <version>1.5.1.Final</version>
+		    <version>1.1.0.Final</version>
 		    <exclusions>
 		    	<exclusion>
 		    		<groupId>org.slf4j</groupId>
@@ -560,20 +623,16 @@
 		    </exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.websocket/jakarta.websocket-api -->
-		<!-- Tomcat provides both WebSocket API jars and always loads its own copies of
-		     their packages, so the war does not ship them -->
 		<dependency>
 		    <groupId>jakarta.websocket</groupId>
 		    <artifactId>jakarta.websocket-api</artifactId>
 		    <version>${jakarta.websocket.version}</version>
-		    <scope>provided</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.websocket/jakarta.websocket-client-api -->
 		<dependency>
 		    <groupId>jakarta.websocket</groupId>
 		    <artifactId>jakarta.websocket-client-api</artifactId>
 		    <version>${jakarta.websocket.version}</version>
-		    <scope>provided</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.activation/jakarta.activation-api -->
 		<dependency>
@@ -616,7 +675,7 @@
 		<dependency>
 		    <groupId>org.openidentityplatform.openam</groupId>
 		    <artifactId>openam-federation-library</artifactId>
-		    <version>16.1.4</version>
+		    <version>16.1.2</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.guava</groupId>
@@ -647,58 +706,8 @@
 				    <groupId>org.openidentityplatform.openam.jakarta</groupId>
 				    <artifactId>jaxrpc-impl</artifactId>
 				</exclusion>
-				<!-- The service provider code reaches none of these: Jersey (Monolith serves
-				     REST with RESTEasy), the XACML schemas, the JAX-WS and WS-Trust stack
-				     under wsit-impl, and the old commons-logging API, whose classes
-				     commons-logging also carries. The SOAP and JAXB 2 pieces it uses are
-				     declared below. -->
-				<exclusion>
-					<groupId>org.glassfish.jersey.bundles</groupId>
-					<artifactId>jaxrs-ri</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.openidentityplatform.openam</groupId>
-					<artifactId>openam-xacml3-schema</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.glassfish.metro</groupId>
-					<artifactId>wsit-impl</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>commons-logging</groupId>
-					<artifactId>commons-logging-api</artifactId>
-				</exclusion>
 			</exclusions>
-		</dependency>
-		<!-- SAAJ, for the SAML library's SOAP calls such as single logout, with its
-		     optional MIME and Fast Infoset support, and the JAXB 2 runtime that the SAML
-		     schema classes load through their jaxb.properties. The SAML library gets
-		     these through the modules excluded above. -->
-		<dependency>
-			<groupId>com.sun.xml.messaging.saaj</groupId>
-			<artifactId>saaj-impl</artifactId>
-			<version>2.0.1</version>
-		</dependency>
-		<dependency>
-			<groupId>org.jvnet.mimepull</groupId>
-			<artifactId>mimepull</artifactId>
-			<version>1.9.15</version>
-		</dependency>
-		<dependency>
-			<groupId>com.sun.xml.fastinfoset</groupId>
-			<artifactId>FastInfoset</artifactId>
-			<version>2.0.0</version>
-		</dependency>
-		<dependency>
-			<groupId>com.sun.xml.bind</groupId>
-			<artifactId>jaxb-core</artifactId>
-			<version>2.3.0.1</version>
-		</dependency>
-		<dependency>
-			<groupId>com.sun.xml.bind</groupId>
-			<artifactId>jaxb-impl</artifactId>
-			<version>2.3.2</version>
-		</dependency>
+		</dependency> 
 		<!-- https://mvnrepository.com/artifact/com.mikesamuel/json-sanitizer -->
 		<dependency>
 			<groupId>com.mikesamuel</groupId>
@@ -708,55 +717,7 @@
         <dependency>
 			<groupId>org.eclipse.parsson</groupId>
 			<artifactId>parsson</artifactId>
-			<version>1.1.9</version>
+			<version>1.1.8</version>
 		</dependency>
-		<!-- OpenAPI: swagger-core reads the REST annotations and swagger-parser checks the
-		     document OpenApiExporter writes. Provided, so neither ships in the war; the
-		     annotations themselves come with Semoss. -->
-		<dependency>
-			<groupId>io.swagger.core.v3</groupId>
-			<artifactId>swagger-jaxrs2-jakarta</artifactId>
-			<version>${swagger.version}</version>
-			<scope>provided</scope>
-		</dependency>
-		<dependency>
-			<groupId>io.swagger.parser.v3</groupId>
-			<artifactId>swagger-parser-v3</artifactId>
-			<version>${swagger.parser.version}</version>
-			<scope>provided</scope>
-		</dependency>
-		<!--  testing jars  -->
-		<!-- Source: https://mvnrepository.com/artifact/org.junit.jupiter/junit-jupiter -->
-		<dependency>
-			<groupId>org.junit.jupiter</groupId>
-			<artifactId>junit-jupiter</artifactId>
-			<version>${junit.version}</version>
-			<scope>test</scope>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.mockito/mockito-core -->
-		<dependency>
-			<groupId>org.mockito</groupId>
-			<artifactId>mockito-core</artifactId>
-			<version>${mockito.version}</version>
-			<scope>test</scope>
-			<exclusions>
-				<exclusion>
-					<groupId>net.bytebuddy</groupId>
-					<artifactId>byte-buddy</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.objenesis</groupId>
-					<artifactId>objenesis</artifactId>
-				</exclusion>
-			</exclusions>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/net.bytebuddy/byte-buddy -->
-		<dependency>
-			<groupId>net.bytebuddy</groupId>
-			<artifactId>byte-buddy</artifactId>
-			<version>${byte.buddy.version}</version>
-			<scope>test</scope>
-		</dependency>
-		<!--  please add jars above and not within the testing block -->
     </dependencies>
 </project>

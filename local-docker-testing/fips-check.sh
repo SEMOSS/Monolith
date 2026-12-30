@@ -91,9 +91,8 @@ public class FipsCheck {
 
         String trustStore = System.getProperty("javax.net.ssl.trustStore");
         if (trustStore != null) {
-            // Resolved from the same javax.net.ssl.trustStore* properties BCJSSE
-            // reads, so this fails here for the same reason it would fail at
-            // handshake time.
+            // Resolved exactly the way sun.security.ssl.TrustStoreManager does, so
+            // this fails here for the same reason it would fail at handshake time.
             String tsProvider = System.getProperty("javax.net.ssl.trustStoreProvider", "");
             String tsType = System.getProperty("javax.net.ssl.trustStoreType", "BCFKS");
             KeyStore ts = tsProvider.isEmpty()

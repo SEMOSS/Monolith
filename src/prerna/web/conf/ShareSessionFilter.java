@@ -64,6 +64,10 @@ public class ShareSessionFilter implements Filter {
 	public void doFilter(ServletRequest arg0, ServletResponse arg1, FilterChain arg2)
 			throws IOException, ServletException {
 
+		// this will be the full path of the request
+		// like http://localhost:8080/Monolith_Dev/api/engine/runPixel
+
+		String fullUrl = WebUtility.cleanHttpResponse(((HttpServletRequest) arg0).getRequestURL().toString());
 		String contextPath = ((HttpServletRequest) arg0).getContextPath();
 
 		// due to FE being annoying
@@ -117,7 +121,7 @@ public class ShareSessionFilter implements Filter {
 							for (Cookie c : cookies) {
 								if (c.getName().equals(DBLoader.getSessionIdKey())) {
 									c.setValue(sessionId);
-									((HttpServletResponse) arg1).addCookie(c);
+									((HttpServletResponse) arg1).addCookie(WebUtility.responseCookie(c));
 								}
 							}
 						}
@@ -130,7 +134,7 @@ public class ShareSessionFilter implements Filter {
 							c.setHttpOnly(true);
 							c.setSecure(req.isSecure());
 							c.setPath(contextPath);
-							((HttpServletResponse) arg1).addCookie(c);
+							((HttpServletResponse) arg1).addCookie(WebUtility.responseCookie(c));
 						}
 					} else if (shareAuth) {
 						classLogger.info("User has successfully used a share token '{}' to for authentication",
@@ -169,26 +173,30 @@ public class ShareSessionFilter implements Filter {
 			// and now redirect back to the URL
 			// if get, we can do it
 			String method = req.getMethod();
-			// the redirect is a path on the origin the browser used, never a host from the request
-			String redirectPath = req.getRequestURI();
-			if (method.equalsIgnoreCase("GET") || method.equalsIgnoreCase("POST")) {
+			if (method.equalsIgnoreCase("GET")) {
 				// modify the prefix if necessary
 				Map<String, String> envMap = System.getenv();
 				if (envMap.containsKey(Constants.MONOLITH_PREFIX)) {
-					redirectPath = redirectPath.replace(contextPath, envMap.get(Constants.MONOLITH_PREFIX));
+					fullUrl = fullUrl.replace(contextPath, envMap.get(Constants.MONOLITH_PREFIX));
 				}
-			}
-			if (method.equalsIgnoreCase("GET")) {
+
+				((HttpServletResponse) arg1).setStatus(HttpServletResponse.SC_MOVED_TEMPORARILY);
 				String newQueryString = removeQueryParam(currentQueryString, SHARE_TOKEN_KEY);
 				if (newQueryString != null && !newQueryString.isEmpty()) {
-					redirectPath = redirectPath + "?" + newQueryString;
+					RedirectUtility.sendRequestRedirect((HttpServletResponse) arg1, fullUrl + "?" + newQueryString, HttpServletResponse.SC_MOVED_TEMPORARILY);
+				} else {
+					RedirectUtility.sendRequestRedirect((HttpServletResponse) arg1, fullUrl, HttpServletResponse.SC_MOVED_TEMPORARILY);
 				}
-				RedirectUtility.sendLocalRedirect((HttpServletResponse) arg1, redirectPath,
-						HttpServletResponse.SC_MOVED_TEMPORARILY);
 				return;
 			} else if (method.equalsIgnoreCase("POST")) {
-				RedirectUtility.sendLocalRedirect((HttpServletResponse) arg1, redirectPath,
-						HttpServletResponse.SC_TEMPORARY_REDIRECT);
+				// modify the prefix if necessary
+				Map<String, String> envMap = System.getenv();
+				if (envMap.containsKey(Constants.MONOLITH_PREFIX)) {
+					fullUrl = fullUrl.replace(contextPath, envMap.get(Constants.MONOLITH_PREFIX));
+				}
+
+				((HttpServletResponse) arg1).setStatus(HttpServletResponse.SC_TEMPORARY_REDIRECT);
+				RedirectUtility.sendRequestRedirect((HttpServletResponse) arg1, fullUrl, HttpServletResponse.SC_TEMPORARY_REDIRECT);
 				return;
 			}
 		}

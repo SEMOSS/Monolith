@@ -31,132 +31,113 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.Locale;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
-import prerna.util.Utility;
 
+/** Destination authorization for browser redirects, separate from header encoding. */
 public final class RedirectUtility {
+    private RedirectUtility() { }
 
-	private static final Logger classLogger = LogManager.getLogger(RedirectUtility.class);
+    /**
+     * The configured frontend origin is trusted by default. Additional return
+     * origins may be listed in social.properties as redirect_allowed_origins.
+     * Relative URLs retain their existing browser resolution behavior.
+     */
+    public static String samlReturnUrl(String target) {
+        SocialPropertiesUtil properties = SocialPropertiesUtil.getInstance();
+        return allowedReturnUrl(target, properties.getProperty("redirect"),
+                properties.getProperty("redirect_allowed_origins"));
+    }
 
-	private RedirectUtility() {
-	}
+    static String allowedReturnUrl(String target, String loginUrl, String allowedOrigins) {
+        URI uri = parseTarget(target);
+        if (!uri.isAbsolute()) {
+            if (uri.getRawAuthority() != null || target.startsWith("//")) {
+                throw new IllegalArgumentException("Network-path redirects are not allowed");
+            }
+            return target;
+        }
+        String origin = httpOrigin(uri);
+        if (loginUrl != null && !loginUrl.isBlank()) {
+            URI login = parseTarget(loginUrl.trim());
+            if (login.isAbsolute() && origin.equals(httpOrigin(login))) {
+                return target;
+            }
+        }
+        if (allowedOrigins != null) {
+            for (String allowed : allowedOrigins.split(",")) {
+                if (!allowed.isBlank() && origin.equals(configuredOrigin(allowed.trim()))) {
+                    return target;
+                }
+            }
+        }
+        throw new IllegalArgumentException("Redirect origin is not allowed");
+    }
 
-	// returns the target when a browser may be sent there after login, otherwise null (and logs the denial)
-	// allowed: relative paths, this request's origin, the application url / social.properties "redirect" origin,
-	// social.properties "redirect_allowed_origins" (comma separated origins), or a WHITE_LIST_DOMAINS domain
-	public static String allowedReturnUrl(HttpServletRequest request, String target) {
-		if (target == null || target.isEmpty()) {
-			return null;
-		}
-		if (!isAllowed(request, target)) {
-			classLogger.warn("Refusing redirect to a destination that is not allowed: {}", Utility.cleanLogString(target));
-			return null;
-		}
-		return target;
-	}
+    /**
+     * Preserve absolute API redirects and their status codes. A configured public
+     * API origin replaces the request-derived authority; otherwise that authority
+     * must match the frontend origin or redirect_allowed_origins.
+     */
+    public static void sendRequestRedirect(HttpServletResponse response, String target, int status)
+            throws IOException {
+        String safe;
+        try {
+            SocialPropertiesUtil properties = SocialPropertiesUtil.getInstance();
+            safe = requestReturnUrl(target, properties.getProperty("redirect"),
+                    properties.getProperty("redirect_allowed_origins"),
+                    properties.getProperty("redirect_api_origin"));
+        } catch (IllegalArgumentException e) {
+            response.sendError(HttpServletResponse.SC_FORBIDDEN, "Redirect origin is not allowed");
+            return;
+        }
+        if (status == HttpServletResponse.SC_MOVED_TEMPORARILY) {
+            response.sendRedirect(safe);
+        } else {
+            response.setStatus(status);
+            response.setHeader("Location", WebUtility.responseHeaderValue(safe));
+        }
+    }
 
-	// redirect to a path on the origin the browser used, never to a host taken from the request
-	public static void sendLocalRedirect(HttpServletResponse response, String pathAndQuery, int status)
-			throws IOException {
-		// browsers drop tabs and other control characters from urls, so strip all of them first
-		String target = pathAndQuery == null ? "" : pathAndQuery.replaceAll("[\\x00-\\x1f\\x7f]", "");
-		// a leading // or /\ would be a network-path reference to another host
-		target = "/" + target.replaceFirst("^[/\\\\]+", "");
-		// set Location directly so the container never makes it absolute from the request host
-		response.setStatus(status);
-		response.setHeader("Location", target);
-	}
+    static String requestReturnUrl(String target, String loginUrl, String allowedOrigins, String apiOrigin) {
+        URI uri = parseTarget(target);
+        httpOrigin(uri); // Request return URLs must be absolute HTTP(S) URLs.
+        if (apiOrigin != null && !apiOrigin.isBlank()) {
+            String configured = apiOrigin.trim();
+            configuredOrigin(configured); // Require an origin, not a path or query.
+            URI origin = URI.create(configured);
+            return origin.getScheme() + "://" + origin.getRawAuthority() + uri.getRawPath()
+                    + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery())
+                    + (uri.getRawFragment() == null ? "" : "#" + uri.getRawFragment());
+        }
+        return allowedReturnUrl(target, loginUrl, allowedOrigins);
+    }
 
-	private static boolean isAllowed(HttpServletRequest request, String target) {
-		if (target.indexOf('\\') >= 0 || target.chars().anyMatch(c -> c <= 0x20 || c == 0x7f)) {
-			return false;
-		}
-		URI uri;
-		try {
-			uri = URI.create(target);
-		} catch (IllegalArgumentException e) {
-			return false;
-		}
-		if (!uri.isAbsolute()) {
-			// relative reference, but not a network-path one (//host)
-			return uri.getRawAuthority() == null && !target.startsWith("//");
-		}
-		String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-		if (!(scheme.equals("http") || scheme.equals("https")) || uri.getHost() == null || uri.getRawUserInfo() != null) {
-			return false;
-		}
-		// same origin as this request, or the configured public application url (proxies)
-		if (request != null && request.getServerName() != null && origin(uri).equals(requestOrigin(request))) {
-			return true;
-		}
-		if (matchesOrigin(uri, applicationUrl()) || matchesOrigin(uri, socialProperty("redirect"))) {
-			return true;
-		}
-		String extra = socialProperty("redirect_allowed_origins");
-		if (extra != null) {
-			for (String origin : extra.split(",")) {
-				if (matchesOrigin(uri, origin)) {
-					return true;
-				}
-			}
-		}
-		// an explicit domain whitelist stays a valid way to allow other hosts
-		String whiteList = Utility.getDIHelperProperty(Constants.WHITE_LIST_DOMAINS);
-		if (whiteList != null && !whiteList.trim().isEmpty()) {
-			try {
-				WebUtility.checkIfValidDomain(target);
-				return true;
-			} catch (IllegalArgumentException | IllegalStateException e) {
-				return false;
-			}
-		}
-		return false;
-	}
+    private static URI parseTarget(String value) {
+        if (value == null || value.isBlank() || value.indexOf('\\') >= 0
+                || value.chars().anyMatch(c -> c <= 0x20 || c == 0x7f)) {
+            throw new IllegalArgumentException("Invalid redirect URL");
+        }
+        return URI.create(value);
+    }
 
-	// social.properties may not be loaded (minimal installs, tests); treat that as not configured
-	private static String socialProperty(String key) {
-		try {
-			return SocialPropertiesUtil.getInstance().getProperty(key);
-		} catch (RuntimeException e) {
-			return null;
-		}
-	}
+    private static String configuredOrigin(String value) {
+        URI uri = parseTarget(value);
+        if ((uri.getRawPath() != null && !uri.getRawPath().isEmpty() && !"/".equals(uri.getRawPath()))
+                || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("Redirect allowlist entries must be origins");
+        }
+        return httpOrigin(uri);
+    }
 
-	private static String applicationUrl() {
-		try {
-			return Utility.getApplicationUrl();
-		} catch (RuntimeException e) {
-			return null;
-		}
-	}
-
-	private static String requestOrigin(HttpServletRequest request) {
-		String scheme = request.getScheme() == null ? "" : request.getScheme().toLowerCase(Locale.ROOT);
-		int port = request.getServerPort() > 0 ? request.getServerPort() : ("https".equals(scheme) ? 443 : 80);
-		return scheme + "://" + request.getServerName().toLowerCase(Locale.ROOT) + ":" + port;
-	}
-
-	private static boolean matchesOrigin(URI uri, String configured) {
-		if (configured == null || configured.isBlank()) {
-			return false;
-		}
-		try {
-			URI other = URI.create(configured.trim());
-			return other.getHost() != null && origin(uri).equals(origin(other));
-		} catch (IllegalArgumentException e) {
-			return false;
-		}
-	}
-
-	private static String origin(URI uri) {
-		String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-		int port = uri.getPort() != -1 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
-		return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port;
-	}
+    private static String httpOrigin(URI uri) {
+        String scheme = uri.getScheme();
+        if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))
+                || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getPort() > 65535) {
+            throw new IllegalArgumentException("Redirect must use an HTTP(S) origin without user information");
+        }
+        scheme = scheme.toLowerCase(Locale.ROOT);
+        int port = uri.getPort() == -1 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
+        return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port;
+    }
 }

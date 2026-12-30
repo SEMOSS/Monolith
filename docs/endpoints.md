@@ -8,6 +8,7 @@ The Monolith WAR hosts several Jakarta REST applications. Each application has i
 | [GitHubApplication](../src/prerna/semoss/web/app/GitHubApplication.java) | `/Monolith/github` | GitHub App setup, project links, callbacks, and push webhooks |
 | [MicrosoftGraphApplication](../src/prerna/semoss/web/app/MicrosoftGraphApplication.java) | `/Monolith/msgraph` | Microsoft mailbox/calendar subscriptions and notifications |
 | [HealthApplication](../src/prerna/semoss/web/app/HealthApplication.java) | `/Monolith/health` | Liveness, readiness, and resource status |
+| [TrustedTokenApplication](../src/prerna/semoss/web/app/TrustedTokenApplication.java) | `/Monolith/token` | Trusted integration token service |
 | [AdminApplication](../src/prerna/semoss/web/app/AdminApplication.java) | `/Monolith/adminconfig` | Initial administrator setup |
 
 Paths below include the application base. `{...}` denotes an ID or other path parameter to replace; `*` denotes a route family for navigation, not a literal request URL. Engine IDs follow a hyphen in these routes: for example, `/Monolith/api/storage-<storage-id>/list`.
@@ -138,80 +139,6 @@ These resources also belong to **MonolithApplication** and retain the `/Monolith
 
 OpenAI also exposes the listed routes without `/v1` and a legacy `POST /Monolith/api/model/openai/completions` route. Ollama exposes `/chat` and `/generate` aliases beneath `/Monolith/api/model/ollama`. The second `/api` in the Ollama chat/generate paths belongs to the compatibility route itself.
 
-A call refused by a [model usage limit](#model-usage-limits) answers with the error in the provider's shape and a `code`:
-
-| Refused by | Status | `code` | `Retry-After` |
-| --- | --- | --- | --- |
-| A minute or hour rule | `429` | `rate_limit_exceeded` | The seconds until the rule resets |
-| A day or longer rule | `429` | `usage_limit_reached` | None, so clients do not keep retrying until it resets |
-| Limits that cannot be checked right now, such as a cluster that cannot reach Redis | `503` | `usage_limits_unavailable` | None |
-
-OpenAI answers `{"error": {"message", "type", "code"}, "errorMessage"}`, Anthropic `{"type": "error", "error": {"type", "message", "code"}}` with the type `rate_limit_error` (`api_error` for a `503`), and Ollama `{"error", "code", "errorMessage"}`. A streaming call is checked before its stream starts; a refusal after that is reported inside the stream. Every other error keeps its status and body.
-
-### Model usage limits
-
-A model usage limit is JSON: Unlimited, or rules that must all have usage left.
-
-```json
-{
-  "unlimited": false,
-  "rules": [
-    { "metric": "TOKENS", "amount": 100000, "window": "MINUTE", "counts": "EACH_PERSON" },
-    { "metric": "COST", "amount": 500000000, "window": "MONTH", "counts": "SHARED" }
-  ]
-}
-```
-
-`metric` is `TOKENS`, `COST` (millionths of a US dollar, on models with known prices) or `COMPUTE_TIME` (milliseconds). `window` is `MINUTE`, `HOUR`, `DAY`, `WEEK`, `MONTH` or `YEAR`, in UTC. `windowLength` is how long a `MINUTE` window (1 to 59 minutes) or an `HOUR` window (1 to 24 hours) is; it is left out for 1, and other windows are always 1 long. `counts` is `SHARED` (team limits, public use, model totals and team totals) or `EACH_PERSON`. A limit has one rule for each metric, window, window length and `counts`. An empty value means no limit defined, and so does an amount of `0`. Responses leave out fields with no value, so a source with no limit defined has no `usageLimit`.
-
-Only a model's owners, and admins in admin mode, set usage limits on it: a person's, a team's, public use and the model's total. Editors still add people and change the level of Read-Only and Editor people; their adds give no limit and their changes keep the current one. A change by an editor that leaves any other limit is refused with "Only owners can set usage limits".
-
-These endpoints read and set limits that are not part of a grant. Requests without a signed in user get `401` from each.
-
-| Method and endpoint | Inputs / purpose | Who may call |
-| --- | --- | --- |
-| `GET /Monolith/api/auth/permissionBatch/getUsageLimitPath` | `engineId`, `userId`, `userType` (required, in any case); how limits apply to one person on a model: `engineId`, `person`, `billedLimitType`, the `ceilings`, then the `steps` in billing order, each with its state, rules, use and reset times. The person must have a grant on the model, their own or a custom team's; the model being public is not enough. Limits that count use on other models stay private: the `ALL_MODELS` and `PLATFORM` steps have no `rules` and say `"rulesHidden": true`, and `TEAM` steps have no `teamTotal` | The model's editors and owners |
-| `GET /Monolith/api/auth/admin/permissionBatch/getUsageLimitPath` | The same, for any person on any model, with every step's `rules` and each team's `teamTotal`; `userType` is required | Admins |
-| `GET /Monolith/api/auth/permissionBatch/getMyUsageLimitPath` | `engineId`; the same, for the signed in person, with every step's `rules` and each team's `teamTotal` | Anyone who can use the model |
-| `GET /Monolith/api/auth/permissionBatch/getMyUsageLimitPaths` | `{"models": [{"engineId", "name", "subtype", "path"}]}`: the signed in person's path, as `getMyUsageLimitPath` gives it, on every model they can use | Anyone signed in |
-| `GET /Monolith/api/auth/admin/modelUsage/getPlatformDefault` | `{"usageLimit"}`: the limit for everyone with no other limit, on any model | Admins |
-| `POST /Monolith/api/auth/admin/modelUsage/setPlatformDefault` | Form `usageLimit`, empty to remove it; answers as the read | Admins |
-| `GET /Monolith/api/auth/admin/modelUsage/getTeamTotal` | `groupId`, `type`; `{"usageLimit"}`: the team's total across all models | Admins |
-| `POST /Monolith/api/auth/admin/modelUsage/setTeamTotal` | Form `groupId`, `type`, `usageLimit`, empty to remove it; answers as the read | Admins |
-| `GET /Monolith/api/auth/group/getTeamTotal` | `groupId`; `{"usageLimit"}`: a custom team's total across all models | The team's managers |
-
-The endpoints that edit access (`edit...UserPermission(s)` for projects, engines and insights, `editGroup...Permission` for teams, and `setEngineDelegatedPermission` and `setProjectDelegatedPermission` for apps and engines, under `/Monolith/api/auth` and `/Monolith/api/auth/admin`) take `permission`, `endDate` or both (the team endpoints under `/admin` take the level's number, 1 to 3). The one left out stays as it is, and an empty `endDate` removes the end date. A request with neither, and no `usageLimit`, gets `400`. An engine's bulk edit reads both from each row of `userpermissions`; a project's or an insight's reads `permission` from each row and one `endDate` for all of them from the form. An `endDate` is an ISO date and time with a zone, in the future. An Author's (`OWNER`) access never ends, so an `endDate` with that permission, or for a person or a team that has it, gets `400`, and making someone an Author removes the end date they have.
-
-A `CHANGE` in a [permission batch](../src/prerna/semoss/web/services/local/auth/PermissionBatchResource.java) works the same way: `to` holds only what changes, what it leaves out stays as it is, and `"endDate": null` or `"usageLimit": null` removes that one.
-
-Limits on grants are set through [permission batches](../src/prerna/semoss/web/services/local/auth/PermissionBatchResource.java) (`usageLimit` on a grant) and through these endpoints:
-
-| Endpoint | Limit fields |
-| --- | --- |
-| `POST /Monolith/api/auth/engine/addEngineUserPermission`, `editEngineUserPermission`, and the same under `/Monolith/api/auth/admin/engine` | Form `usageLimit`, empty for no limit defined. An add without it gives no limit, and an edit without it, such as a change of level only, keeps the limit as it is |
-| `POST .../addEngineUserPermissions`, `editEngineUserPermissions` (user and admin) | Each `userpermissions` row's `usageLimit`. An added row without it gets no limit; an edited row without it keeps the person's limit, and an edited row whose `usageLimit` is null removes it |
-| `GET .../getEngineUsers` (user and admin) | Each row's `usage_limit` |
-| `POST /Monolith/api/auth/project/propagateProjectDependencyPermission(s)` | `usageLimit` (each row's, for the plural), for the models the project depends on. Without it, people added get no limit and people whose access changes keep theirs |
-| `POST /Monolith/api/auth/group/engine/addGroupEnginePermission`, `POST /Monolith/api/auth/admin/group/addGroupEnginePermission` | Form `usageLimit`: the team limit on a model |
-| `POST /Monolith/api/auth/admin/user/registerUser` | Form `modelUsageLimit`: the person's all-models default; without it, none is defined |
-| `POST /Monolith/api/auth/admin/user/editUser` | `model_usage_limit` in the `user` JSON, null for no limit defined; without the key, the default is kept as it is |
-| `GET /Monolith/api/auth/admin/user/getAllUsers` | Each row's `model_usage_limit` |
-| `POST /Monolith/api/auth/createUser` | None: self-registration ignores limit fields, since only admins set all-models defaults |
-
-### Steps answered on a person's computer
-
-[DesktopStepResource](../src/prerna/semoss/web/services/local/DesktopStepResource.java) serves the client that answers a `DESKTOP_CLI` model with a program on the person's own computer: a command line program, or Ollama. Each model call is a step, and a step is offered only to the signed-in session its work was started from. Every endpoint takes a JSON body with the `clientId` the client makes up for itself, such as a UUID for each window.
-
-| Method and endpoint | Inputs / purpose |
-| --- | --- |
-| `POST /Monolith/api/desktop/steps/poll` | `clientId`; `{"waiting", "active"}`: the steps to take, each with `stepId`, `jobId`, `program`, `model` and the number of `attachments`, and the ids of the steps this client has. A step that left `active` without an answer was stopped |
-| `POST /Monolith/api/desktop/steps/start` | `clientId`, `stepId`; take the step and return it with `stream`, which says whether to send the reply with `/progress`, and what the program is asked. For Ollama that is `chat`, the body to send to its `/api/chat` as it is. For a command line program it is `effort`, `systemPrompt`, `responseSchema` and `messages`, the conversation. Each message has its `text` and its `files`, each a `name`, `mimeType` and base64 `data`. Give the program each message as a block of its own, so that its prompt cache finds the earlier ones again |
-| `POST /Monolith/api/desktop/steps/progress` | `clientId`, `stepId`, `from`, `text`; send the text the program wrote since the last part, so the person reads the reply while it is written. `from` is how many characters of the reply come before the part, counted as Java and JavaScript count a string's length: a part that is sent again counts once, and one that leaves a gap is refused. Send the parts one after the other, a few times a second |
-| `POST /Monolith/api/desktop/steps/answer` | `clientId`, `stepId`, `text`; optional `promptTokens` (cache reads and writes included), `responseTokens` (thinking included), `cacheReadTokens`, `cacheCreationTokens`, `thinkingTokens`; answer the step. `text` is the whole reply, whether or not parts of it were sent before. `toolCalls`, for Ollama, lists the tools the model called, each a `name` and its `arguments` |
-| `POST /Monolith/api/desktop/steps/fail` | `clientId`, `stepId`, `message`; end the step with what went wrong, which the person sees |
-
-A client polls every second or two while its work runs. It counts as open for 90 seconds after a call, and a step it holds is offered to the session's other clients once it is not.
-
 ### MCP, A2A, and other core resources
 
 | Endpoint / route family | Purpose / implementation |
@@ -281,6 +208,17 @@ Base: **`/Monolith/health`**. Registered resource: [HealthResource](../src/prern
 
 Health probes use this dedicated application and do not require a user session.
 
+## TrustedTokenApplication
+
+Base: **`/Monolith/token`**. Registered resource: [TrustedTokenService](../src/prerna/semoss/web/services/config/TrustedTokenService.java).
+
+| Method and endpoint | Purpose |
+| --- | --- |
+| `POST /Monolith/token/getToken` | Request a trusted integration token using the configured client-credential flow |
+| `GET /Monolith/token/getToken` | Legacy variant; rejected when client/secret validation is enabled |
+
+The POST flow reads `client_id` and, when credential validation is enabled, `secret_key`. Configure trusted integrations through the deployment's token and filter settings. This application is separate from the login and resource-authorization APIs under `/Monolith/api/auth`.
+
 ## AdminApplication
 
 Base: **`/Monolith/adminconfig`**. Registered resource: [AdminConfigService](../src/prerna/semoss/web/services/config/AdminConfigService.java).
@@ -293,6 +231,6 @@ The startup filter and service restrict this setup path once the security databa
 
 ## Other web mappings
 
-Direct servlet mappings, static assets, and WebSockets are outside these six REST applications. For example, a SAML identity provider sends sign-ins to [SamlVerifierServlet](../src/prerna/semoss/web/services/saml/SamlVerifierServlet.java) at `/Monolith/saml/config/fedletapplication` and sign-outs to [SamlLogoutServlet](../src/prerna/semoss/web/services/saml/SamlLogoutServlet.java) at `/Monolith/saml/logout`. Consult [web.xml](../WebContent/WEB-INF/web.xml), the servlets' `@WebServlet` annotations, and the relevant WebSocket implementation for those contracts.
+Direct servlet mappings, static assets, and WebSockets are outside these six REST applications. For example, [SamlVerifierServlet](../src/prerna/semoss/web/services/saml/SamlVerifierServlet.java) is mapped at `/Monolith/saml/config/fedletapplication`. Consult [web.xml](../WebContent/WEB-INF/web.xml) and the relevant WebSocket implementation for those contracts.
 
 When testing route changes in the local Docker image, verify the effective descriptor: the [local build workflow](../README.md#quick-start-with-docker) preserves `web.xml` from the base image. See the [core integration guide](https://github.com/SEMOSS/Semoss/blob/dev/docs/integrations/monolith_interaction.md) for request execution and agent boundaries.
