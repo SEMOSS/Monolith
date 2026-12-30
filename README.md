@@ -196,7 +196,7 @@ docker compose -f semoss-with-postgres.yml logs -f semoss
 
 Restarting an existing container alone does not replace its image. Use your selected Compose filename and service names if running a different topology.
 
-For Java build verification, run `mvn verify` from Monolith. The repository currently has no dedicated test source tree, so a successful build is not API integration coverage. Run the relevant [Semoss tests](https://github.com/SEMOSS/Semoss#running-tests) for core changes and exercise affected API and UI flows against the local stack. The Docker build script skips test execution.
+For Java build verification, run `mvn verify` from Monolith, which also runs the tests in [test/](test/). They do not cover the API end to end, so run the relevant [Semoss tests](https://github.com/SEMOSS/Semoss#running-tests) for core changes and exercise affected API and UI flows against the local stack. The Docker build script skips test execution.
 
 Check that the application starts, sign-in succeeds, the changed operation behaves as expected, and logs show no related startup or request failures. Changes to authentication or filters should also be checked against the intended unauthenticated and unauthorized behavior.
 
