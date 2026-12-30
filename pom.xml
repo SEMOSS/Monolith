@@ -39,6 +39,10 @@
 		<ci.version>6.1.0-SNAPSHOT</ci.version>
 		<project.build.sourceEncoding>cp1252</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>cp1252</project.reporting.outputEncoding>
+		<!-- How many processes run the test classes at the same time: one for every two
+		     cores, and at least one. -DforkCount=1 on the command line runs them all in
+		     one process. -->
+		<forkCount>0.5C</forkCount>
 		<!-- Shared by the dev and deploy profiles, which configure the same plugin. Stay on
 		     3.4.x: 3.5 also applies the deploy profile's packagingExcludes to the exploded
 		     webapp, which leaves the WEB-INF/lib the libraries tarballs read empty. -->
@@ -128,6 +132,12 @@
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>3.7.0</version>
+				<configuration>
+					<!-- Surefire turns Java assertions on for every class. With them on, RDF4J copies and
+					     compares the plan of each query after every optimizer. -da turns off the
+					     assertions of RDF4J alone; its three dots cover every package below it. -->
+					<argLine>-da:org.eclipse.rdf4j...</argLine>
+				</configuration>
 			</plugin>
 			<plugin>
 				<groupId>com.mycila</groupId>
