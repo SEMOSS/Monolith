@@ -30,7 +30,6 @@ package prerna.web.conf;
 import java.io.IOException;
 import java.util.UUID;
 
-import org.apache.logging.log4j.CloseableThreadContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -45,10 +44,9 @@ import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.logging.SemossLogUtils;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.rpa.config.JobConfigKeys;
-import prerna.web.services.util.WebUtility;
+import prerna.util.Constants;
 
 public class SchedulerFilter implements Filter {
 
@@ -76,40 +74,34 @@ public class SchedulerFilter implements Filter {
 			return;
 		}
 
-		// every line the request logs from here on names the job it runs, and the
-		// thread carries the job no further than this request
-		try (CloseableThreadContext.Instance jobLogContext = CloseableThreadContext.put(SemossLogUtils.SCHEDULED_JOB_ID,
-				jobId)) {
-			HttpSession session = request.getSession(true);
-			String userAccess = request.getParameter(JobConfigKeys.USER_ACCESS);
-			// Add user info to the insight
-			User user = new User();
-			String[] accessPairs = userAccess.split(",");
-			for (String accessPair : accessPairs) {
-				String[] providerAndId = accessPair.split(":", 2);
+		HttpSession session = request.getSession(true);
+		String userAccess = request.getParameter(JobConfigKeys.USER_ACCESS);
+		// Add user info to the insight
+		User user = new User();
+		String[] accessPairs = userAccess.split(",");
+		for (String accessPair : accessPairs) {
+			String[] providerAndId = accessPair.split(":", 2);
 
-				// Get the auth provider
-				AuthProvider provider = AuthProvider.valueOf(providerAndId[0]);
+			// Get the auth provider
+			AuthProvider provider = AuthProvider.valueOf(providerAndId[0]);
 
-				// Get the id
-				String id = providerAndId[1];
+			// Get the id
+			String id = providerAndId[1];
 
-				// Create the access token
-				AccessToken token = new AccessToken();
-				token.setProvider(provider);
-				token.setId(id);
-				token.setName("scheduler_" + UUID.randomUUID());
-				user.setAccessToken(token);
-			}
-			// signs the session and this thread in, so the lines name the user too
-			WebUtility.setSessionUser(session, user);
-
-			// clean up the table
-			SchedulerDatabaseUtility.removeExecutionId(execId);
-
-			// continue
-			arg2.doFilter(arg0, arg1);
+			// Create the access token
+			AccessToken token = new AccessToken();
+			token.setProvider(provider);
+			token.setId(id);
+			token.setName("scheduler_" + UUID.randomUUID());
+			user.setAccessToken(token);
 		}
+		session.setAttribute(Constants.SESSION_USER, user);
+
+		// clean up the table
+		SchedulerDatabaseUtility.removeExecutionId(execId);
+
+		// continue
+		arg2.doFilter(arg0, arg1);
 	}
 
 	@Override

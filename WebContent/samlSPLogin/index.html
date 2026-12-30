@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en" xml:lang="en">
+	<head>
+		<title>SAML Login</title>
+		<script>
+			function redirectSAML() {
+				// Only sibling endpoints are valid; never derive a destination from query/fragment text.
+				if (window.location.pathname.endsWith('/samlSPLogin')) {
+					window.location.replace('./SPSSOServlet');
+				} else {
+					window.location.replace('../SPSSOServlet');
+				}
+			}
+		</script>
+	</head>
+
+	<body onload="redirectSAML()">
+	</body>
+</html>
