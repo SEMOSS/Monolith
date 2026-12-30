@@ -36,15 +36,6 @@ services:
       CHROOT_SYMLINK_PATHS: /usr/lib/python
       FAKECHROOT_EXCLUDE_PATH: /dev
 
-      # node agent execution environment (ExecuteNodeCode agent tool)
-      NODE_HOME: /opt/node
-      AGENT_DEFAULT_TOOLS_ENABLE_NODE: 'true'
-
-      # semoss-maintained services, run from
-      # Semoss/docker-compose-examples/engines/semoss-maintained/
-      UNOSERVER: 'http://semoss-unoserver:8080'
-      NODE_SERVER_ENDPOINT: 'http://semoss-node-builder:3000'
-
       # local master
       CUSTOM_LM_RDBMS_TYPE : "postgres"
       CUSTOM_LM_DRIVER: "org.postgresql.Driver"
@@ -130,6 +121,7 @@ services:
   db:
     image: postgres:18
     container_name: postgres
+    restart: always
     environment:
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mylocalfipspassword
@@ -149,7 +141,7 @@ services:
 
   # cloud storage
   minio:
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    image: minio/minio:latest
     container_name: minio
     ports:
       - "9000:9000"  # S3 API
@@ -178,8 +170,4 @@ volumes:
   minio_data:
 
 networks:
-  # the same network as Semoss/docker-compose-examples, so this stack reaches the
-  # engines/ and engines/semoss-maintained/ services there by container name
   mynetwork:
-    external: true
-    name: semoss-net

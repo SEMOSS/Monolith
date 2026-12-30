@@ -179,13 +179,13 @@
       <url-pattern>/*</url-pattern>
    </filter-mapping>
   
-   <!-- API user (robot account) login with its client id and secret -->
+   <!-- Trusted Token Filter -->
    <filter>
-      <filter-name>ApiUserLoginFilter</filter-name>
-      <filter-class>prerna.web.conf.ApiUserLoginFilter</filter-class>
+      <filter-name>TrustedTokenFilter</filter-name>
+      <filter-class>prerna.web.conf.TrustedTokenFilter</filter-class>
    </filter>
    <filter-mapping>
-      <filter-name>ApiUserLoginFilter</filter-name>
+      <filter-name>TrustedTokenFilter</filter-name>
       <url-pattern>/*</url-pattern>
    </filter-mapping>
    
@@ -253,47 +253,82 @@
       <url-pattern>/api/schedule/*</url-pattern>
    </filter-mapping>
    
-   <!-- SAML for everyone who is not signed in. setSamlFilter.sh turns on one of
-        the two filters below from SAML_FILTER, and only one of them can be on:
-        idp for IdpSamlFilter, where the identity provider starts the login
-        through its idpssoinit endpoint, or sp for SpSamlFilter, where SEMOSS
-        sends the identity provider a login request. SAML_FILTER_COOKIE_DOMAIN
-        sets their customDomain, a parent domain whose subdomains share one
-        session. IdpSamlFilter's loginUrl, when set, is an identity provider's
-        own address for starting a login, used in place of IdpSSOServlet. -->
-   <!--IDP_SSO_FILTER_FLAG_START
+   <!-- SSO Filter for SAML -->
+   <!--
    <filter>
-      <filter-name>IdpSamlFilter</filter-name>
-      <filter-class>prerna.web.conf.IdpSamlFilter</filter-class>
+      <filter-name>SSOFilter</filter-name>
+      <filter-class>prerna.web.conf.SSOFilter</filter-class>
       <init-param>
-         <param-name>customDomain</param-name>
-         <param-value></param-value>
-      </init-param>
-      <init-param>
-         <param-name>loginUrl</param-name>
-         <param-value></param-value>
-      </init-param>
+			<param-name>countUserEntry</param-name>
+			<param-value>false</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>countUserEntryDb</param-name>
+			<param-value>9809c0f7-04c6-43d8-87aa-2553b4a7832a</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>logUserInfo</param-name>
+			<param-value>false</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>logUserInfoPath</param-name>
+			<param-value></param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>logUserInfoSep</param-name>
+			<param-value>,</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>customDomain</param-name>
+			<param-value>health.mil</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>loginPath</param-name>
+			<param-value>/samlLogin/</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>loginUrl</param-name>
+			<param-value></param-value>
+	  </init-param>
    </filter>
    <filter-mapping>
-      <filter-name>IdpSamlFilter</filter-name>
+      <filter-name>SSOFilter</filter-name>
       <url-pattern>/api/*</url-pattern>
    </filter-mapping>
-   IDP_SSO_FILTER_FLAG_END-->
-
-   <!--SP_SSO_FILTER_FLAG_START
-   <filter>
-      <filter-name>SpSamlFilter</filter-name>
-      <filter-class>prerna.web.conf.SpSamlFilter</filter-class>
+   -->
+   
+   <!-- <filter>
+      <filter-name>SPSSOFilter</filter-name>
+      <filter-class>prerna.web.conf.SSOFilter</filter-class>
       <init-param>
-         <param-name>customDomain</param-name>
-         <param-value></param-value>
-      </init-param>
+			<param-name>countUserEntry</param-name>
+			<param-value>false</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>logUserInfo</param-name>
+			<param-value>false</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>loginPath</param-name>
+			<param-value>/samlSPLogin/</param-value>
+	  </init-param>
    </filter>
    <filter-mapping>
-      <filter-name>SpSamlFilter</filter-name>
+      <filter-name>SPSSOFilter</filter-name>
+      <url-pattern>/api/*</url-pattern>
+   </filter-mapping> -->
+   
+   <!--  allow anonymous users -->
+   <!-- 
+   <filter>
+      <filter-name>AnonymousUserFilter</filter-name>
+      <filter-class>prerna.web.conf.AnonymousUserFilter</filter-class>
+   </filter>
+   <filter-mapping>
+      <filter-name>AnonymousUserFilter</filter-name>
       <url-pattern>/api/*</url-pattern>
    </filter-mapping>
-   SP_SSO_FILTER_FLAG_END-->
+   -->
    
    <!-- CAC FILTER -->
    <!--  
@@ -450,6 +485,23 @@
    -->
    <!-- End Waffle -->
    
+   <!-- Allow Token Filter -->
+   <filter>
+      <filter-name>NoUserInSessionTrustedTokenFilter</filter-name>
+      <filter-class>prerna.web.conf.NoUserInSessionTrustedTokenFilter</filter-class>
+	  <init-param>
+			<param-name>trustedTokenPrefix</param-name>
+			<param-value>sencha</param-value>
+	  </init-param>
+	  <init-param>
+			<param-name>trustedTokenDomain</param-name>
+			<param-value>*</param-value>
+	  </init-param>
+   </filter>
+   <filter-mapping>
+      <filter-name>NoUserInSessionTrustedTokenFilter</filter-name>
+      <url-pattern>/api/*</url-pattern>
+   </filter-mapping>
    <!-- This is the main filter for security -->
    <filter>
       <filter-name>NoUserInSessionFilter</filter-name>
@@ -573,6 +625,23 @@
       <servlet-name>MicrosoftGraphApplication</servlet-name>
       <url-pattern>/msgraph/*</url-pattern>
    </servlet-mapping>
+   <!-- Servlet For External Applications Registering a Trusted Token To Alias User -->
+   <servlet>
+      <servlet-name>TrustedTokenApplication</servlet-name>
+      <servlet-class>org.jboss.resteasy.plugins.server.servlet.HttpServletDispatcher</servlet-class>
+      <init-param>
+         <param-name>jakarta.ws.rs.Application</param-name>
+         <param-value>prerna.semoss.web.app.TrustedTokenApplication</param-value>
+      </init-param>
+      <init-param>
+	     <param-name>resteasy.servlet.mapping.prefix</param-name>
+	     <param-value>/token</param-value>
+	  </init-param>
+   </servlet>
+   <servlet-mapping>
+      <servlet-name>TrustedTokenApplication</servlet-name>
+      <url-pattern>/token/*</url-pattern>
+   </servlet-mapping>
    <!-- Servlet For Health / Liveness Checks -->
    <servlet>
       <servlet-name>HealthApplication</servlet-name>
@@ -639,6 +708,14 @@
       <param-value>false</param-value>
    </context-param>
    <context-param>
+      <param-name>anonymous-users-allowed</param-name>
+      <param-value>false</param-value>
+   </context-param>
+      <context-param>
+      <param-name>anonymous-users-upload-data</param-name>
+      <param-value>false</param-value>
+   </context-param>
+   <context-param>
       <param-name>use-logout-page</param-name>
       <param-value>false</param-value>
    </context-param>
@@ -668,6 +745,9 @@
    </listener>
    <listener>
       <listener-class>prerna.web.conf.UserDBLoader</listener-class>
+   </listener>
+   <listener>
+      <listener-class>prerna.web.conf.NoUserInSessionTrustedTokenListener</listener-class>
    </listener>
    <listener>
       <listener-class>prerna.semoss.web.github.GitHubLifecycleListener</listener-class>
