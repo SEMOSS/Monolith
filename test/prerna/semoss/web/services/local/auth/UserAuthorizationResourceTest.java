@@ -318,19 +318,37 @@ class UserAuthorizationResourceTest {
 	@Test
 	void buildsTheSubjectFromTheActiveThemeName() throws Exception {
 		Gson gson = new Gson();
-		String doubleEncoded = gson.toJson(gson.toJson(Map.of("name", "Acme\r\nLabs")));
+		String theme = gson.toJson(Map.of("version", 3, "client", Map.of("brand", Map.of("name", "Acme\r\nLabs"))));
+		String doubleEncoded = gson.toJson(theme);
 		try (Statics statics = new Statics(); MockedStatic<Utility> utility = applicationUrl()) {
 			allowResetFor(statics, "bob@example.com");
-			statics.themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", doubleEncoded),
-					Map.of("THEME_MAP", "{not json"));
+			statics.themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", theme),
+					Map.of("THEME_MAP", doubleEncoded));
 
 			resource.setupResetPassword(null, anonymousJson("{\"email\":\"bob@example.com\",\"type\":\"NATIVE\"}"));
 			resource.setupResetPassword(null, anonymousJson("{\"email\":\"bob@example.com\",\"type\":\"NATIVE\"}"));
 
-			verify(statics.email).sendPasswordResetRequestEmail("bob@example.com", RESET_LINK,
+			verify(statics.email, Mockito.times(2)).sendPasswordResetRequestEmail("bob@example.com", RESET_LINK,
 					"Acme Labs Reset Password Request");
-			verify(statics.email).sendPasswordResetRequestEmail("bob@example.com", RESET_LINK,
-					"SEMOSS Reset Password Request");
+		}
+	}
+
+	@Test
+	void usesTheDefaultNameInTheSubjectWhenTheThemeHasNoClientName() throws Exception {
+		List<String> themeMaps = List.of("{\"version\":3,\"playground\":{\"brand\":{\"name\":\"Acme Chat\"}}}",
+				"{\"version\":3,\"client\":{\"brand\":{\"name\":\" \"}}}", "{\"version\":3,\"client\":\"Acme\"}",
+				"{not json");
+		for (String themeMap : themeMaps) {
+			try (Statics statics = new Statics(); MockedStatic<Utility> utility = applicationUrl()) {
+				allowResetFor(statics, "bob@example.com");
+				statics.themes.when(AdminThemeUtils::getActiveAdminTheme).thenReturn(Map.of("THEME_MAP", themeMap));
+
+				resource.setupResetPassword(null,
+						anonymousJson("{\"email\":\"bob@example.com\",\"type\":\"NATIVE\"}"));
+
+				verify(statics.email).sendPasswordResetRequestEmail("bob@example.com", RESET_LINK,
+						"SEMOSS Reset Password Request");
+			}
 		}
 	}
 
