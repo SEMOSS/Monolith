@@ -30,8 +30,9 @@ package prerna.semoss.web.app;
 import java.util.HashSet;
 import java.util.Set;
 
-import jakarta.ws.rs.ApplicationPath;
-import jakarta.ws.rs.core.Application;
+import javax.ws.rs.ApplicationPath;
+import javax.ws.rs.core.Application;
+
 import prerna.remoteviewer.api.RemoteBrowserSessionController;
 import prerna.semoss.web.form.FormResource;
 import prerna.semoss.web.services.config.ServerConfigurationResource;
@@ -40,7 +41,6 @@ import prerna.semoss.web.services.local.AdminThemeResource;
 import prerna.semoss.web.services.local.AnthropicEndpoints;
 import prerna.semoss.web.services.local.AuthorizationResource;
 import prerna.semoss.web.services.local.DatabaseEngineResource;
-import prerna.semoss.web.services.local.DesktopStepResource;
 import prerna.semoss.web.services.local.EngineRouteResource;
 import prerna.semoss.web.services.local.ExecuteInsightResource;
 import prerna.semoss.web.services.local.FunctionEngineResource;
@@ -59,18 +59,13 @@ import prerna.semoss.web.services.local.VectorEngineResource;
 import prerna.semoss.web.services.local.auth.AdminEngineAuthorizationResource;
 import prerna.semoss.web.services.local.auth.AdminGroupAuthorizationResource;
 import prerna.semoss.web.services.local.auth.AdminInsightAuthorizationResource;
-import prerna.semoss.web.services.local.auth.AdminModelUsageResource;
-import prerna.semoss.web.services.local.auth.AdminPermissionBatchResource;
 import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResource;
 import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResource;
-import prerna.semoss.web.services.local.auth.CatalogDependencyAuthorizationResource;
 import prerna.semoss.web.services.local.auth.EngineAuthorizationResource;
-import prerna.semoss.web.services.local.auth.GroupAuthorizationResource;
 import prerna.semoss.web.services.local.auth.GroupEngineAuthorizationResource;
 import prerna.semoss.web.services.local.auth.GroupInsightAuthorizationResource;
 import prerna.semoss.web.services.local.auth.GroupProjectAuthorizationResource;
 import prerna.semoss.web.services.local.auth.InsightAuthorizationResource;
-import prerna.semoss.web.services.local.auth.PermissionBatchResource;
 import prerna.semoss.web.services.local.auth.ProjectAuthorizationResource;
 import prerna.semoss.web.services.local.auth.UserAuthorizationResource;
 import prerna.upload.FileUploader;
@@ -79,74 +74,64 @@ import prerna.upload.ImageUploader;
 @ApplicationPath("/api")
 public class MonolithApplication extends Application {
 
-	private Set<Class<?>> classes = new HashSet<>();
+	private Set<Object> singletons = new HashSet<Object>();
 
 	public MonolithApplication() {
 		// core
-		classes.add(UserResource.class);
-		classes.add(NameServer.class);
-		classes.add(FileUploader.class);
-		classes.add(ImageUploader.class);
-		classes.add(SessionResource.class);
+		singletons.add(new UserResource());
+		singletons.add(new NameServer());
+		singletons.add(new FileUploader());
+		singletons.add(new ImageUploader());
+		singletons.add(new SessionResource());
 		// engine interfaces
-		classes.add(EngineRouteResource.class);
-		classes.add(DatabaseEngineResource.class);
-		classes.add(StorageEngineResource.class);
-		classes.add(ModelEngineResource.class);
-		// model calls a person answers on their own computer
-		classes.add(DesktopStepResource.class);
-		classes.add(VectorEngineResource.class);
-		classes.add(FunctionEngineResource.class);
-		classes.add(ProjectResource.class);
+		singletons.add(new EngineRouteResource());
+		singletons.add(new DatabaseEngineResource());
+		singletons.add(new StorageEngineResource());
+		singletons.add(new ModelEngineResource());
+		singletons.add(new VectorEngineResource());
+		singletons.add(new FunctionEngineResource());
+		singletons.add(new ProjectResource());
 		// authorization resources
-		classes.add(AuthorizationResource.class);
-		classes.add(EngineAuthorizationResource.class);
-		classes.add(ProjectAuthorizationResource.class);
-		classes.add(InsightAuthorizationResource.class);
-		classes.add(UserAuthorizationResource.class);
-		classes.add(CatalogDependencyAuthorizationResource.class);
+		singletons.add(new AuthorizationResource());
+		singletons.add(new EngineAuthorizationResource());
+		singletons.add(new ProjectAuthorizationResource());
+		singletons.add(new InsightAuthorizationResource());
+		singletons.add(new UserAuthorizationResource());
 		// admin authorization
-		classes.add(AdminEngineAuthorizationResource.class);
-		classes.add(AdminProjectAuthorizationResource.class);
-		classes.add(AdminInsightAuthorizationResource.class);
-		classes.add(AdminUserAuthorizationResource.class);
+		singletons.add(new AdminEngineAuthorizationResource());
+		singletons.add(new AdminProjectAuthorizationResource());
+		singletons.add(new AdminInsightAuthorizationResource());
+		singletons.add(new AdminUserAuthorizationResource());
 		// group authorization
-		classes.add(GroupEngineAuthorizationResource.class);
-		classes.add(GroupProjectAuthorizationResource.class);
-		classes.add(GroupInsightAuthorizationResource.class);
-		// group managers maintain the members of their custom groups
-		classes.add(GroupAuthorizationResource.class);
-		// Bulk Access Management validates and saves many access changes together
-		classes.add(PermissionBatchResource.class);
-		classes.add(AdminPermissionBatchResource.class);
-		// admins set the platform default model usage limit and team totals
-		classes.add(AdminModelUsageResource.class);
+		singletons.add(new GroupEngineAuthorizationResource());
+		singletons.add(new GroupProjectAuthorizationResource());
+		singletons.add(new GroupInsightAuthorizationResource());
 		// group admin authorization
-		classes.add(AdminGroupAuthorizationResource.class);
+		singletons.add(new AdminGroupAuthorizationResource());
 		// insight execution
-		classes.add(ExecuteInsightResource.class);
-		classes.add(ShareInsightResource.class);
-		classes.add(SchedulerResource.class);
+		singletons.add(new ExecuteInsightResource());
+		singletons.add(new ShareInsightResource());
+		singletons.add(new SchedulerResource());
 		// other
-		classes.add(AdminThemeResource.class);
-		classes.add(ServerConfigurationResource.class);
+		singletons.add(new AdminThemeResource());
+		singletons.add(new ServerConfigurationResource());
 		// legacy forms - still used in production - RDF specific
-		classes.add(FormResource.class);
+		singletons.add(new FormResource());
 
 		// openai endpoints for CFG AI Model Inference
-		classes.add(OpenAIEndpoints.class);
-		classes.add(AnthropicEndpoints.class);
-		classes.add(OllamaEndpoints.class);
+		singletons.add(new OpenAIEndpoints());
+		singletons.add(new AnthropicEndpoints());
+		singletons.add(new OllamaEndpoints());
 		// MCP
-		classes.add(MCPResource.class);
+		singletons.add(new MCPResource());
 		// A2A
-		classes.add(A2AResource.class);
+		singletons.add(new A2AResource());
 		// Remote Browser Viewer
-		classes.add(RemoteBrowserSessionController.class);
+		singletons.add(new RemoteBrowserSessionController());
 	}
 
 	@Override
-	public Set<Class<?>> getClasses() {
-		return classes;
+	public Set<Object> getSingletons() {
+		return singletons;
 	}
 }

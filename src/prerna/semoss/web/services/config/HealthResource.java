@@ -30,10 +30,11 @@ package prerna.semoss.web.services.config;
 import java.util.HashMap;
 import java.util.Map;
 
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.Response;
+import javax.ws.rs.GET;
+import javax.ws.rs.Path;
+import javax.ws.rs.Produces;
+import javax.ws.rs.core.Response;
+
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -46,8 +47,8 @@ import prerna.web.services.util.WebUtility;
  * and web.xml) and bypasses the security / user-session filter chain.
  * <p>
  * None of these methods call
- * {@link jakarta.servlet.http.HttpServletRequest#getSession()}, so no
- * {@link jakarta.servlet.http.HttpSession} is ever created for a probe.
+ * {@link javax.servlet.http.HttpServletRequest#getSession()}, so no
+ * {@link javax.servlet.http.HttpSession} is ever created for a probe.
  * <p>
  * {@link prerna.web.conf.StartUpSuccessFilter} also skips {@code /health/*}, so
  * these probes remain reachable even when startup has failed.

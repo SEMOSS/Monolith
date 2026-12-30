@@ -35,6 +35,17 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
+import javax.annotation.security.PermitAll;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import javax.servlet.http.HttpSession;
+import javax.ws.rs.GET;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
+import javax.ws.rs.Produces;
+import javax.ws.rs.core.Context;
+import javax.ws.rs.core.Response;
+
 import org.apache.catalina.core.ApplicationContext;
 import org.apache.catalina.core.ApplicationContextFacade;
 import org.apache.catalina.core.StandardContext;
@@ -43,23 +54,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.owasp.encoder.Encode;
 
-import jakarta.annotation.security.PermitAll;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpSession;
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.POST;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.Response;
 import prerna.auth.User;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
 import prerna.util.insight.InsightUtility;
 import prerna.web.conf.DBLoader;
-import prerna.web.conf.UserSessionLoader;
 import prerna.web.services.util.WebUtility;
 
 @Path("/session")
@@ -184,14 +184,22 @@ public class SessionResource {
 			synchronized (lock) {
 				cancelTime = (Date) session.getAttribute(CANCEL_INVALIDATION);
 			}
-			if (cancelTime != null && execTime.before(cancelTime)) {
-				classLogger.info("Cancelled invalidating session");
-				output = "cancelled";
-			} else {
+			if (cancelTime == null) {
 				// kill the entire session
 				classLogger.info("Invalidating session");
-				endSession(session);
+				session.invalidate();
 				output = "invalidated";
+			} else {
+				boolean isCancelled = execTime.before(cancelTime);
+				if (isCancelled) {
+					classLogger.info("Cancelled invalidating session");
+					output = "cancelled";
+				} else {
+					// kill the entire session
+					classLogger.info("Invalidating session");
+					session.invalidate();
+					output = "invalidated";
+				}
 			}
 		} else {
 			// in case during the time this was called
@@ -250,7 +258,7 @@ public class SessionResource {
 
 			String customUrl = DBLoader.getCustomLogoutUrl();
 			if (customUrl != null && !customUrl.isEmpty()) {
-				response.setHeader("redirect", WebUtility.responseHeaderValue(customUrl));
+				response.setHeader("redirect", customUrl);
 				response.sendError(302, "Need to redirect to " + customUrl);
 			} else {
 				String scheme = WebUtility.inputSQLSanitizer(request.getScheme()); // http
@@ -270,7 +278,7 @@ public class SessionResource {
 				}
 				redirectUrl += contextPath + "/logout/";
 				redirectUrl = WebUtility.cleanHttpResponse(redirectUrl);
-				response.setHeader("redirect", WebUtility.responseHeaderValue(redirectUrl));
+				response.setHeader("redirect", redirectUrl);
 				response.sendError(302, "Need to redirect to " + redirectUrl);
 			}
 		} else {
@@ -278,23 +286,14 @@ public class SessionResource {
 
 			redirectUrl = redirectUrl + WebUtility.determineLoginExtension(request);
 			String encodedRedirectUrl = Encode.forHtml(redirectUrl);
-			response.setHeader("redirect", WebUtility.responseHeaderValue(encodedRedirectUrl));
+			response.setHeader("redirect", encodedRedirectUrl);
 			response.sendError(302, "Need to redirect to " + encodedRedirectUrl);
 		}
 
 		if (session != null) {
 			classLogger.info("Invalidating session");
-			endSession(session);
+			session.invalidate();
 		}
-	}
-
-	/**
-	 * Invalidate a live session on purpose, so session cleanup treats it as over (releasing
-	 * the user's sandbox lease) rather than as a server stop.
-	 */
-	private static void endSession(HttpSession session) {
-		session.setAttribute(UserSessionLoader.IS_SESSION_ENDED, true);
-		session.invalidate();
 	}
 
 	@GET

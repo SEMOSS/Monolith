@@ -32,8 +32,6 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
-import java.io.StringReader;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,14 +39,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import javax.servlet.http.HttpSession;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.w3c.dom.Document;
-import org.xml.sax.InputSource;
-import org.xml.sax.SAXException;
+import org.owasp.encoder.Encode;
 
 import com.sun.identity.plugin.session.SessionException;
 import com.sun.identity.saml.common.SAMLUtils;
@@ -62,11 +62,6 @@ import com.sun.identity.saml2.common.SAML2Exception;
 import com.sun.identity.saml2.profile.SPACSUtils;
 import com.sun.identity.saml2.protocol.Response;
 
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpServlet;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.utils.AdminSecurityGroupUtils;
@@ -76,10 +71,7 @@ import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.Utility;
 import prerna.web.conf.AdminStartupFilter;
-import prerna.web.conf.NoUserExistsFilter;
 import prerna.web.conf.util.SSOUtil;
-import prerna.web.services.util.RedirectUtility;
-import prerna.web.services.util.WebUtility;
 
 /**
  * Receives the SAML assertion callback from the IdP and finalizes login in this
@@ -90,7 +82,7 @@ import prerna.web.services.util.WebUtility;
  *
  * <ol>
  * <li>{@code IdpSSOServlet}: IdP-initiated redirect flow.</li>
- * <li>{@code SpSSOServlet}: SP-initiated AuthnRequest flow.</li>
+ * <li>{@code SPSSOServlet}: SP-initiated AuthnRequest flow.</li>
  * </ol>
  *
  * <p>
@@ -115,12 +107,6 @@ public class SamlVerifierServlet extends HttpServlet {
 	protected void doPost(HttpServletRequest request, HttpServletResponse response)
 			throws ServletException, IOException {
 		classLogger.info("Starting saml verification doPost.");
-		// NoUserExistsFilter covers /api/* only, so a SAML login checks for
-		// the first admin itself before it signs anyone in
-		if (NoUserExistsFilter.needsInitialAdmin()) {
-			response.sendRedirect(NoUserExistsFilter.getAdminSetupUrl());
-			return;
-		}
 		verifySamlOutput(request, response);
 		classLogger.info("Ending saml verification doPost.");
 	}
@@ -169,8 +155,7 @@ public class SamlVerifierServlet extends HttpServlet {
 			if ((relayUrl != null) && (relayUrl.length() != 0)) {
 				// something special for validation to send redirect
 				int stringPos = relayUrl.indexOf("sendRedirectForValidationNow=true");
-				// RelayState is not signed, so only follow it to an allowed destination
-				if (stringPos != -1 && RedirectUtility.allowedReturnUrl(request, relayUrl) != null) {
+				if (stringPos != -1) {
 					response.sendRedirect(relayUrl);
 					return;
 				}
@@ -206,16 +191,12 @@ public class SamlVerifierServlet extends HttpServlet {
 			for (AttributeStatement stmt : attrlist) {
 				List<Attribute> attributeList = stmt.getAttribute();
 				for (Attribute attr : attributeList) {
-					List<String> values = new ArrayList<>();
-					for (Object valueXml : attr.getAttributeValue()) {
-						String text = attributeValueText((String) valueXml);
-						if (!text.isBlank()) {
-							values.add(text);
-						}
+					Object[] valXmls = attr.getAttributeValue().toArray();
+					String[] samlValStrings = new String[valXmls.length];
+					for (int i = 0; i < samlValStrings.length; i++) {
+						samlValStrings[i] = StringUtils.substringBetween((String) valXmls[i], ">", "<");
 					}
-					if (!values.isEmpty()) {
-						sdo.addAttribute(attr.getName(), values.toArray(new String[0]));
-					}
+					sdo.addAttribute(attr.getName(), samlValStrings);
 				}
 			}
 
@@ -241,11 +222,6 @@ public class SamlVerifierServlet extends HttpServlet {
 			HttpSession session = request.getSession(true);
 			// Get all details from SamlDataObject and populate into user and token object.
 			establishUserInSession(mapper, request, session);
-			// how the identity provider knows this login, so that signing out
-			// here signs the user out there too (SamlSingleLogout), and a
-			// logout request from it finds this session (SamlLogoutAdapter)
-			new SamlLogin(entityID, nameId.toXMLString(true, true), (String) map.get(SAML2Constants.SESSION_INDEX))
-					.saveTo(session);
 			classLogger.info("Session is created and user all set to get in. Hold on, redirecting... ");
 			String originalRedirect = null;
 			if (session != null && session.getAttribute(SSOUtil.SAML_REDIRECT_KEY) != null) {
@@ -257,38 +233,15 @@ public class SamlVerifierServlet extends HttpServlet {
 			}
 
 			// Complete the SSO transaction by returning the user to their original target.
-			AdminStartupFilter.setSuccessfulRedirectUrl(originalRedirect);
-			// the stored value was checked when it was saved;
-			// html-encoding it here would break query strings
-			String redirectHeader = WebUtility.responseHeaderValue(originalRedirect);
-			response.setHeader("redirect", redirectHeader);
-			response.sendRedirect(redirectHeader);
+			String encodedRedirectUrl = Encode.forHtml(originalRedirect);
+			AdminStartupFilter.setSuccessfulRedirectUrl(encodedRedirectUrl);
+			response.setHeader("redirect", encodedRedirectUrl);
+			response.sendRedirect(encodedRedirectUrl);
 
 		} catch (SAML2Exception | IOException | SessionException | ServletException sme) {
 			classLogger.error("Failed to process SAML verification response.", sme);
 			SAMLUtils.sendError(request, response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
 					"failedToProcessSSOResponse", sme.getMessage());
-		}
-	}
-
-	/**
-	 * Reads the text of one AttributeValue element as the federation library hands
-	 * it over. The signature check ignores XML comments, so the value is the
-	 * element's whole text, with comments dropped and entities decoded.
-	 *
-	 * @param valueXml the serialized AttributeValue element
-	 * @return the element's text, empty for an empty element
-	 * @throws SAML2Exception if the value is not well formed XML
-	 */
-	private static String attributeValueText(String valueXml) throws SAML2Exception {
-		try {
-			DocumentBuilderFactory factory = Utility.getDocumentBuilderFactory();
-			factory.setNamespaceAware(true);
-			Document value = factory.newDocumentBuilder().parse(new InputSource(new StringReader(valueXml)));
-			return value.getDocumentElement().getTextContent();
-		} catch (ParserConfigurationException | SAXException | IOException e) {
-			classLogger.error("Unable to read a SAML attribute value", e);
-			throw new SAML2Exception("Unable to read a SAML attribute value");
 		}
 	}
 

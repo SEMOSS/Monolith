@@ -30,19 +30,20 @@ package prerna.semoss.web.services.local;
 import java.io.IOException;
 import java.util.Map;
 
+import javax.annotation.security.PermitAll;
+import javax.servlet.http.HttpServletRequest;
+import javax.ws.rs.Consumes;
+import javax.ws.rs.GET;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
+import javax.ws.rs.PathParam;
+import javax.ws.rs.Produces;
+import javax.ws.rs.core.Context;
+import javax.ws.rs.core.Response;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import jakarta.annotation.security.PermitAll;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.ws.rs.Consumes;
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.POST;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.PathParam;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.Response;
 import prerna.web.services.util.WebUtility;
 
 @Path("/function-{functionId}")
@@ -86,7 +87,7 @@ public class FunctionEngineResource {
 	}
 
 	/**
-	 * GetFunctionEngineDefinition(engine=[functionId])
+	 * GetFunctionEngineDefintion(engine=[functionId])
 	 */
 	@GET
 	@Path("/definition")
@@ -94,7 +95,7 @@ public class FunctionEngineResource {
 	public Response getDefinition(@Context HttpServletRequest request, @PathParam("functionId") String functionId) {
 		functionId = WebUtility.inputSanitizer(functionId);
 
-		String pixel = "GetFunctionEngineDefinition(engine=" + EngineRouteResource.GSON.toJson(functionId) + ")";
+		String pixel = "GetFunctionEngineDefintion(engine=" + EngineRouteResource.GSON.toJson(functionId) + ")";
 		return ResourceUtility.runPixel(request, pixel);
 	}
 

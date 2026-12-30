@@ -30,8 +30,9 @@ package prerna.semoss.web.app;
 import java.util.HashSet;
 import java.util.Set;
 
-import jakarta.ws.rs.ApplicationPath;
-import jakarta.ws.rs.core.Application;
+import javax.ws.rs.ApplicationPath;
+import javax.ws.rs.core.Application;
+
 import prerna.semoss.web.services.config.HealthResource;
 
 /**
@@ -40,14 +41,14 @@ import prerna.semoss.web.services.config.HealthResource;
 @ApplicationPath("/health")
 public class HealthApplication extends Application {
 
-	private Set<Class<?>> classes = new HashSet<>();
+	private Set<Object> singletons = new HashSet<Object>();
 
 	public HealthApplication() {
-		classes.add(HealthResource.class);
+		singletons.add(new HealthResource());
 	}
 
 	@Override
-	public Set<Class<?>> getClasses() {
-		return classes;
+	public Set<Object> getSingletons() {
+		return singletons;
 	}
 }
