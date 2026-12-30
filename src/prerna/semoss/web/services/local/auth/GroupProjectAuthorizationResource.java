@@ -31,33 +31,33 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import jakarta.annotation.security.PermitAll;
-import jakarta.servlet.ServletContext;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.POST;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.Response;
+import javax.annotation.security.PermitAll;
+import javax.servlet.ServletContext;
+import javax.servlet.http.HttpServletRequest;
+import javax.ws.rs.GET;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
+import javax.ws.rs.Produces;
+import javax.ws.rs.QueryParam;
+import javax.ws.rs.core.Context;
+import javax.ws.rs.core.MultivaluedMap;
+import javax.ws.rs.core.Response;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.AuthProvider;
+import prerna.auth.User;
 import prerna.auth.utils.SecurityGroupProjectUtils;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.semoss.web.services.local.ResourceUtility;
-import prerna.util.ValueUtils;
+import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/group/project")
 @PermitAll
 public class GroupProjectAuthorizationResource {
 
-	private static final String GROUP_ID_REQUIRED = "The group id cannot be null or empty";
-	private static final String GROUP_TYPE_REQUIRED = "The group type cannot be null or empty";
-	private static final String PROJECT_ID_REQUIRED = "The projectId cannot be null or empty";
-	private static final String PERMISSION_REQUIRED = "The permission cannot be null or empty";
+	private static final Logger classLogger = LogManager.getLogger(GroupProjectAuthorizationResource.class);
 
 	@Context
 	protected ServletContext context;
@@ -75,26 +75,48 @@ public class GroupProjectAuthorizationResource {
 	public Response getGroupProjectPermission(@Context HttpServletRequest request,
 			@QueryParam("groupId") String groupId, @QueryParam("type") String type,
 			@QueryParam("projectId") String projectId) {
-		String project = WebUtility.inputSanitizer(projectId);
-		String groupType = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(type));
-		String group = WebUtility.inputSQLSanitizer(groupId);
-		return ResourceUtility.respond(request, "read the permission of group " + group + " on project " + project,
-				user -> {
-					String groupToRead = ValueUtils.requireNonBlank(group, GROUP_ID_REQUIRED);
-					String typeToRead = ValueUtils.requireNonBlank(groupType, GROUP_TYPE_REQUIRED);
-					String projectToRead = ValueUtils.requireNonBlank(project, PROJECT_ID_REQUIRED);
-					if (!SecurityProjectUtils.userCanViewProject(user, projectToRead)) {
-						throw new IllegalAccessException("The user does not have access to view this project");
-					}
-					Integer permissionCode = SecurityGroupProjectUtils.getGroupProjectPermission(groupToRead,
-							typeToRead, projectToRead);
-					String permission = permissionCode == null ? null
-							: AccessPermissionEnum.getLevelNameByIdOrReadOnly(permissionCode);
 
-					Map<String, String> ret = new HashMap<>();
-					ret.put("permission", permission);
-					return ret;
-				});
+		projectId = WebUtility.inputSanitizer(projectId);
+		type = WebUtility.inputSanitizer(type);
+		groupId = WebUtility.inputSQLSanitizer(groupId);
+
+		Map<String, String> errorMap = new HashMap<String, String>();
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			if (groupId == null || (groupId = groupId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group id cannot be null or empty");
+			}
+			if (type == null || (type = type.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group type cannot be null or empty");
+			}
+			if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The projectId cannot be null or empty");
+			}
+
+			Integer permissionCode = SecurityGroupProjectUtils.getGroupProjectPermission(groupId, type, projectId);
+			String permission = permissionCode == null ? null
+					: AccessPermissionEnum.getPermissionValueById(permissionCode);
+
+			Map<String, String> ret = new HashMap<String, String>();
+			ret.put("permission", permission);
+			return WebUtility.getResponse(ret, 200);
+		} catch (IllegalArgumentException e) {
+			classLogger.error("Failed to retrieve group project permission.", e);
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to retrieve group project permission.", e);
+			errorMap.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
+			return WebUtility.getResponse(errorMap, 500);
+		}
 	}
 
 	/**
@@ -109,60 +131,123 @@ public class GroupProjectAuthorizationResource {
 	@Path("addGroupProjectPermission")
 	public Response addGroupProjectPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String groupId = WebUtility.inputSQLSanitizer(form.getFirst("groupId"));
-		String type = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(form.getFirst("type")));
+		String type = WebUtility.inputSanitizer(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respond(request, "add group " + groupId + " to project " + projectId, user -> {
-			SecurityGroupProjectUtils.addProjectGroupPermission(user,
-					ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED),
-					ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
-					ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED), AccessPermissionEnum
-							.requireValidLevelName(ValueUtils.requireNonBlank(permission, PERMISSION_REQUIRED)),
-					endDate);
+		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
 
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
+		try {
+			if (groupId == null || (groupId = groupId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group id cannot be null or empty");
+			}
+			if (type == null || (type = type.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group type cannot be null or empty");
+			}
+			if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The projectId cannot be null or empty");
+			}
+			if (permission == null || (permission = permission.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The permission cannot be null or empty");
+			}
+
+			SecurityGroupProjectUtils.addProjectGroupPermission(user, groupId, type, projectId, permission, endDate);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to add groups to project {} without having proper access", projectId);
+			classLogger.error("Failed to add group project permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to add group project permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has added group {} and type {} to project {} with permission {}", groupId, type,
+				projectId, permission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Changes the access a group has to a project.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code groupId}, {@code type} (the group's type),
-	 *                {@code projectId}, {@code permission} (optional, OWNER, EDIT
-	 *                or READ_ONLY; missing or blank keeps the level the group has)
-	 *                and {@code endDate} (optional, an ISO date and time with a
-	 *                zone; missing keeps the end date the group has, and blank
-	 *                removes it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an owner of the project
+	 * Edit group permission for a project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editGroupProjectPermission")
 	public Response editGroupProjectPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String groupId = WebUtility.inputSQLSanitizer(form.getFirst("groupId"));
-		String type = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(form.getFirst("type")));
+		String type = WebUtility.inputSanitizer(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		return ResourceUtility.respond(request, "edit the permission of group " + groupId + " on project " + projectId,
-				user -> {
-					SecurityGroupProjectUtils.editProjectGroupPermission(user,
-							ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED),
-							ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
-							ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED),
-							AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
+		String endDate = WebUtility.inputSanitizer(form.getFirst("endDate"));
+		try {
+			if (groupId == null || (groupId = groupId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group id cannot be null or empty");
+			}
+			if (type == null || (type = type.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group type cannot be null or empty");
+			}
+			if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The projectId cannot be null or empty");
+			}
+			if (newPermission == null || (newPermission = newPermission.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The permission cannot be null or empty");
+			}
+			SecurityGroupProjectUtils.editProjectGroupPermission(user, groupId, type, projectId, newPermission,
+					endDate);
+		} catch (IllegalAccessException e) {
+			classLogger.warn(
+					"User is trying to edit group {} and type {} permissions for project {} without having proper access",
+					groupId, type, projectId);
+			classLogger.error("Failed to update group project permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to update group project permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		// log the operation
+		classLogger.info("User has edited group {} and type {} permission to project {} with level {}", groupId, type,
+				projectId, newPermission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -177,19 +262,53 @@ public class GroupProjectAuthorizationResource {
 	@Path("removeGroupProjectPermission")
 	public Response removeGroupProjectPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
-		String groupId = WebUtility.inputSQLSanitizer(form.getFirst("groupId"));
-		String type = AuthProvider.getProviderLabel(WebUtility.inputSanitizer(form.getFirst("type")));
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		return ResourceUtility.respond(request, "remove group " + groupId + " from project " + projectId, user -> {
-			SecurityGroupProjectUtils.removeProjectGroupPermission(user,
-					ValueUtils.requireNonBlank(groupId, GROUP_ID_REQUIRED),
-					ValueUtils.requireNonBlank(type, GROUP_TYPE_REQUIRED),
-					ValueUtils.requireNonBlank(projectId, PROJECT_ID_REQUIRED));
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
+		String groupId = WebUtility.inputSQLSanitizer(form.getFirst("groupId"));
+		String type = WebUtility.inputSanitizer(form.getFirst("type"));
+		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
+		try {
+			if (groupId == null || (groupId = groupId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group id cannot be null or empty");
+			}
+			if (type == null || (type = type.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The group type cannot be null or empty");
+			}
+			if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
+				throw new IllegalArgumentException("The projectId cannot be null or empty");
+			}
+
+			SecurityGroupProjectUtils.removeProjectGroupPermission(user, groupId, type, projectId);
+		} catch (IllegalAccessException e) {
+			classLogger.warn(
+					"User is trying to remove group {} and type {} from having access to project {} without having proper access",
+					groupId, type, projectId);
+			classLogger.error("Failed to remove group project permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to remove group project permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has removed group {} and type {} from having access to project {}", groupId, type,
+				projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	@GET
@@ -198,47 +317,42 @@ public class GroupProjectAuthorizationResource {
 	public Response getAllGroupsWithAccessToProject(@Context HttpServletRequest request,
 			@QueryParam("projectId") String projectId, @QueryParam("limit") long limit,
 			@QueryParam("offset") long offset) {
-		String project = WebUtility.inputSanitizer(projectId);
-		return ResourceUtility.respond(request, "list the groups with access to project " + project, user -> {
-			if (project == null || project.isEmpty()) {
-				throw new IllegalArgumentException("Must define the projectId");
-			}
-			List<Map<String, Object>> groups = SecurityGroupProjectUtils.getGroupsWithAccessToProject(user, project,
-					limit, offset);
-			long totalGroups = SecurityGroupProjectUtils.getNumGroupsWithAccessToProject(user, project);
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("totalGroups", totalGroups);
-			ret.put("groups", groups);
-			return ret;
-		});
-	}
+		projectId = WebUtility.inputSanitizer(projectId);
+		if (projectId == null || projectId.isEmpty()) {
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "Must define the projectId");
+			return WebUtility.getResponse(errorMap, 400);
+		}
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-	/**
-	 * Groups that do not have access to a project yet, for its owners to choose
-	 * from
-	 *
-	 * @param request
-	 * @param projectId
-	 * @param searchTerm
-	 * @param limit
-	 * @param offset
-	 * @return
-	 */
-	@GET
-	@Produces("application/json")
-	@Path("getAvailableGroupsForProject")
-	public Response getAvailableGroupsForProject(@Context HttpServletRequest request,
-			@QueryParam("projectId") String projectId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
-		String project = WebUtility.inputSanitizer(projectId);
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		return ResourceUtility.respond(request, "list the groups that can be given access to project " + project,
-				user -> {
-					if (project == null || project.isEmpty()) {
-						throw new IllegalArgumentException("Must define the projectId");
-					}
-					return SecurityGroupProjectUtils.getAvailableGroupsForProject(user, project, term, limit, offset);
-				});
+		Map<String, Object> ret = new HashMap<String, Object>();
+		try {
+			List<Map<String, Object>> groups = SecurityGroupProjectUtils.getGroupsWithAccessToProject(user, projectId,
+					limit, offset);
+			long totalMembers = SecurityGroupProjectUtils.getNumGroupsWithAccessToProject(user, projectId);
+			ret.put("totalGroups", totalMembers);
+			ret.put("groups", groups);
+			return WebUtility.getResponse(ret, 200);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to get details for project {} without having proper access", projectId);
+			classLogger.error("Failed to retrieve all groups with access to project.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		} catch (Exception e) {
+			classLogger.error("Failed to retrieve all groups with access to project.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
 	}
 
 }

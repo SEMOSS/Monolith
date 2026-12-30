@@ -29,18 +29,19 @@ package prerna.web.conf;
 
 import java.io.IOException;
 
+import javax.servlet.Filter;
+import javax.servlet.FilterChain;
+import javax.servlet.FilterConfig;
+import javax.servlet.ServletException;
+import javax.servlet.ServletRequest;
+import javax.servlet.ServletResponse;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletRequestWrapper;
+import javax.servlet.http.HttpSession;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.FilterConfig;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletRequestWrapper;
-import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -73,22 +74,9 @@ public class OpenAIFilter implements Filter {
 		if (authValue == null) {
 			authValue = request.getHeader("authorization");
 			if (authValue == null) {
-				// Anthropic-style clients (e.g. the Goose anthropic provider) send the
-				// key as an x-api-key header, not as a Bearer Authorization header.
-				// Accept it on the Anthropic model routes only - that is where an
-				// x-api-key caller is expected - so other endpoints keep the original
-				// behaviour. The value is the same access:secret pair, so wrap it as a
-				// Bearer token for the shared validation below.
-				String apiKeyHeader = request.getHeader("x-api-key");
-				String requestUri = request.getRequestURI();
-				if (apiKeyHeader != null && !apiKeyHeader.trim().isEmpty() && requestUri != null
-						&& requestUri.contains("/api/model/anthropic/")) {
-					authValue = "Bearer " + apiKeyHeader.trim();
-				} else {
-					// no token? just go through and other filters will validate
-					arg2.doFilter(arg0, arg1);
-					return;
-				}
+				// no token? just go through and other filters will validate
+				arg2.doFilter(arg0, arg1);
+				return;
 			}
 		}
 

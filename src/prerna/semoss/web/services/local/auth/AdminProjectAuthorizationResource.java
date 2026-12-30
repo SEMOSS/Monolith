@@ -30,78 +30,63 @@ package prerna.semoss.web.services.local.auth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.stream.Collectors;
 
-import org.javatuples.Pair;
+import javax.annotation.security.PermitAll;
+import javax.servlet.ServletContext;
+import javax.servlet.http.HttpServletRequest;
+import javax.ws.rs.GET;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
+import javax.ws.rs.Produces;
+import javax.ws.rs.QueryParam;
+import javax.ws.rs.core.Context;
+import javax.ws.rs.core.MultivaluedMap;
+import javax.ws.rs.core.Response;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
 
-import jakarta.annotation.security.PermitAll;
-import jakarta.servlet.ServletContext;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.POST;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.Response;
-import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
+import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.auth.utils.SecurityQueryUtils;
+import prerna.auth.utils.SecurityUpdateUtils;
 import prerna.auth.utils.reactors.admin.AdminMyProjectsReactor;
-import prerna.engine.impl.SmssEditCopy;
+import prerna.cluster.util.ClusterUtil;
 import prerna.graph.utility.MsGraphUtility;
-import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.om.Insight;
+import prerna.project.api.IProject;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.semoss.web.services.local.ProjectResource;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.util.Constants;
+import prerna.util.Settings;
+import prerna.util.SocialPropertiesUtil;
+import prerna.util.Utility;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/admin/project")
 @PermitAll
-public class AdminProjectAuthorizationResource {
+public class AdminProjectAuthorizationResource extends AbstractAdminResource {
+
+	private static final Logger classLogger = LogManager.getLogger(AdminProjectAuthorizationResource.class);
 
 	@Context
 	protected ServletContext context;
 
 	/**
-	 * Lists every project on the server for an admin, sorted by name.
-	 *
-	 * @param request              the request, whose session holds the signed in
-	 *                             user
-	 * @param projectFilter        keep only these project ids; null or empty for
-	 *                             every project
-	 * @param searchTerm           keep only the projects whose id, name, or display
-	 *                             name matches; null or blank for no search
-	 * @param limit                the most projects to return, or null for no limit
-	 * @param offset               how many projects to skip, or null for none
-	 * @param metaKeys             the metadata keys to add to each project; null or
-	 *                             empty for all of them, and markdown is never
-	 *                             added
-	 * @param noMeta               true to leave the metadata out
-	 * @param includeUserTracking  has no effect; projects are listed the same with
-	 *                             or without it
-	 * @param permissionUser       the user id whose level on each project is added
-	 *                             and checked by {@code effectivePermissions}; null
-	 *                             or blank for none
-	 * @param permissionUserType   the login type of {@code permissionUser}, such as
-	 *                             {@code NATIVE}; required with it
-	 * @param effectivePermissions keep only the projects on which permissionUser
-	 *                             has one of these level ids now; null or empty for
-	 *                             no filter
-	 * @param createdBy            keep only the projects made by one of these
-	 *                             people, as a JSON list of objects with an
-	 *                             {@code id} and a login {@code type}; null or
-	 *                             blank for no filter
-	 * @param createdByMe          true to keep the projects the admin made, along
-	 *                             with those of {@code createdBy}
-	 * @return the response: one map per project, with its details and metadata
+	 * Get the projects the user has access to
+	 * 
+	 * @param request
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
@@ -111,400 +96,269 @@ public class AdminProjectAuthorizationResource {
 			@QueryParam("limit") Integer limit, @QueryParam("offset") Integer offset,
 			@QueryParam("metaKeys") List<String> metaKeys,
 //			@QueryParam("metaFilters") Map<String, Object> metaFilters,
-			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking,
-			@QueryParam("permissionUser") String permissionUser,
-			@QueryParam("permissionUserType") String permissionUserType,
-			@QueryParam("effectivePermissions") List<Integer> effectivePermissions,
-			@QueryParam("createdBy") String createdBy, @QueryParam("createdByMe") Boolean createdByMe) {
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		List<String> projects = WebUtility.inputSQLSanitizer(projectFilter);
-		List<String> keys = WebUtility.inputSQLSanitizer(metaKeys);
-		return ResourceUtility.respondAsAdmin(request, "list all projects", user -> {
-			AdminMyProjectsReactor reactor = new AdminMyProjectsReactor();
-			reactor.In();
-			Insight temp = new Insight();
-			temp.setUser(user);
-			reactor.setInsight(temp);
+			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking) {
+		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
+		projectFilter = WebUtility.inputSQLSanitizer(projectFilter);
+		metaKeys = WebUtility.inputSQLSanitizer(metaKeys);
 
-			if (term != null) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(term, PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
-			}
-			if (limit != null) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(limit, PixelDataType.CONST_INT));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
-			}
-			if (offset != null) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(offset, PixelDataType.CONST_INT));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
-			}
-			if (projects != null && !projects.isEmpty()) {
-				GenRowStruct struct = new GenRowStruct();
-				for (String engine : projects) {
-					struct.add(new NounMetadata(engine, PixelDataType.CONST_STRING));
-				}
-				reactor.getNounStore().addNoun(ReactorKeysEnum.PROJECT.getKey(), struct);
-			}
-			if (keys != null && !keys.isEmpty()) {
-				GenRowStruct struct = new GenRowStruct();
-				for (String metaK : keys) {
-					struct.add(new NounMetadata(metaK, PixelDataType.CONST_STRING));
-				}
-				reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
-			}
-//			if(metaFilters != null) {
-//				GenRowStruct struct = new GenRowStruct();
-//				struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
-//				reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
-//			}
-			if (noMeta != null) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(noMeta, PixelDataType.BOOLEAN));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
-			}
-			if (includeUserTracking != null) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(includeUserTracking, PixelDataType.BOOLEAN));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
-			}
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to get all projects when not an admin");
+			classLogger.error("Failed to retrieve projects.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-			if (permissionUser != null && !permissionUser.trim().isEmpty()) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(permissionUser.trim(), PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun("permissionUser", struct);
-			}
-			if (permissionUserType != null && !permissionUserType.trim().isEmpty()) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(permissionUserType.trim(), PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun("permissionUserType", struct);
-			}
-			if (effectivePermissions != null && !effectivePermissions.isEmpty()) {
-				GenRowStruct struct = new GenRowStruct();
-				for (Integer permission : effectivePermissions) {
-					struct.add(new NounMetadata(permission, PixelDataType.CONST_INT));
-				}
-				reactor.getNounStore().addNoun("effectivePermissions", struct);
-			}
-			if (createdBy != null && !createdBy.trim().isEmpty()) {
-				GenRowStruct struct = new GenRowStruct();
-				for (Object creator : new Gson().fromJson(createdBy, List.class)) {
-					struct.add(new NounMetadata(creator, PixelDataType.MAP));
-				}
-				reactor.getNounStore().addNoun("createdBy", struct);
-			}
-			if (createdByMe != null) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(createdByMe, PixelDataType.BOOLEAN));
-				reactor.getNounStore().addNoun("createdByMe", struct);
-			}
+		AdminMyProjectsReactor reactor = new AdminMyProjectsReactor();
+		reactor.In();
+		Insight temp = new Insight();
+		temp.setUser(user);
+		reactor.setInsight(temp);
 
-			NounMetadata outputNoun = reactor.execute();
-			return outputNoun.getValue();
-		});
+		if (searchTerm != null) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(searchTerm, PixelDataType.CONST_STRING));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
+		}
+		if (limit != null) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(limit, PixelDataType.CONST_INT));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
+		}
+		if (offset != null) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(offset, PixelDataType.CONST_INT));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
+		}
+		if (projectFilter != null && !projectFilter.isEmpty()) {
+			GenRowStruct struct = new GenRowStruct();
+			for (String engine : projectFilter) {
+				struct.add(new NounMetadata(engine, PixelDataType.CONST_STRING));
+			}
+			reactor.getNounStore().addNoun(ReactorKeysEnum.PROJECT.getKey(), struct);
+		}
+		if (metaKeys != null && !metaKeys.isEmpty()) {
+			GenRowStruct struct = new GenRowStruct();
+			for (String metaK : metaKeys) {
+				struct.add(new NounMetadata(metaK, PixelDataType.CONST_STRING));
+			}
+			reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
+		}
+//		if(metaFilters != null) {
+//			GenRowStruct struct = new GenRowStruct();
+//			struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
+//			reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
+//		}
+		if (noMeta != null) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(noMeta, PixelDataType.BOOLEAN));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
+		}
+		if (includeUserTracking != null) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(includeUserTracking, PixelDataType.BOOLEAN));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
+		}
+
+		NounMetadata outputNoun = reactor.execute();
+		return WebUtility.getResponse(outputNoun.getValue(), 200);
 	}
 
-	/**
-	 * Lists every project on the server for an admin, sorted by name, with the
-	 * filters sent as a form. It takes a filter on metadata, {@code metaFilters},
-	 * as a JSON object of metadata keys and values.
-	 *
-	 * @param request the request, whose session holds the signed in user and whose
-	 *                form holds the filters: filterWord, limit, offset, projectId,
-	 *                metaKeys, metaFilters, noMeta, userT, permissionUser and the
-	 *                permissionUserType required with it, effectivePermissions,
-	 *                createdBy and createdByMe
-	 * @return the response: one map per project, with its details and metadata
-	 */
 	@POST
 	@Produces("application/json")
 	@Path("getProjects")
 	public Response getProjectsPOST(@Context HttpServletRequest request) {
-		return ResourceUtility.respondAsAdmin(request, "list all projects", user -> {
-			AdminMyProjectsReactor reactor = new AdminMyProjectsReactor();
-			reactor.In();
-			Insight temp = new Insight();
-			temp.setUser(user);
-			reactor.setInsight(temp);
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+			performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to get all engines when not an admin");
+			classLogger.error("Failed to retrieve projects.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-			Map<String, String[]> parameterMap = request.getParameterMap();
+		AdminMyProjectsReactor reactor = new AdminMyProjectsReactor();
+		reactor.In();
+		Insight temp = new Insight();
+		temp.setUser(user);
+		reactor.setInsight(temp);
 
-			if (parameterMap.containsKey("filterWord") && parameterMap.get("filterWord") != null
-					&& parameterMap.get("filterWord").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(parameterMap.get("filterWord")[0], PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
-			}
-			if (parameterMap.containsKey("limit") && parameterMap.get("limit") != null
-					&& parameterMap.get("limit").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(parameterMap.get("limit")[0], PixelDataType.CONST_INT));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
-			}
-			if (parameterMap.containsKey("offset") && parameterMap.get("offset") != null
-					&& parameterMap.get("offset").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(parameterMap.get("offset")[0], PixelDataType.CONST_INT));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
-			}
-			if (parameterMap.containsKey("projectId") && parameterMap.get("projectId") != null
-					&& parameterMap.get("projectId").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				String[] projectFilter = parameterMap.get("projectId");
-				for (String project : projectFilter) {
-					struct.add(new NounMetadata(project, PixelDataType.CONST_STRING));
-				}
-				reactor.getNounStore().addNoun(ReactorKeysEnum.PROJECT.getKey(), struct);
-			}
-			if (parameterMap.containsKey("metaKeys") && parameterMap.get("metaKeys") != null
-					&& parameterMap.get("metaKeys").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				String[] metaKeys = parameterMap.get("metaKeys");
-				for (String metaK : metaKeys) {
-					struct.add(new NounMetadata(metaK, PixelDataType.CONST_STRING));
-				}
-				reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
-			}
-			if (parameterMap.containsKey("metaFilters") && parameterMap.get("metaFilters") != null
-					&& parameterMap.get("metaFilters").length > 0) {
-				Map<String, Object> metaFilters = new Gson().fromJson(parameterMap.get("metaFilters")[0], Map.class);
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
-			}
-			if (parameterMap.containsKey("noMeta") && parameterMap.get("noMeta") != null
-					&& parameterMap.get("noMeta").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(parameterMap.get("noMeta")[0], PixelDataType.BOOLEAN));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
-			}
-			if (parameterMap.containsKey("userT") && parameterMap.get("userT") != null
-					&& parameterMap.get("userT").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(parameterMap.get("userT")[0], PixelDataType.BOOLEAN));
-				reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
-			}
+		Map<String, String[]> parameterMap = request.getParameterMap();
 
-			if (parameterMap.containsKey("permissionUser") && parameterMap.get("permissionUser") != null
-					&& parameterMap.get("permissionUser").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(parameterMap.get("permissionUser")[0].trim(), PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun("permissionUser", struct);
+		if (parameterMap.containsKey("filterWord") && parameterMap.get("filterWord") != null
+				&& parameterMap.get("filterWord").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(parameterMap.get("filterWord")[0], PixelDataType.CONST_STRING));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.FILTER_WORD.getKey(), struct);
+		}
+		if (parameterMap.containsKey("limit") && parameterMap.get("limit") != null
+				&& parameterMap.get("limit").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(parameterMap.get("limit")[0], PixelDataType.CONST_INT));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.LIMIT.getKey(), struct);
+		}
+		if (parameterMap.containsKey("offset") && parameterMap.get("offset") != null
+				&& parameterMap.get("offset").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(parameterMap.get("offset")[0], PixelDataType.CONST_INT));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.OFFSET.getKey(), struct);
+		}
+		if (parameterMap.containsKey("projectId") && parameterMap.get("projectId") != null
+				&& parameterMap.get("projectId").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			String[] projectFilter = parameterMap.get("projectId");
+			for (String project : projectFilter) {
+				struct.add(new NounMetadata(project, PixelDataType.CONST_STRING));
 			}
-			if (parameterMap.containsKey("permissionUserType") && parameterMap.get("permissionUserType") != null
-					&& parameterMap.get("permissionUserType").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(
-						new NounMetadata(parameterMap.get("permissionUserType")[0].trim(), PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun("permissionUserType", struct);
+			reactor.getNounStore().addNoun(ReactorKeysEnum.PROJECT.getKey(), struct);
+		}
+		if (parameterMap.containsKey("metaKeys") && parameterMap.get("metaKeys") != null
+				&& parameterMap.get("metaKeys").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			String[] metaKeys = parameterMap.get("metaKeys");
+			for (String metaK : metaKeys) {
+				struct.add(new NounMetadata(metaK, PixelDataType.CONST_STRING));
 			}
-			if (parameterMap.containsKey("effectivePermissions") && parameterMap.get("effectivePermissions") != null
-					&& parameterMap.get("effectivePermissions").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				for (String permission : parameterMap.get("effectivePermissions")) {
-					struct.add(new NounMetadata(Integer.valueOf(permission.trim()), PixelDataType.CONST_INT));
-				}
-				reactor.getNounStore().addNoun("effectivePermissions", struct);
-			}
-			if (parameterMap.containsKey("createdBy") && parameterMap.get("createdBy") != null
-					&& parameterMap.get("createdBy").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				for (Object creator : new Gson().fromJson(parameterMap.get("createdBy")[0], List.class)) {
-					struct.add(new NounMetadata(creator, PixelDataType.MAP));
-				}
-				reactor.getNounStore().addNoun("createdBy", struct);
-			}
-			if (parameterMap.containsKey("createdByMe") && parameterMap.get("createdByMe") != null
-					&& parameterMap.get("createdByMe").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(Boolean.parseBoolean(parameterMap.get("createdByMe")[0].trim()),
-						PixelDataType.BOOLEAN));
-				reactor.getNounStore().addNoun("createdByMe", struct);
-			}
+			reactor.getNounStore().addNoun(ReactorKeysEnum.META_KEYS.getKey(), struct);
+		}
+		if (parameterMap.containsKey("metaFilters") && parameterMap.get("metaFilters") != null
+				&& parameterMap.get("metaFilters").length > 0) {
+			Map<String, Object> metaFilters = new Gson().fromJson(parameterMap.get("metaFilters")[0], Map.class);
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(metaFilters, PixelDataType.MAP));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.META_FILTERS.getKey(), struct);
+		}
+		if (parameterMap.containsKey("noMeta") && parameterMap.get("noMeta") != null
+				&& parameterMap.get("noMeta").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(parameterMap.get("noMeta")[0], PixelDataType.BOOLEAN));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.NO_META.getKey(), struct);
+		}
+		if (parameterMap.containsKey("userT") && parameterMap.get("userT") != null
+				&& parameterMap.get("userT").length > 0) {
+			GenRowStruct struct = new GenRowStruct();
+			struct.add(new NounMetadata(parameterMap.get("userT")[0], PixelDataType.BOOLEAN));
+			reactor.getNounStore().addNoun(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), struct);
+		}
 
-			NounMetadata outputNoun = reactor.execute();
-			return outputNoun.getValue();
-		});
+		NounMetadata outputNoun = reactor.execute();
+		return WebUtility.getResponse(outputNoun.getValue(), 200);
 	}
 
-	/**
-	 * Lists the projects a person has a grant on, with the level of each, for an
-	 * admin.
-	 *
-	 * The person is {@code userId}, with their login type as {@code userType}; with
-	 * no type, the grants of every login of the id are read.
-	 *
-	 * @param request      the request, whose session holds the signed in user
-	 * @param userId       the person's user id
-	 * @param userType     the person's login type, such as {@code NATIVE}; null or
-	 *                     blank for every login of the id
-	 * @param projectTypes keep only the projects of these types; null or empty for
-	 *                     every type
-	 * @param searchTerm   keep only the projects whose id, name, or display name
-	 *                     matches; null or blank for no search
-	 * @param limit        the most projects to return, or 0 or less for all
-	 * @param offset       the projects to skip, or 0 or less for none
-	 * @return the response: a row for each grant, with the project and the level
-	 */
-	@GET
+	@POST
 	@Path("/getAllUserProjects")
 	@Produces("application/json")
-	public Response getAllUserProjects(@Context HttpServletRequest request, @QueryParam("userId") String userId,
-			@QueryParam("userType") String userType, @QueryParam("projectTypes") List<String> projectTypes,
-			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
-		String id = WebUtility.inputSQLSanitizer(userId);
-		String loginType = ResourceUtility.readLoginType(userType);
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		List<String> types = WebUtility.inputSanitizer(projectTypes);
-		return ResourceUtility.respondAsAdmin(request, "list the projects of user " + id,
-				SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getAllUserProjects(id, loginType, types, term, limit, offset));
+	public Response getAllUserProjects(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to pull the projects that user {} has access to when not an admin",
+					userId);
+			classLogger.error("Failed to retrieve all user projects.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		return WebUtility.getResponse(adminUtils.getAllUserProjects(userId), 200);
 	}
 
-	/**
-	 * Lists the projects a person has no grant on, for an admin to give them
-	 * access.
-	 *
-	 * The person is {@code userId}, with their login type as {@code userType}; with
-	 * no type, the grants of every login of the id are read.
-	 *
-	 * @param request      the request, whose session holds the signed in user
-	 * @param userId       the person's user id
-	 * @param userType     the person's login type, such as {@code NATIVE}; null or
-	 *                     blank for every login of the id
-	 * @param projectTypes keep only the projects of these types; null or empty for
-	 *                     every type
-	 * @param searchTerm   keep only the projects whose id, name, or display name
-	 *                     matches; null or blank for no search
-	 * @param limit        the most projects to return, or 0 or less for all
-	 * @param offset       the projects to skip, or 0 or less for none
-	 * @return the response: a row for each project the person has no access to,
-	 *         with its id, names and type
-	 */
-	@GET
-	@Path("/getUserProjectsNoCredentials")
-	@Produces("application/json")
-	public Response getUserProjectsNoCredentials(@Context HttpServletRequest request,
-			@QueryParam("userId") String userId, @QueryParam("userType") String userType,
-			@QueryParam("projectTypes") List<String> projectTypes, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
-		String id = WebUtility.inputSQLSanitizer(userId);
-		String loginType = ResourceUtility.readLoginType(userType);
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		List<String> types = WebUtility.inputSanitizer(projectTypes);
-		return ResourceUtility.respondAsAdmin(request, "list the projects user " + id + " does not have access to",
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> adminUtils.getUserProjectsNoCredentials(id,
-						loginType, types, term, limit, offset));
-	}
-
-	/**
-	 * Saves new smss content for any project, in admin mode, and opens the project
-	 * again with it. A changed {@code PROJECT_DISPLAY_NAME} is saved to the
-	 * security database in admin mode too. The owner's endpoint is
-	 * {@code /project-<projectId>/updateSmssFile}.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code smss}, the new content of the file,
-	 *                and {@code smssHash}, the hash that came with the copy edited
-	 * @return 200 with the new {@code smssHash} when the content is saved, 400 with
-	 *         the reason when it cannot be, 403 for a user who is not an admin, and
-	 *         409 with {@code errorCode} {@code SMSS_CHANGED} when the smss changed
-	 *         since that copy was read
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("updateSmssFile")
-	public Response updateSmssFile(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		String requestedId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String projectId = WebUtility.safePathSegment(requestedId);
-		String smss = form.getFirst("smss");
-		String smssHash = form.getFirst(SmssEditCopy.SMSS_HASH);
-		return ResourceUtility.respondAsAdmin(request, "update the smss of project " + requestedId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					if (projectId == null || !SecurityProjectUtils.projectExists(projectId)) {
-						throw new IllegalArgumentException("Project " + requestedId + " does not exist");
-					}
-					return ProjectResource.saveSmssFile(user, adminUtils, projectId, smss, smssHash);
-				});
-	}
-
-	/**
-	 * Gives a person one level on every project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code userId} (the person), {@code userType} (their login
-	 *                type; with none, the id's sole login is used),
-	 *                {@code permission} (OWNER, EDIT or READ_ONLY), {@code endDate}
-	 *                (optional, an ISO date and time with a zone; missing or blank,
-	 *                the projects the person has access to keep their end date and
-	 *                the others are given with no end date) and {@code isAddNew}
-	 *                (true adds the projects the person has no access to, and
-	 *                anything else changes the ones they have access to)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
-	 */
 	@POST
 	@Path("/grantAllProjects")
 	@Produces("application/json")
 	public Response grantAllProjects(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		boolean isAddNew = Boolean.parseBoolean(form.getFirst("isAddNew") + "");
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request,
-				"grant all projects to user " + userId + " with permission " + permission,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.grantAllProjects(userId, userType,
-							AccessPermissionEnum.requireValidLevelName(permission), isAddNew, user, endDate);
-					return success();
-				});
+
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to grant all the projects to user {} when not an admin", userId);
+			classLogger.error("Failed to grant all projects.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.grantAllProjects(userId, permission, isAddNew, user);
+		} catch (Exception e) {
+			classLogger.error("Failed to grant all projects.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has granted all projects to {} with permission {}", userId, permission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
-	/**
-	 * Gives everyone who has no access to a project one level on it, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
-	 *                with a zone; missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
-	 */
 	@POST
 	@Path("/grantNewUsersProjectAccess")
 	@Produces("application/json")
 	public Response grantNewUsersProjectAccess(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request,
-				"grant project " + projectId + " to new users with permission " + permission,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelName(permission);
-					adminUtils.grantNewUsersProjectAccess(projectId, level, user, endDate);
-					return success();
-				});
+		String endDate = null; // form.getFirst("endDate");
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to grant projects to new users when not an admin");
+			classLogger.error("Failed to grant new users project access.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.grantNewUsersProjectAccess(projectId, permission, user, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to grant new users project access.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has granted project {} to new users with permission {}", projectId, permission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
 	 * Get the project users and their permissions
-	 *
-	 * @param request    the request, whose session holds the signed in user
-	 * @param projectId  the project
-	 * @param userId     used as the search text when there is no {@code searchTerm}
-	 * @param searchTerm text to find in the id, name, username or email; null or
-	 *                   blank for no search
-	 * @param permission the level to keep, by name; null or blank for every level,
-	 *                   and a name that is not a level is read as Read-Only
-	 * @param limit      the most people to return, or 0 or less for all
-	 * @param offset     the people to skip, or 0 or less for none
-	 * @return the response: a page of the people as {@code members}, and how many
-	 *         match in all as {@code totalMembers}
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
@@ -513,564 +367,744 @@ public class AdminProjectAuthorizationResource {
 			@QueryParam("userId") String userId, @QueryParam("searchTerm") String searchTerm,
 			@QueryParam("permission") String permission, @QueryParam("limit") long limit,
 			@QueryParam("offset") long offset) {
-		String project = WebUtility.inputSQLSanitizer(projectId);
-		String id = WebUtility.inputSQLSanitizer(userId);
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		String level = WebUtility.inputSQLSanitizer(permission);
-		return ResourceUtility.respondAsAdmin(request, "list the users of project " + project,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String searchParam = term != null ? term : id;
-					List<Map<String, Object>> members = adminUtils.getProjectUsers(project, searchParam, level, limit,
-							offset);
-					long totalMembers = adminUtils.getProjectUsersCount(project, searchParam, level);
-					Map<String, Object> ret = new HashMap<String, Object>();
-					ret.put("totalMembers", totalMembers);
-					ret.put("members", members);
-					return ret;
-				});
+		projectId = WebUtility.inputSQLSanitizer(projectId);
+		userId = WebUtility.inputSQLSanitizer(userId);
+		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
+		permission = WebUtility.inputSQLSanitizer(permission);
+
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to pull all the users who use project {} when not an admin", projectId);
+			classLogger.error("Failed to retrieve project users.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+		String searchParam = searchTerm != null ? searchTerm : userId;
+		List<Map<String, Object>> members = adminUtils.getProjectUsers(projectId, searchParam, permission, limit,
+				offset);
+		long totalMembers = adminUtils.getProjectUsersCount(projectId, searchParam, permission);
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("totalMembers", totalMembers);
+		ret.put("members", members);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Gives a person access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
-	 *                (their login type; with none, the id's sole login is used),
-	 *                {@code permission} (OWNER, EDIT or READ_ONLY) and
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
+	 * Add a user to an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addProjectUserPermission")
 	public Response addProjectUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request,
-				"add user " + newUserId + " to project " + projectId + " with permission " + permission,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelName(permission);
-					adminUtils.addProjectUser(newUserId, newUserType, projectId, level, user, endDate);
-					return success();
-				});
+		String endDate = null; // form.getFirst("endDate");
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to add user {} to project {} when not an admin", newUserId, projectId);
+			classLogger.error("Failed to add project user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.addProjectUser(newUserId, projectId, permission, user, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to add project user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has added user {} to project {} with permission {}", newUserId, projectId, permission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Gives everyone one level on a project, for an admin: people with no access
-	 * get it, and people with access change to it.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
-	 *                with a zone; missing or blank, the people with access keep the
-	 *                end date they have and the others get access that never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
+	 * Add all users to an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addAllUsers")
 	public Response addAllUsers(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request,
-				"add all users to project " + projectId + " with permission " + permission,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.addAllProjectUsers(projectId, AccessPermissionEnum.requireValidLevelName(permission),
-							user, endDate);
-					return success();
-				});
+		String endDate = null; // form.getFirst("endDate");
+
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to add all users to project {} when not an admin", projectId);
+			classLogger.error("Failed to add all users.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.addAllProjectUsers(projectId, permission, user, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to add all users.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has added all users to project {} with permission {}", projectId, permission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Changes a person's access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
-	 *                (their login type; with none, the id's sole login is used),
-	 *                {@code permission} (optional, OWNER, EDIT or READ_ONLY;
-	 *                missing or blank keeps the level the person has) and
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing keeps the end date the person has, and blank removes
-	 *                it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
+	 * Edit user permission for an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editProjectUserPermission")
 	public Response editProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request,
-				"change the access of user " + existingUserId + " to project " + projectId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission);
-					adminUtils.editProjectUserPermission(existingUserId, existingUserType, projectId, level, user,
-							endDate);
-					return success();
-				});
+		String endDate = null; // form.getFirst("endDate");
+
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Failed to update project user permission.", e);
+			classLogger.warn("User is trying to edit user {} permissions for project {} when not an admin",
+					existingUserId, projectId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.editProjectUserPermission(existingUserId, projectId, newPermission, user, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to update project user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has edited user {} permission to project {} with level {}", existingUserId, projectId,
+				newPermission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Changes many people's access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
-	 *                rows with {@code userid}, {@code type} (the person's login
-	 *                type) and {@code permission} (optional, OWNER, EDIT or
-	 *                READ_ONLY; a row without it keeps the person's level), and
-	 *                {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing keeps the end date each person has, and blank removes
-	 *                it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
+	 * Edit user permission for a project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editProjectUserPermissions")
 	public Response editProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		SecurityAdminUtils adminUtils = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request, "edit the user permissions on project " + projectId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"),
-							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
-					adminUtils.editProjectUserPermissions(projectId, requests, user, endDate);
-					return success();
-				});
+		String endDate = null; // form.getFirst("endDate");
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Failed to update project user permissions.", e);
+			classLogger.warn("User is trying to edit user access permissions for project {} when not an admin",
+					projectId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
+		try {
+			adminUtils.editProjectUserPermissions(projectId, requests, user, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to update project user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has edited user access permissions to project {}", projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Changes everyone with access to a project to one level, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
-	 *                with a zone; missing or blank, each person keeps the end date
-	 *                they have)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
+	 * update all user's permission level to new permission level for an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("updateProjectUserPermissions")
 	public Response updateProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request,
-				"change the permission of every user on project " + projectId + " to " + newPermission,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelName(newPermission);
-					adminUtils.updateProjectUserPermissions(projectId, level, user, endDate);
-					return success();
-				});
+		String endDate = null; // form.getFirst("endDate");
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Failed to update project user permissions.", e);
+			classLogger.warn("User is trying to edit user permissions for project {} when not an admin", projectId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.updateProjectUserPermissions(projectId, newPermission, user, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to update project user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has edited user permissions to project {} with level {}", projectId, newPermission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
 	 * Remove user permission for an project
-	 *
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code id}, {@code type} and {@code projectId}
-	 * @return the response: {@code success} as true when the change was saved
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("removeProjectUserPermission")
 	public Response removeProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		return ResourceUtility.respondAsAdmin(request, "remove user " + existingUserId + " from project " + projectId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.removeProjectUser(existingUserId, existingUserType, projectId);
-					return success();
-				});
+
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to remove user {} from having access to project {} when not an admin",
+					existingUserId, projectId);
+			classLogger.error("Failed to remove project user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.removeProjectUser(existingUserId, projectId);
+		} catch (Exception e) {
+			classLogger.error("Failed to remove project user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has removed user {} from having access to project {}", existingUserId, projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
-	/**
-	 * Set whether a project can be cloned as a template by users who can view it.
-	 *
-	 * @param request current request
-	 * @param form    projectId and template boolean
-	 * @return operation status
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("setProjectTemplate")
-	public Response setProjectTemplate(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		String projectIdInput = form.getFirst("projectId");
-		String templateInput = form.getFirst("template");
-		String projectId = WebUtility.inputSQLSanitizer(projectIdInput);
-		boolean isTemplate = Boolean.parseBoolean(templateInput);
-		return ResourceUtility.respondAsAdmin(request,
-				"set the template status of project " + projectId + " to " + isTemplate,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					boolean validTemplate = "true".equalsIgnoreCase(templateInput)
-							|| "false".equalsIgnoreCase(templateInput);
-					if (projectIdInput == null || projectIdInput.trim().isEmpty() || !validTemplate) {
-						throw new IllegalArgumentException("projectId and a true or false template value are required");
-					}
-					adminUtils.setProjectTemplate(projectId, isTemplate);
-					return success();
-				});
-	}
-
-	/**
-	 * Sets whether a project has a login page of its own in its portal, as an
-	 * admin, so its portal is served to signed out visitors for them to sign in
-	 * there.
-	 *
-	 * @param request the request
-	 * @param form    projectId, and customLogin as true or false
-	 * @return whether the flag was saved
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("setProjectCustomLogin")
-	public Response setProjectCustomLogin(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		String projectIdInput = form.getFirst("projectId");
-		String customLoginInput = form.getFirst("customLogin");
-		String projectId = WebUtility.inputSQLSanitizer(projectIdInput);
-		boolean hasCustomLogin = Boolean.parseBoolean(customLoginInput);
-		return ResourceUtility.respondAsAdmin(request, "set whether project " + projectId + " has its own login page",
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					boolean validCustomLogin = "true".equalsIgnoreCase(customLoginInput)
-							|| "false".equalsIgnoreCase(customLoginInput);
-					if (projectIdInput == null || projectIdInput.trim().isEmpty() || !validCustomLogin) {
-						throw new IllegalArgumentException(
-								"projectId and a true or false customLogin value are required");
-					}
-					adminUtils.setProjectCustomLogin(projectId, hasCustomLogin);
-					return success();
-				});
-	}
-
-	/**
-	 * Sets whether a project is public, as an admin. A Digital Twin cannot be made
-	 * public.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code projectId}, and {@code public} as true to make it
-	 *                public; anything else makes it private
-	 * @return the response: {@code success} as true when the change was saved
-	 */
 	@POST
 	@Produces("application/json")
 	@Path("setProjectGlobal")
 	public Response setProjectGlobal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		boolean isPublic = Boolean.parseBoolean(form.getFirst("public"));
-		return ResourceUtility.respondAsAdmin(request,
-				"make project " + projectId + (isPublic ? " public" : " private"), SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> {
-					adminUtils.setProjectGlobal(projectId, isPublic);
-					return success();
-				});
+		String logPublic = isPublic ? " public " : " private";
+
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to set the project {}{} when not an admin", projectId, logPublic);
+			classLogger.error("Failed to update project global.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.setProjectGlobal(projectId, isPublic);
+		} catch (Exception e) {
+			classLogger.error("Failed to update project global.", e);
+			Map<String, String> errorRet = new HashMap<String, String>();
+			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
+			return WebUtility.getResponse(errorRet, 500);
+		}
+
+		// log the operation
+		classLogger.info("User has set the project {} {}", projectId, logPublic.trim());
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Sets whether a project is discoverable to everyone on this SEMOSS instance,
-	 * as an admin. People with no access can see a discoverable project and ask for
-	 * access. A Digital Twin cannot be made discoverable.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code projectId}, and {@code discoverable} as true to make it
-	 *                discoverable; anything else makes it not discoverable
-	 * @return the response: {@code success} as true when the change was saved
+	 * Set the project as being discoverable for the entire semoss instance
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("setProjectDiscoverable")
 	public Response setProjectDiscoverable(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
-		return ResourceUtility.respondAsAdmin(request,
-				"make project " + projectId + (isDiscoverable ? " discoverable" : " not discoverable"),
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.setProjectDiscoverable(projectId, isDiscoverable);
-					return success();
-				});
+		String logDiscoverable = isDiscoverable ? " discoverable " : " not discoverable";
+
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to set the project {}{} when not an admin", projectId, logDiscoverable);
+			classLogger.error("Failed to update project discoverable.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.setProjectDiscoverable(projectId, isDiscoverable);
+		} catch (Exception e) {
+			classLogger.error("Failed to update project discoverable.", e);
+			Map<String, String> errorRet = new HashMap<String, String>();
+			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
+			return WebUtility.getResponse(errorRet, 500);
+		}
+
+		// log the operation
+		classLogger.info("User has set the project {} {}", projectId, logDiscoverable.trim());
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
 	 * Get users with no access to a given project
-	 *
-	 * @param request       the request, whose session holds the signed in user
-	 * @param projectId     the project
-	 * @param searchTerm    text to find in the id, name, username or email; null or
-	 *                      blank for no search
-	 * @param limit         the most people to return, or 0 or less for all; in the
-	 *                      Microsoft directory, the page size
-	 * @param offset        the people to skip; in the Microsoft directory, 0 starts
-	 *                      the search and anything else continues it
-	 * @param msGraphLookup whether to search the Microsoft directory instead of the
-	 *                      accounts in SEMOSS; null or blank searches it when it is
-	 *                      available, and a server without it searches the accounts
-	 * @return the response: a row for each person with no access, with their id,
-	 *         login type, username, name and email
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getProjectUsersNoCredentials")
 	public Response getProjectUsersNoCredentials(@Context HttpServletRequest request,
 			@QueryParam("projectId") String projectId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset,
-			@QueryParam(MicrosoftGraphUserLookup.LOOKUP_PARAM) String msGraphLookup) {
-		String project = WebUtility.inputSQLSanitizer(projectId);
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		return ResourceUtility.respondAsAdmin(request, "search for people to add to project " + project,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					// when the directory is not used
-					// then we will look at our security db
-					if (!MicrosoftGraphUserLookup.useDirectory(msGraphLookup)) {
-						return adminUtils.getProjectUsersNoCredentials(project, term, limit, offset);
-					}
-					try {
-						return MsGraphUtility.getProjectUsers(request, user, project, term, limit, offset, true);
-					} catch (IllegalAccessException e) {
-						// not being signed in to Microsoft is a bad request, not a missing session
-						throw new IllegalArgumentException(e.getMessage(), e);
-					}
-				});
+			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
+		projectId = WebUtility.inputSQLSanitizer(projectId);
+		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
+
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User  is trying to get all users when not an admin");
+			classLogger.error("Failed to retrieve project users no credentials.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		boolean graphApi = Boolean
+				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_lookup"));
+
+		// if not graph api
+		// then we will look at our security db
+		if (!graphApi) {
+			List<Map<String, Object>> ret = adminUtils.getProjectUsersNoCredentials(projectId, searchTerm, limit,
+					offset);
+			return WebUtility.getResponse(ret, 200);
+		}
+
+		String graphApiGroupId = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_groupId");
+
+		try {
+			List<Map<String, Object>> filteredUsers = MsGraphUtility.getProjectUsers(request, user, projectId,
+					searchTerm, graphApiGroupId, limit, offset);
+			return WebUtility.getResponse(filteredUsers, 200);
+		} catch (Exception e) {
+			classLogger.error("Failed to retrieve project users no credentials.", e);
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 500);
+		}
 	}
 
 	/**
-	 * Approves requests for access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code requests}, a JSON list of rows with
-	 *                {@code requestid}, {@code userid}, {@code type} (the person's
-	 *                login type) and {@code permission} (OWNER, EDIT or READ_ONLY),
-	 *                and {@code endDate} (optional, for everyone in
-	 *                {@code requests}, an ISO date and time with a zone; missing,
-	 *                the people with access keep the end date they have and the
-	 *                others get access that never ends; blank gives everyone access
-	 *                that never ends)
-	 * @return 200 when the requests are approved, 400 with the reason when they
-	 *         cannot be, and 403 for a user who is not an admin
+	 * Admin approval of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("approveProjectUserAccessRequest")
 	public Response approveProjectUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+
+		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request, "approve the access requests to project " + projectId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					// adding user permissions and updating user access requests in bulk
-					List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
-					AccessToken token = user.getAccessToken(user.getPrimaryLogin());
-					String userId = token.getId();
-					String userType = token.getProvider().toString();
-					AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
-					adminUtils.approveProjectUserAccessRequests(userId, userType, projectId, requests, endDate);
-					return success();
-				});
+		String endDate = null; // form.getFirst("endDate");
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to approve user request for permission to project {} when not an admin",
+					projectId);
+			classLogger.error("Failed to approve project user access request.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		// adding user permissions and updating user access requests in bulk
+		List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
+		try {
+			AccessToken token = user.getAccessToken(user.getPrimaryLogin());
+			String userId = token.getId();
+			String userType = token.getProvider().toString();
+			adminUtils.approveProjectUserAccessRequests(userId, userType, projectId, requests, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to approve project user access request.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has approved user access requests and added user permissions to project {}", projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Denies requests for access to a project, as an admin. They are marked as
-	 * denied by the primary login of the admin.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code projectId}, and the ids of the requests as a JSON list
-	 *                in {@code requestids}
-	 * @return the response: {@code success} as true when the change was saved
+	 * Admin deny of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("denyProjectUserAccessRequest")
 	public Response denyProjectUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+
+		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		return ResourceUtility.respondAsAdmin(request, "deny the access requests to project " + projectId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					// updating user access requests in bulk
-					List<String> requestids = new Gson().fromJson(form.getFirst("requestids"), List.class);
-					AccessToken token = user.getAccessToken(user.getPrimaryLogin());
-					String userId = token.getId();
-					String userType = token.getProvider().toString();
-					adminUtils.denyProjectUserAccessRequests(userId, userType, projectId, requestids);
-					return success();
-				});
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to deny user request for permission to project {} when not an admin",
+					projectId);
+			classLogger.error("Failed to deny project user access request.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		// updating user access requests in bulk
+		List<String> requestids = new Gson().fromJson(form.getFirst("requestids"), List.class);
+		try {
+			AccessToken token = user.getAccessToken(user.getPrimaryLogin());
+			String userId = token.getId();
+			String userType = token.getProvider().toString();
+			adminUtils.denyProjectUserAccessRequests(userId, userType, projectId, requestids);
+		} catch (Exception e) {
+			classLogger.error("Failed to deny project user access request.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has denied user access requests to project {}", projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Gives many people access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
-	 *                rows with {@code userid}, {@code type} (the person's login
-	 *                type), {@code permission} (OWNER, EDIT or READ_ONLY) and
-	 *                optionally the person's own {@code endDate}, and
-	 *                {@code endDate} (optional, an ISO date and time with a zone,
-	 *                for the rows without their own; with neither, the access never
-	 *                ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
+	 * Add user permissions in bulk to a project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addProjectUserPermissions")
 	public Response addProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respondAsAdmin(request, "add user permissions to project " + projectId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					// adding user permissions in bulk
-					List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"),
-							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRow(permission);
-					// users picked from the Microsoft directory may not be in the security db yet
-					if (MicrosoftGraphUserLookup.isEnabled()) {
-						MicrosoftGraphUserLookup.addMissingUsers(user, permission);
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to add user permission to project {} when not an admin", projectId);
+			classLogger.error("Failed to add project user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		boolean graphApi = Boolean
+				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_lookup"));
+
+		// adding user permissions in bulk
+		List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
+		try {
+			// if we are doing the grpah api
+			// then the users might not already exist in the security db
+			if (graphApi) {
+				// filter out users that already exist
+				List<Map<String, String>> filteredUsers = permission.stream()
+						.filter(map -> !SecurityQueryUtils.checkUserExist(map.get(Constants.MAP_USERID)))
+						.collect(Collectors.toList());
+				if (filteredUsers != null && !filteredUsers.isEmpty()) {
+					AccessToken token = null;
+					// Add new users to OAuth if they don't exist
+					for (Map<String, String> map : filteredUsers) {
+						token = new AccessToken();
+						token.setId(map.get(Constants.MAP_USERID));
+						token.setEmail(map.get(Constants.MAP_EMAIL));
+						token.setName(map.get(Constants.MAP_NAME));
+						token.setProvider(AuthProvider.getProviderFromString(map.get(AuthProvider.MICROSOFT.name())));
+						token.setUsername(map.get(Constants.MAP_USERNAME));
+						SecurityUpdateUtils.addOAuthUser(token);
 					}
-					adminUtils.addProjectUserPermissions(projectId, permission, user, endDate);
-					return success();
-				});
+				}
+			}
+			adminUtils.addProjectUserPermissions(projectId, permission, user);
+		} catch (Exception e) {
+			classLogger.error("Failed to add project user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has added user permissions to project {}", projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
 	 * Remove user permissions for a project, in bulk
-	 *
-	 * {@code ids} lists the people, each a user id or an object with an {@code id}
-	 * and a {@code type}, their login type; with no type, the id's sole login is
-	 * used.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code ids} as a JSON list, and {@code projectId}
-	 * @return the response: {@code success} as true when the change was saved
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("removeProjectUserPermissions")
 	public Response removeProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		return ResourceUtility.respondAsAdmin(request, "remove users from project " + projectId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
-					adminUtils.removeProjectUsers(logins, projectId);
-					return success();
-				});
-	}
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to remove users from having access to project {} when not an admin",
+					projectId);
+			classLogger.error("Failed to remove project user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+		Gson gson = new Gson();
+		List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
+		ids = WebUtility.inputSQLSanitizer(ids);
+		try {
+			adminUtils.removeProjectUsers(ids, projectId);
+		} catch (Exception e) {
+			classLogger.error("Failed to remove project user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
 
-	/**
-	 * Builds the response body the endpoints here send when a change was saved.
-	 *
-	 * @return the body of a change that was made
-	 */
-	private static Map<String, Object> success() {
+		// log the operation
+		classLogger.info("User has removed users from having access to project {}", projectId);
+
 		Map<String, Object> ret = new HashMap<String, Object>();
 		ret.put("success", true);
-		return ret;
+		return WebUtility.getResponse(ret, 200);
 	}
 
-	/**
-	 * Lists the apps, agents and engines a project gives a permission to, in admin
-	 * mode.
-	 *
-	 * @param request   the request, whose session holds the admin
-	 * @param projectId the project
-	 * @return one entry for each app and engine, with its id, catalog type
-	 *         ({@code PROJECT} for an app or an agent), name and subtype, and its
-	 *         level and end date; 403 for a user who is not an admin
-	 */
-	@GET
-	@Produces("application/json")
-	@Path("getProjectDelegatedPermissions")
-	public Response getProjectDelegatedPermissions(@Context HttpServletRequest request,
-			@QueryParam("projectId") String projectId) {
-		String id = WebUtility.inputSanitizer(projectId);
-		return ResourceUtility.respondAsAdmin(request,
-				"list the apps and engines project " + id + " gives a permission to", SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getProjectDelegatedPermissions(id));
-	}
-
-	/**
-	 * Gives an app or an agent a permission on any project, or changes the one it
-	 * has, in admin mode. A project gives access to apps and agents only.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code granteeEngineId},
-	 *                {@code granteeEngineType} ({@code PROJECT}),
-	 *                {@code permission} (READ_ONLY or EDIT; missing or blank keeps
-	 *                the level the grantee has, and is refused when it has none)
-	 *                and {@code endDate} (optional, an ISO date and time with a
-	 *                zone; missing keeps the end date the grantee has, and blank
-	 *                removes it, so the access never ends)
-	 * @return 200 when the permission is saved, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
-	 */
 	@POST
 	@Produces("application/json")
-	@Path("setProjectDelegatedPermission")
-	public Response setProjectDelegatedPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
-		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
-		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		String action = "set the access of " + granteeEngineType + " " + granteeEngineId + " to project " + projectId;
-		return ResourceUtility.respondAsAdmin(request, action, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
-			adminUtils.setProjectDelegatedPermission(granteeEngineId, granteeEngineType, projectId, level, user,
-					endDate);
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
-	}
+	@Path("setProjectPortal")
+	public Response setProjectPortal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		SecurityAdminUtils adminUtils = null;
+		User user = null;
 
-	/**
-	 * Takes away the permission a project gives an app, an agent or an engine, in
-	 * admin mode.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code granteeEngineId} and
-	 *                {@code granteeEngineType}
-	 * @return 200 when the permission is taken away, 400 with the reason when it
-	 *         cannot be, and 403 for a user who is not an admin
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("removeProjectDelegatedPermission")
-	public Response removeProjectDelegatedPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
-		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
-		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to project "
-				+ projectId;
-		return ResourceUtility.respondAsAdmin(request, action, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-			adminUtils.removeProjectDelegatedPermission(granteeEngineId, granteeEngineType, projectId, user);
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
+		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
+		boolean hasPortal = Boolean.parseBoolean(form.getFirst("hasPortal"));
+		String portalName = WebUtility.inputSQLSanitizer(form.getFirst("portalName"));
+		String logPortal = hasPortal ? " enable portal " : " disable portal";
+
+		try {
+			user = ResourceUtility.getUser(request);
+			adminUtils = performAdminCheck(request, user);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to {} for project {}", logPortal, projectId);
+			classLogger.error("Failed to update project portal.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		try {
+			adminUtils.setProjectPortal(user, projectId, hasPortal, portalName);
+		} catch (Exception e) {
+			classLogger.error("Failed to update project portal.", e);
+			Map<String, String> errorRet = new HashMap<String, String>();
+			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
+			return WebUtility.getResponse(errorRet, 500);
+		}
+
+		IProject project = Utility.getProject(projectId);
+		try {
+			SecurityProjectUtils.setProjectPortal(user, projectId, hasPortal, portalName);
+			project.setHasPortal(hasPortal);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to {} for project {}", logPortal, projectId);
+			classLogger.error("Failed to update project portal.", e);
+			Map<String, String> errorRet = new HashMap<String, String>();
+			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorRet, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to update project portal.", e);
+			Map<String, String> errorRet = new HashMap<String, String>();
+			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
+			return WebUtility.getResponse(errorRet, 500);
+		}
+
+		try {
+			String projectSmss = project.getSmssFilePath();
+			Map<String, String> mods = new HashMap<>();
+			mods.put(Settings.PUBLIC_HOME_ENABLE, hasPortal + "");
+			Properties props = Utility.loadProperties(projectSmss);
+			if (props.get(Settings.PUBLIC_HOME_ENABLE) == null) {
+				classLogger.info("Updating project smss to include public home property to {} for project {}",
+						logPortal, Utility.cleanLogString(projectId));
+				Utility.addKeysAtLocationIntoPropertiesFile(projectSmss, Constants.CONNECTION_URL, mods);
+			} else {
+				classLogger.info("Modifying project smss to {} for project {}", logPortal,
+						Utility.cleanLogString(projectId));
+				Utility.changePropertiesFileValue(projectSmss, Settings.PUBLIC_HOME_ENABLE, hasPortal + "");
+			}
+
+			// reload and set the prop again
+			Properties newSmssProp = Utility.loadProperties(projectSmss);
+			project.setSmssProp(newSmssProp);
+
+			// push to cloud
+			ClusterUtil.pushProjectSmss(projectId);
+		} catch (Exception e) {
+			// ignore
+		}
+
+		// log the operation
+		classLogger.info("User is trying to {} for project {}", logPortal, projectId);
+
+		return WebUtility.getResponse(true, 200);
 	}
 
 }

@@ -31,13 +31,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpSession;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.PathParam;
-import jakarta.ws.rs.core.Context;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpSession;
+import javax.ws.rs.Path;
+import javax.ws.rs.PathParam;
+import javax.ws.rs.core.Context;
+
 import prerna.auth.User;
 import prerna.auth.utils.SecurityInsightUtils;
+import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -70,6 +72,7 @@ public class ExecuteInsightResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
+		projectId = SecurityQueryUtils.testUserEngineIdForAlias(user, projectId);
 		if (!SecurityInsightUtils.userCanViewInsight(user, projectId, rdbmsId)) {
 			Map<String, String> errorMap = new HashMap<String, String>();
 			errorMap.put("error", "User does not have access to this insight");
@@ -104,9 +107,6 @@ public class ExecuteInsightResource {
 			}
 		}
 
-		// the insight is the user's, so its recipe has the user on every thread it
-		// runs on
-		newInsight.setUser(user);
 		InsightStore.getInstance().put(newInsight);
 		newInsight.reRunPixelInsight(false);
 		RunInsight runner = new RunInsight(newInsight);

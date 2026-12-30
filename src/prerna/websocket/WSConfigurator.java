@@ -27,24 +27,21 @@
  *******************************************************************************/
 package prerna.websocket;
 
-import jakarta.servlet.http.HttpSession;
-import jakarta.websocket.HandshakeResponse;
-import jakarta.websocket.server.HandshakeRequest;
-import jakarta.websocket.server.ServerEndpointConfig;
-import jakarta.websocket.server.ServerEndpointConfig.Configurator;
+import javax.servlet.http.HttpSession;
+import javax.websocket.HandshakeResponse;
+import javax.websocket.server.HandshakeRequest;
+import javax.websocket.server.ServerEndpointConfig;
+import javax.websocket.server.ServerEndpointConfig.Configurator;
+
 import prerna.util.Constants;
 
 public class WSConfigurator extends Configurator {
-
-	/** User property holding the id of the HTTP session that opened the socket. */
-	public static final String HTTP_SESSION_ID = "HTTP_SESSION_ID";
 
 	@Override
 	public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request, HandshakeResponse resp) {
 		HttpSession session = (HttpSession) request.getHttpSession();
 		if (session != null) {
 			sec.getUserProperties().put(Constants.SESSION_USER, session.getAttribute(Constants.SESSION_USER));
-			sec.getUserProperties().put(HTTP_SESSION_ID, session.getId());
 		}
 	}
 

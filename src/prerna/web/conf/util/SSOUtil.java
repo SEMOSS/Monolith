@@ -37,6 +37,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -48,8 +51,6 @@ import com.sun.identity.saml2.jaxb.metadata.SingleSignOnServiceElement;
 import com.sun.identity.saml2.meta.SAML2MetaException;
 import com.sun.identity.saml2.meta.SAML2MetaManager;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.web.services.util.WebUtility;
@@ -64,7 +65,7 @@ import prerna.web.services.util.WebUtility;
  * <ol>
  * <li>{@code IdpSSOServlet} calls this class to resolve IdP metadata and build
  * the IdP redirect URL.</li>
- * <li>{@code SpSSOServlet} calls this class before creating an SP-initiated
+ * <li>{@code SPSSOServlet} calls this class before creating an SP-initiated
  * AuthnRequest.</li>
  * <li>{@code SamlVerifierServlet} calls this class before validating an IdP
  * callback assertion.</li>

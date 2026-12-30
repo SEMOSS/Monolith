@@ -127,8 +127,7 @@
 --%><%@ page language="java" 
         import="com.sun.identity.saml.common.SAMLConstants,                
                 com.sun.identity.saml2.common.SAML2Utils,
-                org.owasp.esapi.ESAPI,
-                jakarta.servlet.http.HttpServletResponse"
+                org.owasp.esapi.ESAPI"
 %><%
     String errorMessage;
     String errorCode = request.getParameter(SAMLConstants.ERROR_CODE);
@@ -139,8 +138,7 @@
         try {
             errorMessage = SAML2Utils.bundle.getString(errorCode);
         } catch (Exception e) {
-            SAML2Utils.debug.warning("Unknown SAML error code: " + errorCode);
-            errorMessage = "Unknown SAML error";
+            errorMessage = "errorCode=" + errorCode;
         }
     }
 

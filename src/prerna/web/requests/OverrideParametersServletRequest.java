@@ -30,8 +30,8 @@ package prerna.web.requests;
 import java.util.HashMap;
 import java.util.Map;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletRequestWrapper;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletRequestWrapper;
 
 public class OverrideParametersServletRequest extends HttpServletRequestWrapper {
 
