@@ -161,7 +161,6 @@ services:
   db:
     image: postgres:18
     container_name: postgres
-    restart: always
     environment:
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mylocalfipspassword
@@ -209,7 +208,6 @@ services:
   zookeeper:
     image: zookeeper:3.9
     container_name: zookeeper
-    restart: always
     ports:
       - "2181:2181"  # client port
     environment:

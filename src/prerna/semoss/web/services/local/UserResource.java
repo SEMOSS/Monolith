@@ -85,6 +85,7 @@ import prerna.io.connector.salesforce.SalesforceTokenFiller;
 import prerna.io.connector.servicenow.ServiceNowTokenFiller;
 import prerna.security.HttpHelperUtility;
 import prerna.security.PKCEUtil;
+import prerna.semoss.web.services.saml.SamlSingleLogout;
 import prerna.usertracking.AuditErrorCode;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
@@ -99,7 +100,7 @@ import prerna.logging.SemossLogUtils;
 import prerna.util.linotp.LinOTPResponse;
 import prerna.util.linotp.LinOTPUtil;
 import prerna.web.conf.DBLoader;
-import prerna.web.conf.UserSessionLoader;
+import prerna.web.services.util.LogoutUtility;
 import prerna.web.services.util.RedirectUtility;
 import prerna.web.services.util.WebUtility;
 import waffle.servlet.WindowsPrincipal;
@@ -178,6 +179,12 @@ public class UserResource {
 	/**
 	 * Logs a user out of one provider or all providers in the current session.
 	 *
+	 * <p>
+	 * A user who is out of all of them can have a page to go to other than the
+	 * login page, such as the identity provider of a SAML login, which signs them
+	 * out there. The browser is sent to it, or finds it as {@code redirectUrl} in
+	 * the payload when {@code disableRedirect} is true.
+	 *
 	 * @param provider        provider name or {@code ALL}
 	 * @param disableRedirect when true, do not send a redirect response
 	 * @param request         inbound HTTP request
@@ -208,71 +215,72 @@ public class UserResource {
 		// log the user logout
 		classLogger.info("User is logging out of provider {}", provider);
 		provider = WebUtility.inputSanitizer(provider);
+		// ALL ends the whole session. A single provider drops only that login,
+		// and the session ends with it only when it was the last one
 		if (provider.equalsIgnoreCase("ALL")) {
 			removed = true;
 			noUser = true;
 		} else {
 			AuthProvider token = AuthProvider.valueOf(provider.toUpperCase());
-			String assetEngineId = null;
-
-			// TODO: what does this part do?
-			// TODO: feel like when logout need to adjust the asset id
-			if (thisUser.getLogins().size() == 1) {
-				thisUser.getAssetProjectId(token);
-			}
+			// the asset project this login used in this session, if it used one
+			String assetProjectId = thisUser.getAssetEngineMap().get(token);
 			removed = thisUser.dropAccessToken(token);
 			if (thisUser.getLogins().isEmpty()) {
+				// ending the session backs up every asset
+				// project (UserSessionLoader.sessionDestroyed)
 				noUser = true;
 			} else {
 				WebUtility.setSessionUser(request.getSession(), thisUser);
-				Thread.ofVirtual().start(new SyncUserAssetsThread(assetEngineId));
+				// the session goes on with the other logins,
+				// so back up this login's project now
+				if (assetProjectId != null) {
+					Thread.ofVirtual().start(new SyncUserAssetsThread(assetProjectId));
+				}
 				// put the new map for the user space
 				session.setAttribute(Constants.USER_ASSET_IDS, thisUser.getAssetEngineMap());
 			}
 		}
 
 		List<NewCookie> nullCookies = null;
+		// the page the browser ends on once the session is gone, where that is
+		// not the login page
+		String redirectUrl = null;
 		if (noUser) {
-			// when we call session.invalidate() the UserSessionLoader will properly log is
-			// user logout or tomcat ending
-			session.setAttribute(UserSessionLoader.IS_USER_LOGOUT, true);
-			session.setAttribute(UserSessionLoader.USER_LOGOUT_IP_ADDR, WebUtility.getClientIp(request));
 			classLogger.info("User has logged out from all providers in the session");
+			// every sign out a user starts in SEMOSS comes through here, so this
+			// is also where a SAML user is signed out at the identity provider.
+			// Otherwise the identity provider keeps them signed in, and signs
+			// them straight back in the next time they pick SAML.
+			// For a session that began with a SAML login (the SamlLogin that
+			// SamlVerifierServlet keeps in the session) this is the identity
+			// provider's logout address, which carries a logout request for
+			// this session. It is null for any other login, and when either
+			// side's metadata takes no part in single logout.
+			// The identity provider signs the user out, then sends the browser
+			// back to /saml/logout (SamlLogoutServlet), which takes it on to
+			// the logout or login page. It reads the SAML login from the
+			// session, so it runs before the session ends below
+			redirectUrl = SamlSingleLogout.getIdentityProviderLogoutUrl(session, request, response);
+			// without an identity provider to visit, the page is the
+			// custom-logout-url, or the logout page when use-logout-page is on
+			// or a SAML filter is in use, where the login page would send the
+			// user to SAML again. Null leaves them on the login page
+			if (redirectUrl == null) {
+				redirectUrl = LogoutUtility.getLogoutPageUrl(request);
+			}
 			// well, you have logged out and we always require a login
 			// so i will redirect you by default unless you specifically say not to
 			if (!disableRedirect) {
-				response.setStatus(302);
-
-				String customUrl = DBLoader.getCustomLogoutUrl();
-				if (customUrl != null && !customUrl.isEmpty()) {
-					response.setHeader("redirect", WebUtility.responseHeaderValue(customUrl));
-					response.sendError(302, "Need to redirect to " + customUrl);
-				} else {
-					String redirectUrl = WebUtility.inputSanitizer(request.getHeader("referer"));
-					if (DBLoader.useLogoutPage()) {
-						String scheme = WebUtility.inputSanitizer(request.getScheme());
-						if (!scheme.trim().equalsIgnoreCase("https") && !scheme.trim().equalsIgnoreCase("http")) {
-							throw new IllegalArgumentException("scheme is invalid, please input proper scheme");
-						}
-						String serverName = WebUtility.inputSanitizer(request.getServerName()); // hostname.com
-						int serverPort = request.getServerPort(); // 8080
-						String contextPath = WebUtility.inputSanitizer(request.getContextPath()); // /Monolith
-
-						redirectUrl = "";
-						redirectUrl += scheme + "://" + serverName;
-						if (serverPort != 80 && serverPort != 443) {
-							redirectUrl += ":" + serverPort;
-						}
-						redirectUrl += contextPath + "/logout/";
-						response.setHeader("redirect", WebUtility.responseHeaderValue(redirectUrl));
-						response.sendError(302, "Need to redirect to " + redirectUrl);
-					} else {
-						redirectUrl = redirectUrl + WebUtility.determineLoginExtension(request);
-						String encodedRedirectUrl = Encode.forHtml(redirectUrl);
-						response.setHeader("redirect", WebUtility.responseHeaderValue(encodedRedirectUrl));
-						response.sendError(302, "Need to redirect to " + encodedRedirectUrl);
-					}
+				String target = redirectUrl;
+				// no page to end on, so back to the login page of the app the
+				// call came from
+				if (target == null) {
+					target = Encode.forHtml(WebUtility.inputSanitizer(request.getHeader("referer"))
+							+ WebUtility.determineLoginExtension(request));
 				}
+				response.setStatus(302);
+				response.setHeader("redirect", WebUtility.responseHeaderValue(target));
+				response.sendError(302, "Need to redirect to " + target);
 			}
 
 			// remove the cookie from the browser
@@ -280,12 +288,17 @@ public class UserResource {
 			classLogger.info("Removing session token");
 			nullCookies = new ArrayList<>();
 			WebUtility.expireSessionCookies(request, nullCookies);
-			// invalidate the session
-			session.invalidate();
+			// user tracking records the session as ended by a sign out
+			LogoutUtility.endSession(session, request);
 		}
 
-		Map<String, Boolean> ret = new HashMap<>();
+		Map<String, Object> ret = new HashMap<>();
 		ret.put("success", removed);
+		// the UI calls with disableRedirect and sends the browser to this
+		// page itself (Session.logout in the SDK)
+		if (redirectUrl != null) {
+			ret.put("redirectUrl", redirectUrl);
+		}
 		if (nullCookies == null) {
 			return WebUtility.getResponse(ret, 200);
 		}
@@ -304,7 +317,7 @@ public class UserResource {
 		HttpSession session = request.getSession(true);
 		User semossUser = (User) session.getAttribute(Constants.SESSION_USER);
 		// all of this is now in the user
-		boolean firstLogin = semossUser == null;
+		boolean firstLogin = (semossUser == null);
 		if (firstLogin) {
 			semossUser = new User();
 			session.setAttribute(Constants.SESSION_USER_ID_LOG, token.getId());

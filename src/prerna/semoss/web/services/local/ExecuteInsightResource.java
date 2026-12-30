@@ -104,6 +104,9 @@ public class ExecuteInsightResource {
 			}
 		}
 
+		// the insight is the user's, so its recipe has the user on every thread it
+		// runs on
+		newInsight.setUser(user);
 		InsightStore.getInstance().put(newInsight);
 		newInsight.reRunPixelInsight(false);
 		RunInsight runner = new RunInsight(newInsight);

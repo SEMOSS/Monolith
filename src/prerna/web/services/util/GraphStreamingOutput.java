@@ -49,6 +49,14 @@ public class GraphStreamingOutput implements StreamingOutput {
 		this.gqr = gqr;
 	}
 
+	/**
+	 * Writes each statement of the query result as a serialized object, then the
+	 * string "null" to mark the end, and closes the query result. A failed query
+	 * ends the stream without the marker.
+	 *
+	 * @param outputStream the response stream
+	 * @throws IOException when the response stream cannot be written
+	 */
 	@Override
 	public void write(OutputStream outputStream) throws IOException, WebApplicationException {
 		ObjectOutputStream os = new ObjectOutputStream(outputStream);
@@ -58,10 +66,14 @@ public class GraphStreamingOutput implements StreamingOutput {
 			}
 			os.writeObject("null");
 		} catch (QueryEvaluationException e) {
-			// TODO Auto-generated catch block
 			classLogger.error("Failed to stream the graph query results to the output stream", e);
+		} finally {
+			os.flush();
+			try {
+				gqr.close();
+			} catch (QueryEvaluationException e) {
+				classLogger.error("Failed to close the graph query result", e);
+			}
 		}
 	}
-	// TODO Auto-generated method stub
-
 }

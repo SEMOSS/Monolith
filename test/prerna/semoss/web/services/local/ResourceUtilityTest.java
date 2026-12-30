@@ -29,6 +29,7 @@ package prerna.semoss.web.services.local;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -73,6 +74,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
+import prerna.om.ThreadStore;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
 import prerna.sablecc2.comm.PixelJobManager;
@@ -558,5 +560,62 @@ class ResourceUtilityTest {
 		assertEquals("config", ResourceUtility.servletRelativePath(apiRequest("/config")));
 		assertEquals("", ResourceUtility.servletRelativePath(apiRequest("/")));
 		assertEquals("", ResourceUtility.servletRelativePath(apiRequest(null)));
+	}
+
+	/**
+	 * Opens an insight of the given user, in the given session.
+	 */
+	private static Insight openInsight(User owner, String sessionId) {
+		Insight insight = new Insight();
+		insight.setUser(owner);
+		InsightStore.getInstance().put(insight);
+		InsightStore.getInstance().addToSessionHash(sessionId, insight.getInsightId());
+		return insight;
+	}
+
+	private static void close(Insight insight, String sessionId) {
+		InsightStore.getInstance().remove(insight.getInsightId());
+		InsightStore.getInstance().removeFromSessionHash(sessionId, insight.getInsightId());
+	}
+
+	@Test
+	void theCallersOwnInsightIsTheirsWhateverSessionOpenedIt() {
+		Insight insight = openInsight(user("jdoe"), "session-a");
+		try {
+			assertSame(insight, ResourceUtility.getCallerInsight(insight.getInsightId(), user("jdoe")));
+		} finally {
+			close(insight, "session-a");
+		}
+	}
+
+	@Test
+	void anotherPersonsInsightIsNotTheCallers() {
+		Insight insight = openInsight(user("asmith"), "session-a");
+		try {
+			assertNull(ResourceUtility.getCallerInsight(insight.getInsightId(), user("jdoe")));
+			assertNull(ResourceUtility.getCallerInsight(insight.getInsightId(), null));
+		} finally {
+			close(insight, "session-a");
+		}
+	}
+
+	@Test
+	void anInsightWithNoUserOfItsOwnBelongsToNoOne() {
+		User caller = user("jdoe");
+		// the thread's user, which Insight.getUser falls back to, does not count
+		ThreadStore.setUser(caller);
+		Insight insight = openInsight(null, "session-a");
+		try {
+			assertNull(ResourceUtility.getCallerInsight(insight.getInsightId(), caller));
+		} finally {
+			close(insight, "session-a");
+			ThreadStore.remove();
+		}
+	}
+
+	@Test
+	void noInsightIsTheCallersForAMissingOrClosedId() {
+		assertNull(ResourceUtility.getCallerInsight(null, user("jdoe")));
+		assertNull(ResourceUtility.getCallerInsight("not-open", user("jdoe")));
 	}
 }

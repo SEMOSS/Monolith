@@ -50,6 +50,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.web.conf.NoUserExistsFilter;
 import prerna.web.conf.util.SSOUtil;
 
 class IdpSSOServletTest {
@@ -120,6 +121,20 @@ class IdpSSOServletTest {
 		}
 	}
 
+	@Test
+	void setsTheInitialAdminUpBeforeAnyoneSignsIn() throws Exception {
+		try (Statics statics = new Statics("example.com")) {
+			statics.admin.when(NoUserExistsFilter::needsInitialAdmin).thenReturn(true);
+			statics.admin.when(NoUserExistsFilter::getAdminSetupUrl).thenReturn("https://semoss.example.com/setAdmin/");
+			HttpServletResponse resp = mock(HttpServletResponse.class);
+
+			new IdpSSOServlet().doGet(request(null, "https://app.example.com/home"), resp);
+
+			verify(resp).sendRedirect("https://semoss.example.com/setAdmin/");
+			statics.sso.verifyNoInteractions();
+		}
+	}
+
 	/**
 	 * The redirect whitelist and the SSO metadata the servlet reads.
 	 */
@@ -128,6 +143,7 @@ class IdpSSOServletTest {
 		private final SSOUtil util = mock(SSOUtil.class);
 		private final MockedStatic<Utility> utility;
 		private final MockedStatic<SSOUtil> sso = mockStatic(SSOUtil.class);
+		private final MockedStatic<NoUserExistsFilter> admin = mockStatic(NoUserExistsFilter.class);
 
 		private Statics(String whiteListDomains) {
 			utility = mockStatic(Utility.class,
@@ -144,6 +160,7 @@ class IdpSSOServletTest {
 
 		@Override
 		public void close() {
+			admin.close();
 			sso.close();
 			utility.close();
 		}

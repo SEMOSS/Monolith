@@ -14,7 +14,7 @@ mvn clean install -U -DskipTests=true
 # The fips profile keeps BouncyCastle out of the war, the container supplies it
 echo "Building Monolith..."
 cd ../Monolith
-mvn clean install -U -DskipTests=true -P dev,fips
+mvn clean install -U -DskipTests=true -P fips
 
 # Build Docker image from parent directory to access target folder
 echo "Building Docker image..."
@@ -23,7 +23,7 @@ echo "Build process completed successfully!"
 
 cd local-docker-testing
 
-# Optional: pass --push to publish, or set IMAGE_TAG to retag first
+# Optional: pass --push to publish; set IMAGE_TAG to push under another tag (default local-monolith-fips)
 if [ "$1" = "--push" ]; then
     docker tag local-monolith-fips "${IMAGE_TAG:-local-monolith-fips}"
     docker push "${IMAGE_TAG:-local-monolith-fips}"

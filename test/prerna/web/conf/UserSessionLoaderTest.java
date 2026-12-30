@@ -68,6 +68,7 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.LocalUserStore;
 import prerna.reactor.playwright.PlaywrightSession;
+import prerna.security.SessionIds;
 import prerna.semoss.web.services.local.A2AResource;
 import prerna.semoss.web.services.local.MCPResource;
 import prerna.usertracking.UserAuditTrailUtils;
@@ -152,10 +153,16 @@ class UserSessionLoaderTest {
 	}
 
 	@Test
-	void createsNothingForANewSession() {
-		new UserSessionLoader().sessionCreated(new HttpSessionEvent(session));
+	void aSessionHoldsTheHashOfItsIdForTheAccessLog() {
+		UserSessionLoader loader = new UserSessionLoader();
 
-		verify(session, never()).setAttribute(anyString(), any());
+		loader.sessionCreated(new HttpSessionEvent(session));
+		verify(session).setAttribute(Constants.SESSION_HASH_LOG, SessionIds.hash(SESSION_ID));
+
+		when(session.getId()).thenReturn("id-after-sign-in");
+		loader.sessionIdChanged(new HttpSessionEvent(session), SESSION_ID);
+		verify(session).setAttribute(Constants.SESSION_HASH_LOG, SessionIds.hash("id-after-sign-in"));
+		verify(session, never()).setAttribute(Constants.SESSION_HASH_LOG, SESSION_ID);
 	}
 
 	@Test

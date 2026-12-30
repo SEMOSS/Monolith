@@ -25,37 +25,42 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.semoss.web.services.remote;
+package prerna.semoss.web.services.saml;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import java.io.Serializable;
 
-import java.lang.annotation.Annotation;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
+import jakarta.servlet.http.HttpSession;
 
-import org.junit.jupiter.api.Test;
+/**
+ * How the identity provider knows a SAML login, kept in the session so that
+ * signing out here can sign the user out there as well.
+ *
+ * @param idpEntityId  the identity provider that signed the user in
+ * @param nameId       the user's NameID, as the identity provider's XML
+ * @param sessionIndex the identity provider's own session, null when it named
+ *                     none
+ */
+public record SamlLogin(String idpEntityId, String nameId, String sessionIndex) implements Serializable {
 
-import jakarta.ws.rs.HttpMethod;
-import jakarta.ws.rs.Path;
+	private static final String SESSION_KEY = "SAML_LOGIN";
 
-class CentralNameServerTest {
+	/**
+	 * Gets the SAML login a session was started with.
+	 *
+	 * @param session the session, or null
+	 * @return the login, null when the session has none
+	 */
+	public static SamlLogin get(HttpSession session) {
+		return session != null && session.getAttribute(SESSION_KEY) instanceof SamlLogin login ? login : null;
+	}
 
-	@Test
-	void servesNothingSoTheCentralServerUrlIsNeverCalled() {
-		List<String> endpoints = new ArrayList<>();
-		for (Method method : CentralNameServer.class.getMethods()) {
-			if (method.isAnnotationPresent(Path.class)) {
-				endpoints.add(method.getName());
-			}
-			for (Annotation annotation : method.getAnnotations()) {
-				if (annotation.annotationType().isAnnotationPresent(HttpMethod.class)) {
-					endpoints.add(method.getName());
-				}
-			}
-		}
-
-		assertEquals(List.of(), endpoints);
+	/**
+	 * Keeps this login in a session.
+	 *
+	 * @param session the session the login started
+	 */
+	public void saveTo(HttpSession session) {
+		session.setAttribute(SESSION_KEY, this);
 	}
 
 }
