@@ -29,8 +29,6 @@ package prerna.upload;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -52,7 +50,6 @@ import com.google.gson.reflect.TypeToken;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -71,7 +68,6 @@ import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine;
 import prerna.io.connector.antivirus.VirusScannerUtils;
 import prerna.io.connector.antivirus.VirusScanningException;
@@ -80,7 +76,6 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
-import prerna.semoss.web.services.local.ResourceUtility;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
@@ -90,15 +85,11 @@ import prerna.web.services.util.WebUtility;
 
 @Path("/uploadFile")
 @PermitAll
-public class FileUploader extends AbstractUploader {
+public class FileUploader extends Uploader {
 
 	private static final long serialVersionUID = 1L;
 
 	private static final Logger classLogger = LogManager.getLogger(FileUploader.class);
-
-	private static String normalizeUploadRelativePath(String relativePath) {
-		return relativePath != null && relativePath.startsWith("/") ? relativePath.substring(1) : relativePath;
-	}
 
 	/*
 	 * Moving a file onto the BE cannot be performed through pixel Thus, we still
@@ -273,45 +264,28 @@ public class FileUploader extends AbstractUploader {
 			@QueryParam("projectId") String projectId, @QueryParam("engineId") String engineId,
 			@QueryParam("userSpace") boolean userSpace) {
 
-		// the insightId check is not required for containment. insightId is only used
-		// as an InsightStore key and never as a path component, and
-		// ResourceUtility.getCallerInsight below rejects anything that is not an
-		// active key. the asset folder comes off the resolved Insight, not off the
-		// request
-		insightId = WebUtility.safePathSegment(WebUtility.inputSanitizer(insightId));
+		insightId = WebUtility.inputSanitizer(insightId);
 		relativePath = WebUtility.inputSanitizer(relativePath);
 		projectId = WebUtility.inputSanitizer(projectId);
 		engineId = WebUtility.inputSanitizer(engineId);
-		// the projectId and engineId checks are not required for containment.
-		// checkProjectEditPermission and checkEngineEditPermission below resolve them
-		// against the PROJECT and ENGINE tables, and the asset folder is then built
-		// from
-		// the loaded engine rather than from the request value
-		boolean projectIdProvided = projectId != null;
-		boolean engineIdProvided = engineId != null;
-		if (projectId != null) {
-			projectId = WebUtility.safePathSegment(projectId);
-		}
-		if (engineId != null) {
-			engineId = WebUtility.safePathSegment(engineId);
-		}
-		if ((projectIdProvided && projectId == null) || (engineIdProvided && engineId == null)) {
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Invalid project or engine id");
-			return WebUtility.getResponse(errorMap, 400);
-		}
 
-		User user = getSessionUser(request);
-		Insight in = ResourceUtility.getCallerInsight(insightId, user);
+		Insight in = getValidInsight(insightId);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
+		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
 			return permResponse;
+		}
+
+		if (user.isAnonymous() && in.isSavedInsight()) {
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload files to a saved insight");
+			return WebUtility.getResponse(errorMap, 400);
 		}
 
 		if (in.isSavedInsight() && !SecurityInsightUtils.userCanEditInsight(user, in.getProjectId(), in.getRdbmsId())) {
@@ -416,11 +390,8 @@ public class FileUploader extends AbstractUploader {
 		}
 		String filePath = assetFolder;
 		// add relative path
-		String containedRelativePath = normalizeUploadRelativePath(relativePath);
-		if (containedRelativePath != null && !containedRelativePath.isEmpty()) {
-			java.nio.file.Path assetRoot = Paths.get(WebUtility.normalizePath(assetFolder));
-			Files.createDirectories(assetRoot);
-			filePath = WebUtility.resolveWithin(assetRoot, containedRelativePath).toString();
+		if (relativePath != null) {
+			filePath = assetFolder + DIR_SEPARATOR + WebUtility.normalizePath(relativePath);
 			fePath += relativePath;
 		}
 		File fileDir = new File(WebUtility.normalizePath(filePath));
@@ -431,7 +402,6 @@ public class FileUploader extends AbstractUploader {
 			}
 		}
 
-		requireRoom(engine, fileItems);
 		List<Map<String, String>> retData = processFileItems(fileItems, filePath, fePath);
 		if (pushEngine) {
 			if (engine instanceof IProject) {
@@ -467,24 +437,26 @@ public class FileUploader extends AbstractUploader {
 	public Response userAssetsUpload(@Context ServletContext context, @Context HttpServletRequest request,
 			@QueryParam("insightId") String insightId, @QueryParam("path") String relativePath) {
 
-		// the insightId check is not required for containment. insightId is only used
-		// as an InsightStore key and never as a path component, and
-		// ResourceUtility.getCallerInsight below rejects anything that is not an
-		// active key
-		insightId = WebUtility.safePathSegment(WebUtility.inputSanitizer(insightId));
+		insightId = WebUtility.inputSanitizer(insightId);
 		relativePath = WebUtility.inputSanitizer(relativePath);
 
-		User user = getSessionUser(request);
-		Insight in = ResourceUtility.getCallerInsight(insightId, user);
+		Insight in = getValidInsight(insightId);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
+		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
 			return permResponse;
+		}
+
+		if (user.isAnonymous()) {
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload files to user assets");
+			return WebUtility.getResponse(errorMap, 400);
 		}
 
 		ThreadStore.setSessionId(request.getSession().getId());
@@ -526,27 +498,24 @@ public class FileUploader extends AbstractUploader {
 			@QueryParam("insightId") String insightId, @QueryParam("path") String relativePath,
 			@QueryParam("projectId") String projectId) {
 
-		// neither id check is required for containment. insightId is only an
-		// InsightStore key, and checkProjectEditPermission below resolves projectId
-		// against the PROJECT table before Utility.getProject builds the asset folder
-		insightId = WebUtility.safePathSegment(WebUtility.inputSanitizer(insightId));
+		insightId = WebUtility.inputSanitizer(insightId);
 		relativePath = WebUtility.inputSanitizer(relativePath);
-		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
+		projectId = WebUtility.inputSanitizer(projectId);
 
-		User user = getSessionUser(request);
-		Insight in = ResourceUtility.getCallerInsight(insightId, user);
+		Insight in = getValidInsight(insightId);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
+		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
 			return permResponse;
 		}
 
-		if (projectId == null || (projectId = projectId.trim()).isEmpty() || !WebUtility.isSafePathSegment(projectId)) {
+		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Must provide a project id.");
 			return WebUtility.getResponse(errorMap, 400);
@@ -597,27 +566,24 @@ public class FileUploader extends AbstractUploader {
 			@QueryParam("insightId") String insightId, @QueryParam("path") String relativePath,
 			@QueryParam("engineId") String engineId) {
 
-		// neither id check is required for containment. insightId is only an
-		// InsightStore key, and checkEngineEditPermission below resolves engineId
-		// against the ENGINE table before Utility.getEngine builds the asset folder
-		insightId = WebUtility.safePathSegment(WebUtility.inputSanitizer(insightId));
+		insightId = WebUtility.inputSanitizer(insightId);
 		relativePath = WebUtility.inputSanitizer(relativePath);
-		engineId = WebUtility.safePathSegment(WebUtility.inputSanitizer(engineId));
+		engineId = WebUtility.inputSanitizer(engineId);
 
-		User user = getSessionUser(request);
-		Insight in = ResourceUtility.getCallerInsight(insightId, user);
+		Insight in = getValidInsight(insightId);
 		if (in == null) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Session could not be validated in order to upload files");
 			return WebUtility.getResponse(errorMap, 400);
 		}
+		User user = in.getUser();
 
 		Response permResponse = checkGeneralUserPermissions(user);
 		if (permResponse != null) {
 			return permResponse;
 		}
 
-		if (engineId == null || (engineId = engineId.trim()).isEmpty() || !WebUtility.isSafePathSegment(engineId)) {
+		if (engineId == null || (engineId = engineId.trim()).isEmpty()) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Must provide an engine id.");
 			return WebUtility.getResponse(errorMap, 400);
@@ -651,14 +617,17 @@ public class FileUploader extends AbstractUploader {
 	}
 
 	/**
-	 * Returns the signed in user making the request.
-	 *
-	 * @param request the HTTP servlet request
-	 * @return the session's user, or null when nobody is signed in
+	 * Validates that the insight and user are valid.
+	 * 
+	 * @param insightId The insight ID to validate.
+	 * @return The Insight object if valid, otherwise null.
 	 */
-	private static User getSessionUser(HttpServletRequest request) {
-		HttpSession session = request.getSession(false);
-		return session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
+	private Insight getValidInsight(String insightId) {
+		Insight in = InsightStore.getInstance().get(insightId);
+		if (in == null || in.getUser() == null) {
+			return null;
+		}
+		return in;
 	}
 
 	/**
@@ -668,6 +637,12 @@ public class FileUploader extends AbstractUploader {
 	 * @return A Response object if permissions are denied, otherwise null.
 	 */
 	private Response checkGeneralUserPermissions(User user) {
+		if (user.isAnonymous() && !AbstractSecurityUtils.anonymousUserUploadData()) {
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload files");
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(user)) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE,
@@ -730,11 +705,8 @@ public class FileUploader extends AbstractUploader {
 
 		String filePath = assetFolder;
 		// add relative path
-		String containedRelativePath = normalizeUploadRelativePath(relativePath);
-		if (containedRelativePath != null && !containedRelativePath.isEmpty()) {
-			java.nio.file.Path assetRoot = Paths.get(WebUtility.normalizePath(assetFolder));
-			Files.createDirectories(assetRoot);
-			filePath = WebUtility.resolveWithin(assetRoot, containedRelativePath).toString();
+		if (relativePath != null) {
+			filePath = assetFolder + DIR_SEPARATOR + WebUtility.normalizePath(relativePath);
 			fePath += relativePath;
 		}
 		File fileDir = new File(WebUtility.normalizePath(filePath));
@@ -745,7 +717,6 @@ public class FileUploader extends AbstractUploader {
 			}
 		}
 
-		requireRoom(engine, fileItems);
 		List<Map<String, String>> retData = processFileItems(fileItems, filePath, fePath);
 
 		// Track uploaded files in git for all engine types
@@ -782,15 +753,6 @@ public class FileUploader extends AbstractUploader {
 			ClusterUtil.pushEngineFolder(engine, filePath);
 		}
 		return retData;
-	}
-
-	// a Digital Twin's files are capped (WorkTwinFiles.requireRoom); any other
-	// project, and every engine, has no cap
-	private static void requireRoom(IEngine engine, List<DiskFileItem> fileItems) {
-		if (engine instanceof IProject) {
-			WorkTwinFiles.requireRoom((IProject) engine, fileItems.stream()
-					.filter(item -> "file".equals(item.getFieldName())).mapToLong(DiskFileItem::getSize).sum());
-		}
 	}
 
 	/**
@@ -837,21 +799,14 @@ public class FileUploader extends AbstractUploader {
 				// Check for viruses on upload
 				checkForViruses(fi);
 
-				// normalize the name first so the uniqueness
-				// check, the write and the reply use the same name
-				String baseName = name == null ? null : FilenameUtils.getName(name);
-				name = baseName == null ? null : WebUtility.normalizePath(baseName);
-				if (!WebUtility.isSafePathSegment(name)) {
-					throw new IllegalArgumentException("Invalid upload file name");
-				}
 				String fileLocation = Utility.getUniqueFilePath(filePath, name);
-				File file = containedUploadFile(filePath, fileLocation);
+				File file = new File(WebUtility.normalizePath(fileLocation));
 
 				// instead of adding unique
 				// we will do what a normal OS system does
 				writeFile(fi, file);
 
-				String savedName = file.getName();
+				String savedName = FilenameUtils.getName(fileLocation);
 				Map<String, String> fileMap = new HashMap<String, String>();
 				fileMap.put("fileName", savedName);
 				if (fePath.endsWith(DIR_SEPARATOR)) {
@@ -870,11 +825,11 @@ public class FileUploader extends AbstractUploader {
 
 				String fileLocation = Utility.getUniqueFilePath(filePath, "AutoGeneratedFile.txt");
 
-				File file = containedUploadFile(filePath, fileLocation);
+				File file = new File(WebUtility.normalizePath(fileLocation));
 				writeFile(fi, file);
 				classLogger.info("Saved Pasted Data To {}", Utility.cleanLogString(file.toString()));
 
-				String savedName = file.getName();
+				String savedName = FilenameUtils.getName(fileLocation);
 				Map<String, String> fileMap = new HashMap<String, String>();
 				fileMap.put("fileName", savedName);
 				if (fePath.endsWith(DIR_SEPARATOR)) {
@@ -889,25 +844,6 @@ public class FileUploader extends AbstractUploader {
 		}
 
 		return retData;
-	}
-
-	// the upload target must be a direct child of the upload
-	// folder, and the binary write (which normalizes the path
-	// again) must land on exactly the path that was checked
-	private static File containedUploadFile(String folder, String fileLocation) throws IOException {
-		java.nio.file.Path root = Paths.get(WebUtility.normalizePath(folder));
-		Files.createDirectories(root);
-		String normalized = WebUtility.normalizePath(fileLocation);
-		String name = normalized == null ? null : FilenameUtils.getName(normalized);
-		if (!WebUtility.isSafePathSegment(name)) {
-			throw new IllegalArgumentException("Invalid upload file name");
-		}
-		java.nio.file.Path target = WebUtility.resolveWithin(root, name);
-		// compare as paths so Windows separators do not matter
-		if (!Paths.get(WebUtility.normalizePath(target.toString())).equals(target)) {
-			throw new IllegalArgumentException("Invalid upload file name");
-		}
-		return target.toFile();
 	}
 
 	/**

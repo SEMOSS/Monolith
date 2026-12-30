@@ -32,15 +32,6 @@ services:
       CHROOT_SYMLINK_PATHS: /usr/lib/python
       FAKECHROOT_EXCLUDE_PATH: /dev
 
-      # node agent execution environment (ExecuteNodeCode agent tool)
-      NODE_HOME: /opt/node
-      AGENT_DEFAULT_TOOLS_ENABLE_NODE: 'true'
-
-      # semoss-maintained services, run from
-      # Semoss/docker-compose-examples/engines/semoss-maintained/
-      UNOSERVER: 'http://semoss-unoserver:8080'
-      NODE_SERVER_ENDPOINT: 'http://semoss-node-builder:3000'
-
       # local master
       CUSTOM_LM_RDBMS_TYPE : "postgres"
       CUSTOM_LM_DRIVER: "org.postgresql.Driver"
@@ -105,7 +96,6 @@ services:
       CUSTOM_AUDITLOGS_USERNAME: "myuser"
       CUSTOM_AUDITLOGS_PASSWORD: "mypassword"
       CUSTOM_AUDITLOGS_CONNECTION_URL: "jdbc:postgresql://db:5432/semoss_audit?currentSchema=public"
-
     command: /bin/bash -c "runCS.sh"
     depends_on:
       db:
@@ -124,6 +114,7 @@ services:
   db:
     image: postgres:18
     container_name: postgres
+    restart: always
     environment:
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mypassword
@@ -152,8 +143,4 @@ volumes:
   pgdata:
 
 networks:
-  # the same network as Semoss/docker-compose-examples, so this stack reaches the
-  # engines/ and engines/semoss-maintained/ services there by container name
   mynetwork:
-    external: true
-    name: semoss-net

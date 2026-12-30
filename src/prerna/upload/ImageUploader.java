@@ -37,7 +37,7 @@ import java.util.Map;
 
 import org.apache.commons.fileupload2.core.DiskFileItem;
 import org.apache.commons.fileupload2.core.FileUploadException;
-import org.apache.commons.io.filefilter.PrefixFileFilter;
+import org.apache.commons.io.filefilter.WildcardFileFilter;
 import org.apache.http.HttpStatus;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -51,7 +51,6 @@ import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.User;
@@ -72,11 +71,9 @@ import prerna.web.services.util.WebUtility;
 
 @Path("/images")
 @PermitAll
-public class ImageUploader extends AbstractUploader {
+public class ImageUploader extends Uploader {
 
 	private static final Logger classLogger = LogManager.getLogger(ImageUploader.class);
-
-	private static final long serialVersionUID = 1L;
 
 	/*
 	 * ENGINE
@@ -99,6 +96,12 @@ public class ImageUploader extends AbstractUploader {
 						"Session could not be validated in order to upload the engine image");
 				return WebUtility.getResponse(errorMap, 400);
 			}
+
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an engine image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
 		} else {
 			returnMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
 			return WebUtility.getResponse(returnMap, 400);
@@ -119,7 +122,7 @@ public class ImageUploader extends AbstractUploader {
 		try {
 			for (DiskFileItem fi : fileItems) {
 				String fieldName = fi.getFieldName();
-				String value = WebUtility.inputSanitizer(AbstractUploader.convertToString(fi.getReader()));
+				String value = WebUtility.inputSanitizer(fi.getString());
 				if (fieldName.equals("file")) {
 					imageFile = fi;
 				}
@@ -169,13 +172,6 @@ public class ImageUploader extends AbstractUploader {
 			return WebUtility.getResponse(returnMap, 400);
 		}
 
-		String imageExtension;
-		try {
-			imageExtension = validatedImageExtension(imageFile);
-		} catch (WebApplicationException e) {
-			return e.getResponse();
-		}
-
 		// i always want to fix it in the engine version folder
 		// so that way export works as expected
 		// if it is on cloud - also push it to the images/<eType> folder and sync that
@@ -186,6 +182,7 @@ public class ImageUploader extends AbstractUploader {
 
 		// local changes
 		File newImageFileInVersionFolder = null;
+		String newImageFileType = null;
 		{
 			// remove the old image files in the version folder
 			// and push new one to the version folder
@@ -215,7 +212,8 @@ public class ImageUploader extends AbstractUploader {
 				}
 			}
 
-			String imageFileName = "image." + imageExtension;
+			newImageFileType = imageFile.getContentType().split("/")[1];
+			String imageFileName = "image." + newImageFileType;
 			String imageLoc = engineVersionF.getAbsolutePath() + DIR_SEPARATOR + imageFileName;
 			newImageFileInVersionFolder = new File(WebUtility.normalizePath(imageLoc));
 			writeFile(imageFile, newImageFileInVersionFolder);
@@ -237,7 +235,7 @@ public class ImageUploader extends AbstractUploader {
 			// we need to push to the engine specific image folder
 			File localCloudImageF = new File(WebUtility.normalizePath(localEngineImageFolderPath));
 			File newImageFileInCloudFolder = new File(
-					WebUtility.normalizePath(localEngineImageFolderPath + "/" + engineId + "." + imageExtension));
+					WebUtility.normalizePath(localEngineImageFolderPath + "/" + engineId + "." + newImageFileType));
 
 			// find all the image files and delete them
 			File[] oldImageFiles = localCloudImageF.listFiles(new FilenameFilter() {
@@ -284,11 +282,8 @@ public class ImageUploader extends AbstractUploader {
 	public Response deleteEngineImage(@Context HttpServletRequest request) throws SQLException {
 		Map<String, String> returnMap = new HashMap<>();
 
-		// not required for containment. userCanEditEngine below resolves engineId
-		// against the ENGINE table, so a traversal value is rejected before it reaches
-		// the image folder path
-		String engineId = WebUtility.safePathSegment(WebUtility.inputSanitizer(request.getParameter("engineId")));
-		if (!WebUtility.isSafePathSegment(engineId)) {
+		String engineId = WebUtility.inputSanitizer(request.getParameter("engineId"));
+		if (engineId == null) {
 			returnMap.put(Constants.ERROR_MESSAGE, "Need to pass the proper engine id to remove the image");
 			return WebUtility.getResponse(returnMap, 400);
 		}
@@ -300,6 +295,12 @@ public class ImageUploader extends AbstractUploader {
 				HashMap<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE,
 						"Session could not be validated in order to delete the engine image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
+
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an engine image");
 				return WebUtility.getResponse(errorMap, 400);
 			}
 
@@ -447,6 +448,12 @@ public class ImageUploader extends AbstractUploader {
 						"Session could not be validated in order to upload the project image");
 				return WebUtility.getResponse(errorMap, 400);
 			}
+
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an project image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
 		} else {
 			returnMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
 			return WebUtility.getResponse(returnMap, 400);
@@ -468,7 +475,7 @@ public class ImageUploader extends AbstractUploader {
 		try {
 			for (DiskFileItem fi : fileItems) {
 				String fieldName = fi.getFieldName();
-				String value = WebUtility.inputSanitizer(AbstractUploader.convertToString(fi.getReader()));
+				String value = WebUtility.inputSanitizer(fi.getString());
 				if (fieldName.equals("file")) {
 					imageFile = fi;
 				}
@@ -491,18 +498,17 @@ public class ImageUploader extends AbstractUploader {
 			return WebUtility.getResponse(returnMap, 400);
 		}
 
+		try {
+			projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
+		} catch (Exception e) {
+			returnMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(returnMap, 400);
+		}
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			returnMap.put(Constants.ERROR_MESSAGE, "User does not have access to edit this project");
 			return WebUtility.getResponse(returnMap, 400);
 		}
 		projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
-
-		String imageExtension;
-		try {
-			imageExtension = validatedImageExtension(imageFile);
-		} catch (WebApplicationException e) {
-			return e.getResponse();
-		}
 
 		if (CouchUtil.COUCH_ENABLED) {
 			try {
@@ -516,7 +522,7 @@ public class ImageUploader extends AbstractUploader {
 			}
 		} else {
 			String imageDir = getProjectImageDir(filePath, projectId, projectName);
-			String imageLoc = getProjectImageLoc(filePath, projectId, projectName, imageExtension);
+			String imageLoc = getProjectImageLoc(filePath, projectId, projectName, imageFile);
 
 			File f = new File(WebUtility.normalizePath(imageDir));
 			if (!f.exists()) {
@@ -530,7 +536,7 @@ public class ImageUploader extends AbstractUploader {
 			// and delete them
 			File[] oldImages = null;
 			if (ClusterUtil.IS_CLUSTER) {
-				FilenameFilter appIdFilter = new PrefixFileFilter(projectId);
+				FilenameFilter appIdFilter = new WildcardFileFilter(projectId + "*");
 				oldImages = f.getParentFile().listFiles(appIdFilter);
 			} else {
 				oldImages = InsightUtility.findImageFile(f.getParentFile());
@@ -572,12 +578,9 @@ public class ImageUploader extends AbstractUploader {
 		String filePath = WebUtility
 				.normalizePath(EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.PROJECT));
 
-		// not required for containment. userCanEditProject below resolves projectId
-		// against the PROJECT table, and projectName is then read back from the
-		// security db rather than taken from the request
-		String projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(request.getParameter("projectId")));
+		String projectId = WebUtility.inputSanitizer(request.getParameter("projectId"));
 		String projectName = null;
-		if (!WebUtility.isSafePathSegment(projectId)) {
+		if (projectId == null) {
 			returnMap.put(Constants.ERROR_MESSAGE, "Need to pass the proper project id to remove the image");
 			return WebUtility.getResponse(returnMap, 400);
 		}
@@ -592,6 +595,18 @@ public class ImageUploader extends AbstractUploader {
 				return WebUtility.getResponse(errorMap, 400);
 			}
 
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an project image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
+
+			try {
+				projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
+			} catch (Exception e) {
+				returnMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+				return WebUtility.getResponse(returnMap, 400);
+			}
 			if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 				returnMap.put(Constants.ERROR_MESSAGE,
 						"User does not have access to this project or the project id does not exist");
@@ -619,7 +634,7 @@ public class ImageUploader extends AbstractUploader {
 		File f = new File(WebUtility.normalizePath(imageDir));
 		File[] oldImages = null;
 		if (ClusterUtil.IS_CLUSTER) {
-			FilenameFilter appIdFilter = new PrefixFileFilter(projectId);
+			FilenameFilter appIdFilter = new WildcardFileFilter(projectId + "*");
 			oldImages = f.listFiles(appIdFilter);
 		} else {
 			oldImages = InsightUtility.findImageFile(f);
@@ -652,36 +667,17 @@ public class ImageUploader extends AbstractUploader {
 
 	private String getProjectImageDir(String filePath, String projectId, String projectName) {
 		if (ClusterUtil.IS_CLUSTER) {
-			return ClusterUtil.getImagesFolderPath() + DIR_SEPARATOR + "projects";
+			return ClusterUtil.IMAGES_FOLDER_PATH + DIR_SEPARATOR + "projects";
 		}
 		return AssetUtility.getProjectVersionFolder(projectName, projectId);
 	}
 
-	private String getProjectImageLoc(String filePath, String id, String name, String imageExtension) {
+	private String getProjectImageLoc(String filePath, String id, String name, DiskFileItem imageFile) {
 		String imageDir = getProjectImageDir(filePath, id, name);
 		if (ClusterUtil.IS_CLUSTER) {
-			return imageDir + DIR_SEPARATOR + id + "." + imageExtension;
+			return imageDir + DIR_SEPARATOR + id + "." + imageFile.getContentType().split("/")[1];
 		}
-		return imageDir + DIR_SEPARATOR + "image." + imageExtension;
-	}
-
-	/**
-	 * Returns the file extension of an uploaded image's actual format, read from
-	 * its decoded bytes. The part's Content-Type and file name come from the
-	 * client, so neither is ever part of a stored path.
-	 *
-	 * @param imageFile the uploaded file part
-	 * @return {@code png}, {@code jpeg} or {@code gif}
-	 * @throws WebApplicationException carrying the 400, 413 or 415 response to send
-	 *                                 when the bytes are not a supported image
-	 */
-	private static String validatedImageExtension(DiskFileItem imageFile) {
-		try {
-			return CatalogImageUploader.validateImage(imageFile);
-		} catch (IOException e) {
-			throw new WebApplicationException(
-					WebUtility.getResponse(Map.of(Constants.ERROR_MESSAGE, "Invalid image data"), 400));
-		}
+		return imageDir + DIR_SEPARATOR + "image." + imageFile.getContentType().split("/")[1];
 	}
 
 	/*
@@ -694,6 +690,10 @@ public class ImageUploader extends AbstractUploader {
 	public Response uploadInsightImage(@Context ServletContext context, @Context HttpServletRequest request) {
 		Map<String, String> returnMap = new HashMap<>();
 
+		// base path is the project folder
+		String filePath = WebUtility
+				.normalizePath(EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.PROJECT));
+
 		HttpSession session = request.getSession(false);
 		User user = null;
 		if (session != null) {
@@ -702,6 +702,12 @@ public class ImageUploader extends AbstractUploader {
 				HashMap<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE,
 						"Session could not be validated in order to upload the insight image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
+
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an insight image");
 				return WebUtility.getResponse(errorMap, 400);
 			}
 		} else {
@@ -726,7 +732,7 @@ public class ImageUploader extends AbstractUploader {
 		try {
 			for (DiskFileItem fi : fileItems) {
 				String fieldName = fi.getFieldName();
-				String value = WebUtility.inputSanitizer(AbstractUploader.convertToString(fi.getReader()));
+				String value = WebUtility.inputSanitizer(fi.getString());
 				if (fieldName.equals("file")) {
 					imageFile = fi;
 				}
@@ -753,18 +759,17 @@ public class ImageUploader extends AbstractUploader {
 			return WebUtility.getResponse(returnMap, 400);
 		}
 
+		try {
+			projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
+		} catch (Exception e) {
+			returnMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(returnMap, 400);
+		}
 		if (!SecurityInsightUtils.userCanEditInsight(user, projectId, insightId)) {
 			returnMap.put(Constants.ERROR_MESSAGE, "User does not have access to edit this insight within the project");
 			return WebUtility.getResponse(returnMap, 400);
 		}
 		projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
-
-		String imageExtension;
-		try {
-			imageExtension = validatedImageExtension(imageFile);
-		} catch (WebApplicationException e) {
-			return e.getResponse();
-		}
 
 		if (CouchUtil.COUCH_ENABLED) {
 			try {
@@ -806,7 +811,7 @@ public class ImageUploader extends AbstractUploader {
 				}
 			}
 
-			String imageFileName = "image." + imageExtension;
+			String imageFileName = "image." + imageFile.getContentType().split("/")[1];
 			String imageLoc = imageDir + DIR_SEPARATOR + imageFileName;
 			f = new File(WebUtility.normalizePath(imageLoc));
 			writeFile(imageFile, f);
@@ -833,17 +838,14 @@ public class ImageUploader extends AbstractUploader {
 	public Response deleteInsightImage(@Context HttpServletRequest request) throws SQLException {
 		Map<String, String> returnMap = new HashMap<>();
 
-		// neither check is required for containment. userCanEditInsight below resolves
-		// projectId and insightId together against the INSIGHT table, so a traversal
-		// value in either is rejected before it reaches the image folder path
-		String projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(request.getParameter("projectId")));
+		String projectId = WebUtility.inputSanitizer(request.getParameter("projectId"));
 		String projectName = null;
-		String insightId = WebUtility.safePathSegment(WebUtility.inputSanitizer(request.getParameter("insightId")));
-		if (!WebUtility.isSafePathSegment(projectId)) {
+		String insightId = WebUtility.inputSanitizer(request.getParameter("insightId"));
+		if (projectId == null) {
 			returnMap.put(Constants.ERROR_MESSAGE, "Need to pass the proper project id to remove the image");
 			return WebUtility.getResponse(returnMap, 400);
 		}
-		if (!WebUtility.isSafePathSegment(insightId)) {
+		if (insightId == null) {
 			returnMap.put(Constants.ERROR_MESSAGE, "Need to pass the proper insight id to remove the image");
 			return WebUtility.getResponse(returnMap, 400);
 		}
@@ -858,6 +860,18 @@ public class ImageUploader extends AbstractUploader {
 				return WebUtility.getResponse(errorMap, 400);
 			}
 
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an app image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
+
+			try {
+				projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
+			} catch (Exception e) {
+				returnMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+				return WebUtility.getResponse(returnMap, 400);
+			}
 			if (!SecurityInsightUtils.userCanEditInsight(user, projectId, insightId)) {
 				returnMap.put(Constants.ERROR_MESSAGE,
 						"User does not have access to this insight or the insight id does not exist");
@@ -949,6 +963,12 @@ public class ImageUploader extends AbstractUploader {
 						"Session could not be validated in order to upload the engine image");
 				return WebUtility.getResponse(errorMap, 400);
 			}
+
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an engine image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
 		} else {
 			returnMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
 			return WebUtility.getResponse(returnMap, 400);
@@ -1022,13 +1042,6 @@ public class ImageUploader extends AbstractUploader {
 			return WebUtility.getResponse(returnMap, 400);
 		}
 
-		String imageExtension;
-		try {
-			imageExtension = validatedImageExtension(imageFile);
-		} catch (WebApplicationException e) {
-			return e.getResponse();
-		}
-
 		// i always want to fix it in the engine version folder
 		// so that way export works as expected
 		// if it is on cloud - also push it to the images/<eType> folder and sync that
@@ -1039,6 +1052,7 @@ public class ImageUploader extends AbstractUploader {
 
 		// local changes
 		File newImageFileInVersionFolder = null;
+		String newImageFileType = null;
 		{
 			// remove the old image files in the version folder
 			// and push new one to the version folder
@@ -1068,7 +1082,8 @@ public class ImageUploader extends AbstractUploader {
 				}
 			}
 
-			String imageFileName = "image." + imageExtension;
+			newImageFileType = imageFile.getContentType().split("/")[1];
+			String imageFileName = "image." + newImageFileType;
 			String imageLoc = engineVersionF.getAbsolutePath() + DIR_SEPARATOR + imageFileName;
 			newImageFileInVersionFolder = new File(WebUtility.normalizePath(imageLoc));
 			writeFile(imageFile, newImageFileInVersionFolder);
@@ -1090,7 +1105,7 @@ public class ImageUploader extends AbstractUploader {
 			// we need to push to the engine specific image folder
 			File localCloudImageF = new File(WebUtility.normalizePath(localEngineImageFolderPath));
 			File newImageFileInCloudFolder = new File(
-					WebUtility.normalizePath(localEngineImageFolderPath + "/" + engineId + "." + imageExtension));
+					WebUtility.normalizePath(localEngineImageFolderPath + "/" + engineId + "." + newImageFileType));
 
 			// find all the image files and delete them
 			File[] oldImageFiles = localCloudImageF.listFiles(new FilenameFilter() {
@@ -1145,14 +1160,10 @@ public class ImageUploader extends AbstractUploader {
 		String engineId = WebUtility.inputSanitizer(request.getParameter("engineId"));
 		if (engineId == null) {
 			engineId = WebUtility.inputSanitizer(request.getParameter("databaseId"));
-		}
-		// not required for containment. userCanEditEngine below resolves engineId
-		// against the ENGINE table, so a traversal value is rejected before it reaches
-		// the image folder path
-		engineId = WebUtility.safePathSegment(engineId);
-		if (!WebUtility.isSafePathSegment(engineId)) {
-			returnMap.put(Constants.ERROR_MESSAGE, "Need to pass the proper engine id to remove the image");
-			return WebUtility.getResponse(returnMap, 400);
+			if (engineId == null) {
+				returnMap.put(Constants.ERROR_MESSAGE, "Need to pass the proper engine id to remove the image");
+				return WebUtility.getResponse(returnMap, 400);
+			}
 		}
 
 		HttpSession session = request.getSession(false);
@@ -1162,6 +1173,12 @@ public class ImageUploader extends AbstractUploader {
 				HashMap<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE,
 						"Session could not be validated in order to upload the engine image");
+				return WebUtility.getResponse(errorMap, 400);
+			}
+
+			if (user.isAnonymous()) {
+				HashMap<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Must be logged in to upload an engine image");
 				return WebUtility.getResponse(errorMap, 400);
 			}
 

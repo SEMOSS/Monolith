@@ -32,7 +32,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.javatuples.Pair;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
 
@@ -47,20 +48,20 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessPermissionEnum;
+import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/insight")
 @PermitAll
 public class InsightAuthorizationResource {
 
-	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
+	private static final Logger classLogger = LogManager.getLogger(InsightAuthorizationResource.class);
 
 	/**
 	 * Get the insights of user
@@ -75,20 +76,31 @@ public class InsightAuthorizationResource {
 	public Response getInsights(@Context HttpServletRequest request, @QueryParam("projectId") String projectId,
 			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") String limit,
 			@QueryParam("offset") String offset) {
-		String project = WebUtility.inputSanitizer(projectId);
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		String offsetValue = WebUtility.inputSanitizer(offset);
-		String limitValue = WebUtility.inputSanitizer(limit);
-		return ResourceUtility.respond(request, "search their insights", user -> {
-			// A blank project id searches the insights of every project
-			List<String> projectFilter = null;
-			if (project != null && !project.trim().isEmpty()) {
-				projectFilter = new ArrayList<>();
-				projectFilter.add(project.trim());
-			}
-			return SecurityInsightUtils.searchUserInsights(user, projectFilter, term, false, null, null, limitValue,
-					offsetValue);
-		});
+
+		projectId = WebUtility.inputSanitizer(projectId);
+		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
+		offset = WebUtility.inputSanitizer(offset);
+		limit = WebUtility.inputSanitizer(limit);
+
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		List<String> projectFilter = null;
+		if (projectId != null && !(projectId = projectId.trim()).isEmpty()) {
+			projectFilter = new ArrayList<>();
+			projectFilter.add(projectId);
+		}
+
+		List<Map<String, Object>> ret = SecurityInsightUtils.searchUserInsights(user, projectFilter, searchTerm, false,
+				null, null, limit, offset);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -103,9 +115,22 @@ public class InsightAuthorizationResource {
 	@Path("getProjectInsights")
 	public Response getProjectInsights(@Context HttpServletRequest request, @QueryParam("projectId") String projectId,
 			@QueryParam("searchTerm") String searchTerm) {
-		String project = WebUtility.inputSanitizer(projectId);
-		return ResourceUtility.respond(request, "list the insights they can edit in project " + project,
-				user -> SecurityInsightUtils.getUserEditableInsights(user, project));
+
+		projectId = WebUtility.inputSanitizer(projectId);
+		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
+
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		List<Map<String, Object>> ret = SecurityInsightUtils.getUserEditableInsights(user, projectId);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -120,19 +145,33 @@ public class InsightAuthorizationResource {
 	@Path("getUserInsightPermission")
 	public Response getUserInsightPermission(@Context HttpServletRequest request,
 			@QueryParam("projectId") String projectId, @QueryParam("insightId") String insightId) {
-		String project = WebUtility.inputSanitizer(projectId);
-		String insight = WebUtility.inputSanitizer(insightId);
-		return ResourceUtility.respond(request,
-				"read their permission on insight " + insight + " of project " + project, user -> {
-					String permission = SecurityInsightUtils.getActualUserInsightPermission(user, project, insight);
-					if (permission == null) {
-						throw new IllegalAccessException("User does not have access to this insight");
-					}
 
-					Map<String, String> ret = new HashMap<>();
-					ret.put("permission", permission);
-					return ret;
-				});
+		projectId = WebUtility.inputSanitizer(projectId);
+		insightId = WebUtility.inputSanitizer(insightId);
+
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		String permission = SecurityInsightUtils.getActualUserInsightPermission(user, projectId, insightId);
+		if (permission == null) {
+			classLogger.warn(
+					"User is trying to pull permission details for insight {} in project {} without having proper access",
+					insightId, projectId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User does not have access to this insight");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		Map<String, String> ret = new HashMap<String, String>();
+		ret.put("permission", permission);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -149,157 +188,225 @@ public class InsightAuthorizationResource {
 			@QueryParam("insightId") String insightId, @QueryParam("userId") String userId,
 			@QueryParam("permission") String permission, @QueryParam("limit") long limit,
 			@QueryParam("offset") long offset) {
-		String project = WebUtility.inputSanitizer(projectId);
-		String memberId = WebUtility.inputSQLSanitizer(userId);
-		String insight = WebUtility.inputSanitizer(insightId);
-		String memberPermission = WebUtility.inputSanitizer(permission);
-		return ResourceUtility.respond(request, "list the users of insight " + insight + " of project " + project,
-				user -> {
-					List<Map<String, Object>> members = SecurityInsightUtils.getInsightUsers(user, project, insight,
-							memberId, memberPermission, limit, offset);
-					long totalMembers = SecurityInsightUtils.getInsightUsersCount(user, project, insight, memberId,
-							memberPermission);
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("totalMembers", totalMembers);
-					ret.put("members", members);
-					return ret;
-				});
+
+		projectId = WebUtility.inputSanitizer(projectId);
+		userId = WebUtility.inputSQLSanitizer(userId);
+		insightId = WebUtility.inputSanitizer(insightId);
+		permission = WebUtility.inputSanitizer(permission);
+
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		try {
+			List<Map<String, Object>> members = SecurityInsightUtils.getInsightUsers(user, projectId, insightId, userId,
+					permission, limit, offset);
+			long totalMembers = SecurityInsightUtils.getInsightUsersCount(user, projectId, insightId, userId,
+					permission);
+			ret.put("totalMembers", totalMembers);
+			ret.put("members", members);
+		} catch (IllegalAccessException e) {
+			classLogger.warn(
+					"User is trying to pull permission details for insight {} in project {} without having proper access",
+					insightId, projectId);
+			classLogger.error("Failed to retrieve insight users.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Gives a person access to an insight. A person with no access to its project
-	 * gets Read-Only access to the project too, with the same end date.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
-	 *                {@code type} (their login type; with none, the id's sole login
-	 *                is used), {@code permission} (OWNER, EDIT or READ_ONLY) and
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 when only admins may give it or the user may not give access
-	 *         to the project
+	 * Add a user to an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addInsightUserPermission")
 	public Response addInsightUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respond(request,
-				"add user " + newUserId + " to insight " + insightId + " of project " + projectId, user -> {
-					boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-					// One admin-only add setting covers every insight; the user's own
-					// level on the insight is checked when the change is saved
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !isAdmin) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
-					String level = AccessPermissionEnum.requireValidLevelName(permission);
-					// a person with no access to the project also gets Read-Only access to it,
-					// which the project's own admin-only add setting governs
-					if (!isAdmin && CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
-							&& SecurityProjectUtils.getUserProjectPermission(newUserId, newUserType,
-									projectId) == null) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
-					SecurityInsightUtils.addInsightUserWithProjectAccess(user, newUserId, newUserType, projectId,
-							insightId, level, endDate);
+		String endDate = null; // form.getFirst("endDate");
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		// add the person with read only access if they do not have access to the app
+		if (SecurityProjectUtils.getUserProjectPermission(newUserId, projectId) == null) {
+			try {
+				SecurityProjectUtils.addProjectUser(user, newUserId, projectId,
+						AccessPermissionEnum.READ_ONLY.getPermission(), endDate);
+			} catch (IllegalAccessException e) {
+				classLogger.warn(
+						"User is trying to add user {} to insight {} in project {} without having proper access",
+						newUserId, insightId, projectId);
+				classLogger.error("Failed to add insight user permission.", e);
+				Map<String, String> errorMap = new HashMap<String, String>();
+				errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+				return WebUtility.getResponse(errorMap, 400);
+			} catch (Exception e) {
+				classLogger.error("Failed to add insight user permission.", e);
+				Map<String, String> errorMap = new HashMap<String, String>();
+				errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+				return WebUtility.getResponse(errorMap, 400);
+			}
+		}
+
+		try {
+			SecurityInsightUtils.addInsightUser(user, newUserId, projectId, insightId, permission, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to add insight user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has added user {} to insight {} in project {} with permission {}", newUserId, insightId,
+				projectId, permission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Changes a person's access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
-	 *                {@code type} (their login type; with none, the id's sole login
-	 *                is used), {@code permission} (optional, OWNER, EDIT or
-	 *                READ_ONLY; missing or blank keeps the level the person has)
-	 *                and {@code endDate} (optional, an ISO date and time with a
-	 *                zone; missing keeps the end date the person has, and blank
-	 *                removes it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who may not change it
+	 * Edit user permission for an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editInsightUserPermission")
 	public Response editInsightUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		return ResourceUtility.respond(request, "edit the permission of user " + existingUserId + " on insight "
-				+ insightId + " of project " + projectId, user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
-					SecurityInsightUtils.editInsightUserPermission(user, existingUserId, existingUserType, projectId,
-							insightId, AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
+		String endDate = null; // form.getFirst("endDate");
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		try {
+			SecurityInsightUtils.editInsightUserPermission(user, existingUserId, projectId, insightId, newPermission,
+					endDate);
+		} catch (IllegalAccessException e) {
+			classLogger.warn(
+					"User is trying to edit user {} permissions for insight {} in project {} without having proper access",
+					existingUserId, insightId, projectId);
+			classLogger.error("Failed to update insight user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to update insight user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has edited user {} permission to insight {} in project {} with level {}", existingUserId,
+				insightId, projectId, newPermission);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Changes many people's access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
-	 *                a JSON list of rows with {@code userid}, {@code type} (the
-	 *                person's login type) and {@code permission} (optional, OWNER,
-	 *                EDIT or READ_ONLY; a row without it keeps the person's level),
-	 *                and {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing keeps the end date each person has, and blank removes
-	 *                it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who may not change access to the insight
+	 * Edit user permission for insight, in bulk
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editInsightUserPermissions")
 	public Response editInsightUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		return ResourceUtility.respond(request,
-				"edit the permissions of users on insight " + insightId + " of project " + projectId, user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
+		String endDate = null; // form.getFirst("endDate");
 
-					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"),
-							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
-					SecurityInsightUtils.editInsightUserPermissions(user, projectId, insightId, requests, endDate);
+		if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+			classLogger.warn("User is trying to edit user permissions for insight {} but is not an admin", insightId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
+		try {
+			SecurityInsightUtils.editInsightUserPermissions(user, projectId, insightId, requests, endDate);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to edit user permissions for insight {} without having proper access",
+					insightId);
+			classLogger.error("Failed to update insight user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to update insight user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has edited user permission to insight {}", insightId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
 	 * Remove user permission for an insight
 	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -309,22 +416,44 @@ public class InsightAuthorizationResource {
 	@Path("removeInsightUserPermission")
 	public Response removeInsightUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		return ResourceUtility.respond(request,
-				"remove user " + existingUserId + " from insight " + insightId + " of project " + projectId, user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
-					SecurityInsightUtils.removeInsightUser(user, existingUserId, existingUserType, projectId,
-							insightId);
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		try {
+			SecurityInsightUtils.removeInsightUser(user, existingUserId, projectId, insightId);
+		} catch (IllegalAccessException e) {
+			classLogger.warn(
+					"User is trying to remove user {} from having access to insight {} in project {} without having proper access",
+					existingUserId, insightId, projectId);
+			classLogger.error("Failed to remove insight user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to remove insight user permission.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has removed user {} from having access to insight {} in project {}", existingUserId,
+				insightId, projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -338,39 +467,66 @@ public class InsightAuthorizationResource {
 	@Produces("application/json")
 	@Path("setInsightGlobal")
 	public Response setInsightGlobal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		boolean isPublic = Boolean.parseBoolean(form.getFirst("isPublic"));
-		String visibility = isPublic ? "public" : "private";
-		return ResourceUtility.respond(request,
-				"make insight " + insightId + " of project " + projectId + " " + visibility, user -> {
-					// The admin-only setting covers making an insight public only; for
-					// either change, setInsightGlobalWithinProject checks that the user
-					// owns the insight
-					if (isPublic && AbstractSecurityUtils.adminOnlyInsightSetPublic()
-							&& !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException("Only an admin can set an insight as public");
-					}
+		if (isPublic && AbstractSecurityUtils.adminOnlyInsightSetPublic()) {
+			if (!SecurityAdminUtils.userIsAdmin(user)) {
+				classLogger.warn("User is trying to set the insight {} in project {}  public is not an admin",
+						insightId, projectId);
+				Map<String, String> errorMap = new HashMap<String, String>();
+				errorMap.put(Constants.ERROR_MESSAGE, "Only an admin can set an insight as public");
+				return WebUtility.getResponse(errorMap, 401);
+			}
+		}
+		String logPublic = isPublic ? " public " : " private";
 
-					SecurityInsightUtils.setInsightGlobalWithinProject(user, projectId, insightId, isPublic);
+		try {
+			SecurityInsightUtils.setInsightGlobalWithinProject(user, projectId, insightId, isPublic);
 
-					/*
-					 * BELOW COMMENTED OUT IS INVALID LOGIC WE DO NOT WANT TO MAKE IT HIDDEN IN
-					 * INSIGHTS DB THAT WILL RESULT IN IT NOT BEING LOADED TO SECURITY AT ALL
-					 */
+			/*
+			 * BELOW COMMENTED OUT IS INVALID LOGIC WE DO NOT WANT TO MAKE IT HIDDEN IN
+			 * INSIGHTS DB THAT WILL RESULT IN IT NOT BEING LOADED TO SECURITY AT ALL
+			 */
 
-					// also update in the app itself
-					// so it is properly synchronized with the security db
-//					ClusterUtil.reactorPullInsightsDB(appId);
-//					IEngine app = Utility.getEngine(appId);
-//					InsightAdministrator admin = new InsightAdministrator(app.getInsightDatabase());
-//					admin.updateInsightGlobal(insightId, !isPublic);
-//					ClusterUtil.reactorPushInsightDB(appId);
+			// also update in the app itself
+			// so it is properly synchronized with the security db
+//			ClusterUtil.reactorPullInsightsDB(appId);
+//			IEngine app = Utility.getEngine(appId);
+//			InsightAdministrator admin = new InsightAdministrator(app.getInsightDatabase());
+//			admin.updateInsightGlobal(insightId, !isPublic);
+//			ClusterUtil.reactorPushInsightDB(appId);
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to set the insight {} in project {}{} without having proper access",
+					insightId, projectId, logPublic);
+			classLogger.error("Failed to update insight global.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		} catch (Exception e) {
+			classLogger.error("Failed to update insight global.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has set the insight {} in project {} {}", insightId, projectId, logPublic.trim());
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -386,39 +542,43 @@ public class InsightAuthorizationResource {
 	@Path("setInsightFavorite")
 	public Response setInsightFavorite(@Context HttpServletRequest request, MultivaluedMap<String, String> form,
 			String appId) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		boolean isFavorite = Boolean.parseBoolean(form.getFirst("isFavorite"));
-		String favorite = isFavorite ? "favorite" : "unfavorite";
-		return ResourceUtility.respond(request, favorite + " insight " + insightId + " of project " + projectId,
-				user -> {
-					SecurityInsightUtils.setInsightFavorite(user, projectId, insightId, isFavorite);
+		String logFavorited = isFavorite ? " favorited " : " not favorited";
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
-	}
+		try {
+			SecurityInsightUtils.setInsightFavorite(user, projectId, insightId, isFavorite);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to set the insight {} in project {}{} without having proper access",
+					insightId, projectId, logFavorited);
+			classLogger.error("Failed to update insight favorite.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		} catch (Exception e) {
+			classLogger.error("Failed to update insight favorite.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
 
-	/**
-	 * Set the insight visibility for the user to be seen
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("setInsightVisibility")
-	public Response setInsightVisibility(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		boolean visible = Boolean.parseBoolean(form.getFirst("visibility"));
-		String action = (visible ? "show" : "hide") + " insight " + insightId + " of project " + projectId;
-		return ResourceUtility.respond(request, action, user -> {
-			SecurityInsightUtils.setInsightVisibility(user, projectId, insightId, visible);
-			return true;
-		});
+		// log the operation
+		classLogger.info("User has set the insight {} in project {} {}", insightId, appId, logFavorited.trim());
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -435,60 +595,93 @@ public class InsightAuthorizationResource {
 			@QueryParam("projectId") String projectId, @QueryParam("insightId") String insightId,
 			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
 			@QueryParam("offset") long offset) {
-		String project = WebUtility.inputSanitizer(projectId);
-		String insight = WebUtility.inputSanitizer(insightId);
-		String term = WebUtility.inputSQLSanitizer(searchTerm);
-		return ResourceUtility.respond(request,
-				"list the users without access to insight " + insight + " of project " + project,
-				user -> SecurityInsightUtils.getInsightUsersNoCredentials(user, project, insight, term, limit, offset));
+
+		projectId = WebUtility.inputSanitizer(projectId);
+		insightId = WebUtility.inputSanitizer(insightId);
+		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
+
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User  user does not have access to provided insight");
+			classLogger.error("Failed to retrieve insight users no credentials.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		List<Map<String, Object>> ret = null;
+		try {
+			ret = SecurityInsightUtils.getInsightUsersNoCredentials(user, projectId, insightId, searchTerm, limit,
+					offset);
+		} catch (IllegalAccessException e) {
+			classLogger.warn(
+					"User  is trying to pull users without access to insight {} in project {} without having proper access",
+					insightId, projectId);
+			classLogger.error("Failed to retrieve insight users no credentials.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Gives many people access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
-	 *                a JSON list of rows with {@code userid}, {@code type} (the
-	 *                person's login type) and {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY), and {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 when only admins may give it
+	 * Add user permissions in bulk to insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addInsightUserPermissions")
 	public Response addInsightUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
-		return ResourceUtility.respond(request, "add users to insight " + insightId + " of project " + projectId,
-				user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
+		String endDate = null; // form.getFirst("endDate");
 
-					// adding user permissions in bulk
-					List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"),
-							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRow(permission);
-					SecurityInsightUtils.addInsightUserPermissions(user, projectId, insightId, permission, endDate);
+		if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+			classLogger.warn("User is trying to add user permissions to insight {} but is not an admin", insightId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		// adding user permissions in bulk
+		List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
+		try {
+			SecurityInsightUtils.addInsightUserPermissions(user, projectId, insightId, permission, endDate);
+		} catch (Exception e) {
+			classLogger.error("Failed to add insight user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has added user permissions to insight {}", insightId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
 	 * Remove user permissions for insight, in bulk
 	 * 
-	 * {@code ids} lists the people, each a user id or an object with an {@code id}
-	 * and a {@code type}, their login type; with no type, the id's sole login is
-	 * used.
-	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -498,62 +691,111 @@ public class InsightAuthorizationResource {
 	@Path("removeInsightUserPermissions")
 	public Response removeInsightUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
+		List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
+		ids = WebUtility.inputSanitizer(ids);
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		return ResourceUtility.respond(request, "remove users from insight " + insightId + " of project " + projectId,
-				user -> {
-					List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
 
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
+		if (AbstractSecurityUtils.adminOnlyProjectAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+			classLogger.warn("User is trying to remove users from having access to insight {} but is not an admin",
+					insightId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-					SecurityInsightUtils.removeInsightUsers(user, logins, projectId, insightId);
+		try {
+			SecurityInsightUtils.removeInsightUsers(user, ids, projectId, insightId);
+		} catch (IllegalAccessException e) {
+			classLogger.warn(
+					"User is trying to remove users from having access to insight {} without having proper access",
+					insightId);
+			classLogger.error("Failed to remove insight user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to remove insight user permissions.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		// log the operation
+		classLogger.info("User has removed users from having access to project {}", projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
-	 * Approves requests for access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code requests}, a JSON
-	 *                list of rows with {@code requestid}, {@code userid},
-	 *                {@code type} (the person's login type) and {@code permission}
-	 *                (OWNER, EDIT or READ_ONLY), and {@code endDate} (optional, for
-	 *                everyone in {@code requests}, an ISO date and time with a
-	 *                zone; missing, the people with access keep the end date they
-	 *                have and the others get access that never ends; blank gives
-	 *                everyone access that never ends)
-	 * @return 200 when the requests are approved, 400 with the reason when they
-	 *         cannot be, and 403 for a user who may not approve them
+	 * approval of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("approveInsightUserAccessRequest")
 	public Response approveInsightUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		return ResourceUtility.respond(request,
-				"approve requests for access to insight " + insightId + " of project " + projectId, user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
+		String endDate = null; // form.getFirst("endDate");
 
-					// adding user permissions and updating user access requests in bulk
-					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
-					SecurityInsightUtils.approveInsightUserAccessRequests(user, projectId, insightId,
-							AccessPermissionEnum.requireValidLevelNameOnEachRow(requests), endDate);
+		if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+			classLogger.warn("User is trying to approve user access to insight {} but is not an admin", insightId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		// adding user permissions and updating user access requests in bulk
+		List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
+		try {
+			SecurityInsightUtils.approveInsightUserAccessRequests(user, projectId, insightId, requests, endDate);
+		} catch (IllegalAccessException e) {
+			classLogger.warn("User is trying to grant user access to insight {} without having proper access",
+					insightId);
+			classLogger.error("Failed to approve insight user access request.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to approve insight user access request.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has approved user access and added user permissions to insight {}", insightId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 
 	/**
@@ -568,22 +810,43 @@ public class InsightAuthorizationResource {
 	@Path("denyInsightUserAccessRequest")
 	public Response denyInsightUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			classLogger.error("Invalid user session trying to access authorization resources", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		return ResourceUtility.respond(request,
-				"deny requests for access to insight " + insightId + " of project " + projectId, user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
 
-					// updating user access requests in bulk
-					List<String> requestIds = new Gson().fromJson(form.getFirst("requestIds"), List.class);
-					requestIds = WebUtility.inputSanitizer(requestIds);
-					SecurityInsightUtils.denyInsightUserAccessRequests(user, projectId, insightId, requestIds);
+		if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
+			classLogger.warn("User is trying to deny user access to insight {} but is not an admin", insightId);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "This functionality is limited to only admins");
+			return WebUtility.getResponse(errorMap, 401);
+		}
 
-					Map<String, Object> ret = new HashMap<>();
-					ret.put("success", true);
-					return ret;
-				});
+		// updating user access requests in bulk
+		List<String> requestIds = new Gson().fromJson(form.getFirst("requestIds"), List.class);
+		requestIds = WebUtility.inputSanitizer(requestIds);
+		try {
+			SecurityInsightUtils.denyInsightUserAccessRequests(user, projectId, insightId, requestIds);
+		} catch (Exception e) {
+			classLogger.error("Failed to deny insight user access request.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
+		}
+
+		// log the operation
+		classLogger.info("User has denied user access requests to project {}", projectId);
+
+		Map<String, Object> ret = new HashMap<String, Object>();
+		ret.put("success", true);
+		return WebUtility.getResponse(ret, 200);
 	}
 }

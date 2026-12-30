@@ -27,63 +27,154 @@
  *******************************************************************************/
 package prerna.web.services.util;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.time.ZoneId;
-import java.time.format.DateTimeParseException;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.User;
 import prerna.engine.api.IModelEngine;
-import prerna.engine.impl.model.ModelPixelInvoker;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
-import prerna.engine.impl.model.usage.ModelUsageGuard;
-import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.om.Insight;
-import prerna.sablecc2.comm.PixelJobStatus;
+import prerna.om.ThreadStore;
+import prerna.sablecc2.PixelRunner;
+import prerna.sablecc2.comm.PixelJobManager;
+import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
 /**
- * Servlet-side concerns shared by the provider-compatible web endpoints (OpenAI
- * / Anthropic / Ollama): resolving the session user, applying the caller's
- * timezone and building the common error responses, including the one for a
- * call a usage limit refused.
+ * Central dispatch point for executing the {@code LLM(...)} pixel from the
+ * provider-compatible web endpoints (OpenAI / Anthropic / Ollama).
  *
  * <p>
- * Invoking the model itself lives in {@link ModelPixelInvoker} so that callers
- * which have no servlet request - the {@code OpenAIPassthroughReactor}, which
- * serves the same protocol to python processes over the insight socket - run
- * the identical {@code LLM(...)} pixel.
+ * Both streaming and non-streaming requests funnel through here so the
+ * server-side {@code LLMReactor} (room / parent-room resolution, image copying,
+ * use_history defaulting, inference logging, etc.) always runs. Endpoints
+ * should never call {@code room.ask(...)} directly - any behavior change to how
+ * the model is invoked belongs here (or in {@code LLMReactor}) so it applies to
+ * every code path in one place.
  */
 public class ModelPixelExecutor {
 
 	private static final Logger classLogger = LogManager.getLogger(ModelPixelExecutor.class);
 
+	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+
 	/**
-	 * The error code for a call refused by a minute or hour rule, which can be
-	 * retried after {@code Retry-After}. A day or longer rule has
-	 * {@link ModelUsageLimitException#ERROR_CODE}, which is not worth retrying
-	 * until the limit resets.
+	 * Build the {@code LLM(...)} pixel string. This is the single source of truth
+	 * for how the endpoints invoke the model; {@code command} is {@code 'ignore'}
+	 * because the full prompt and all parameters are carried in
+	 * {@code paramValues}.
+	 *
+	 * @param engine  the model engine being invoked
+	 * @param room    the room the message belongs to
+	 * @param dataMap the parameter map (full_prompt, tools, temperature, etc.)
+	 * @return the pixel expression to execute
 	 */
-	public static final String RATE_LIMIT_CODE = "rate_limit_exceeded";
-	/** The error code for a call refused because usage limits cannot be checked */
-	public static final String UNAVAILABLE_CODE = "usage_limits_unavailable";
-	private static final int TOO_MANY_REQUESTS = 429;
-	private static final int SERVICE_UNAVAILABLE = 503;
-	private static final String RETRY_AFTER = "Retry-After";
+	public static String buildModelPixel(IModelEngine engine, Room room, Map<String, Object> dataMap) {
+		return "LLM(engine='" + engine.getEngineId() + "',roomId='" + room.getId() + "',command='ignore'"
+				+ ",paramValues=[" + GSON.toJson(dataMap) + "]);";
+	}
+
+	/**
+	 * Dispatch the model pixel asynchronously on a virtual thread and return the
+	 * job id. Used by streaming endpoints, which then poll {@link PixelJobManager}
+	 * for partial stream output.
+	 *
+	 * @param engine    the model engine being invoked
+	 * @param insight   the insight context for the request
+	 * @param room      the room the message belongs to
+	 * @param dataMap   the parameter map carried in the pixel's paramValues
+	 * @param sessionId the session id for the job
+	 * @return the job id that can be polled on {@link PixelJobManager}
+	 */
+	public static String startAsyncModelRequest(IModelEngine engine, Insight insight, Room room,
+			Map<String, Object> dataMap, String sessionId) {
+		try {
+			PixelJobManager manager = PixelJobManager.getManager();
+			PixelJobRunner jobRunner = manager.makeJob(insight, sessionId, null);
+			String jobId = jobRunner.getJobId();
+
+			String modelPixel = buildModelPixel(engine, room, dataMap);
+			classLogger.info("Dispatching async model pixel: {}", modelPixel);
+			jobRunner.addPixel(modelPixel);
+			Thread.ofVirtual().start(jobRunner);
+			return jobId;
+		} catch (Exception e) {
+			classLogger.error("Failed to start async model request for engine '{}': {}",
+					engine == null ? "unknown" : engine.getEngineId(), e.getMessage(), e);
+			throw new IllegalArgumentException(e.getMessage());
+		}
+	}
+
+	/**
+	 * Dispatch the model pixel synchronously on the current thread and return the
+	 * model response. Used by non-streaming endpoints: this runs the exact same
+	 * pixel as the streaming path, but simply waits for the final payload instead
+	 * of polling for partial stream chunks.
+	 *
+	 * @param engine  the model engine being invoked
+	 * @param insight the insight context for the request
+	 * @param room    the room the message belongs to
+	 * @param dataMap the parameter map carried in the pixel's paramValues
+	 * @return the reconstructed model response
+	 */
+	public static AskModelEngineResponse<?> askModelSync(IModelEngine engine, Insight insight, Room room,
+			Map<String, Object> dataMap) {
+		String modelPixel = buildModelPixel(engine, room, dataMap);
+		classLogger.info("Dispatching sync model pixel: {}", modelPixel);
+
+		PixelRunner runner = insight.runPixel(modelPixel);
+		if (runner.getResults() == null || runner.getResults().isEmpty()) {
+			throw new IllegalStateException(
+					"Model request returned no output for engine '" + engine.getEngineId() + "'");
+		}
+
+		Object payload = runner.getResults().get(0).getValue();
+		AskModelEngineResponse<?> response = AskModelEngineResponse.fromObject(payload);
+
+		// fromObject rebuilds the response from the pixel payload but does not carry
+		// over messageId/roomId, which the response processors rely on - restore them.
+		if (payload instanceof Map) {
+			Map<?, ?> payloadMap = (Map<?, ?>) payload;
+			Object messageId = payloadMap.get(AskModelEngineResponse.MESSAGE_ID);
+			if (messageId != null) {
+				response.setMessageId(messageId.toString());
+			}
+			Object roomId = payloadMap.get(AskModelEngineResponse.ROOM_ID);
+			if (roomId != null) {
+				response.setRoomId(roomId.toString());
+			}
+		}
+
+		return response;
+	}
+
+	/**
+	 * Seed the {@link ThreadStore} for the current request thread so downstream
+	 * pixel execution (and the {@code LLMReactor}) can resolve the insight,
+	 * session, job and user without them being threaded through every call.
+	 *
+	 * @param insight   the insight context for the request
+	 * @param sessionId the session id the request belongs to
+	 * @param jobId     the job id assigned to this request
+	 */
+	public static void initializeThreadStore(Insight insight, String sessionId, String jobId) {
+		ThreadStore.setInsightId(insight.getInsightId());
+		ThreadStore.setSessionId(sessionId);
+		ThreadStore.setJobId(jobId);
+		ThreadStore.setUser(insight.getUser());
+	}
 
 	/**
 	 * Resolve and apply the caller's timezone to the {@link User}. Uses the
@@ -155,153 +246,6 @@ public class ModelPixelExecutor {
 		Map<String, String> errorMap = new HashMap<>();
 		errorMap.put(Constants.ERROR_MESSAGE, message);
 		return WebUtility.getResponse(errorMap, statusCode);
-	}
-
-	/**
-	 * Run a model call through the {@code LLM(...)} pixel, as
-	 * {@link ModelPixelInvoker#askModelSync} does. The pixel reports a usage limit
-	 * refusal as an error, which the refusal records on this thread, so a failed
-	 * call throws the refusal itself.
-	 *
-	 * @param engine  the model engine being invoked
-	 * @param insight the insight context for the request
-	 * @param room    the room the message belongs to
-	 * @param dataMap the parameter map carried in the pixel's paramValues
-	 * @return the model response
-	 * @throws ModelUsageLimitException when a usage limit refused the call
-	 */
-	public static AskModelEngineResponse<?> askModelSync(IModelEngine engine, Insight insight, Room room,
-			Map<String, Object> dataMap) {
-		ModelUsageLimitException.clearLastOnThread();
-		try {
-			return ModelPixelInvoker.askModelSync(engine, insight, room, dataMap);
-		} catch (RuntimeException e) {
-			ModelUsageLimitException refusal = findUsageLimitRefusal(e);
-			if (refusal == null) {
-				refusal = ModelUsageLimitException.takeLastOnThread();
-			}
-			throw refusal != null ? refusal : e;
-		}
-	}
-
-	/**
-	 * Find the usage limit refusal behind a failed model call. The call can wrap
-	 * it, so the causes are searched too.
-	 *
-	 * @param error what the model call threw
-	 * @return the refusal, or {@code null} when no usage limit refused the call
-	 */
-	public static ModelUsageLimitException findUsageLimitRefusal(Throwable error) {
-		Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-		for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
-			if (cause instanceof ModelUsageLimitException refusal) {
-				return refusal;
-			}
-		}
-		return null;
-	}
-
-	/**
-	 * Check a streaming call against the caller's usage limits before its stream
-	 * starts, without reserving anything. A stream that has started has already
-	 * answered 200, so this is the only point where a refusal can still have its
-	 * own status. The call is checked again when it runs, and a refusal then is
-	 * reported inside the stream.
-	 *
-	 * @param user   the caller
-	 * @param engine the model
-	 * @return the refusal, or {@code null} when the stream may start
-	 */
-	public static ModelUsageLimitException checkUsageLimitsBeforeStream(User user, IModelEngine engine) {
-		try {
-			ModelUsageGuard.check(user, engine);
-			return null;
-		} catch (ModelUsageLimitException refusal) {
-			return refusal;
-		} catch (Exception e) {
-			// the call itself reports any other problem, as it would without this check
-			classLogger.debug("Usage limit check before streaming model {} could not run: {}",
-					engine == null ? "unknown" : engine.getEngineId(), e.getMessage(), e);
-			return null;
-		}
-	}
-
-	/**
-	 * The error code a provider-style error body gives a call a usage limit
-	 * refused, which tells a client whether it is worth retrying soon.
-	 *
-	 * @param refusal a usage limit refusal
-	 * @return {@link #UNAVAILABLE_CODE} when limits cannot be checked,
-	 *         {@link #RATE_LIMIT_CODE} for a minute or hour rule, otherwise
-	 *         {@link ModelUsageLimitException#ERROR_CODE}
-	 */
-	public static String usageLimitCode(ModelUsageLimitException refusal) {
-		if (refusal.isUnavailable()) {
-			return UNAVAILABLE_CODE;
-		}
-		return refusal.isRateLimit() ? RATE_LIMIT_CODE : ModelUsageLimitException.ERROR_CODE;
-	}
-
-	/**
-	 * Build the response for a call a usage limit refused: 429, or 503 when the
-	 * limits cannot be checked right now. A minute or hour rule adds
-	 * {@code Retry-After}, the seconds until it resets; a day or longer rule has
-	 * none, so clients do not keep retrying for hours.
-	 *
-	 * @param refusal the refusal
-	 * @param body    the provider-style error body, whose code is
-	 *                {@link #usageLimitCode}
-	 * @return the response
-	 */
-	public static Response usageLimitResponse(ModelUsageLimitException refusal, Map<String, Object> body) {
-		classLogger.info("A usage limit refused a model call: {}", refusal.getMessage());
-		Long retryAfter = retryAfterSeconds(refusal, Instant.now());
-		List<String[]> headers = retryAfter == null ? null
-				: Collections.singletonList(new String[] { RETRY_AFTER, String.valueOf(retryAfter) });
-		return WebUtility.getResponse(body, refusal.isUnavailable() ? SERVICE_UNAVAILABLE : TOO_MANY_REQUESTS, headers);
-	}
-
-	/**
-	 * Works out the {@code Retry-After} seconds of a call a usage limit refused,
-	 * from when the refusing rule resets.
-	 *
-	 * @param refusal a usage limit refusal
-	 * @param now     the current time
-	 * @return the whole seconds until a minute or hour rule resets, at least 1;
-	 *         {@code null} for a longer rule or an unknown reset time
-	 */
-	static Long retryAfterSeconds(ModelUsageLimitException refusal, Instant now) {
-		String resetsAt = refusal.getResetsAt();
-		if (!refusal.isRateLimit() || resetsAt == null) {
-			return null;
-		}
-		try {
-			long millis = Duration.between(now, Instant.parse(resetsAt)).toMillis();
-			return Math.max(1L, (millis + 999L) / 1000L);
-		} catch (DateTimeParseException e) {
-			classLogger.warn("Usage limit refusal has a reset time that is not ISO 8601: {}", resetsAt);
-			return null;
-		}
-	}
-
-	/**
-	 * Returns why a streamed model job stopped without finishing, or null while it
-	 * runs or once it has finished. A stream that reads its chunks after the status
-	 * has every chunk the job sent before it stopped.
-	 *
-	 * @param status the job's status
-	 * @return the message to send the client, or null
-	 */
-	public static String streamFailureMessage(PixelJobStatus status) {
-		if (status == null) {
-			return null;
-		}
-		return switch (status) {
-		case ERROR -> "The model request failed";
-		case CANCELED -> "The model request was canceled";
-		case UNKNOWN_JOB -> "The model request is no longer running";
-		default -> null;
-		};
 	}
 
 	/**

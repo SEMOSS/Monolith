@@ -43,8 +43,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
-import prerna.usertracking.AuditErrorCode;
-import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
@@ -63,12 +61,11 @@ public class AccountLockedFilter implements Filter {
 			user = (User) session.getAttribute(Constants.SESSION_USER);
 		}
 
-		if (user != null) {
+		if (user != null && !user.isAnonymous()) {
 			AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 			boolean isLocked = token.isLocked();
 			if (isLocked) {
 				classLogger.info("User {} is locked and being redirected", token.getId());
-				UserAuditTrailUtils.recordHttpDenial(AuditErrorCode.ACCOUNT_LOCKED, "User account is locked", 302);
 				// this will be the deployment name of the app
 				String contextPath = arg0.getServletContext().getContextPath();
 				String fullUrl = WebUtility.cleanHttpResponse(((HttpServletRequest) arg0).getRequestURL().toString());
@@ -76,8 +73,8 @@ public class AccountLockedFilter implements Filter {
 				// we redirect to the index.html page where we have pushed the admin page
 				String redirectUrl = fullUrl.substring(0, fullUrl.indexOf(contextPath) + contextPath.length())
 						+ SET_ACCOUNT_LOCKED_HTML;
-				((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(redirectUrl));
-				((HttpServletResponse) arg1).sendError(302, "Redirect required");
+				((HttpServletResponse) arg1).setHeader("redirect", redirectUrl);
+				((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + redirectUrl);
 				return;
 			}
 		}

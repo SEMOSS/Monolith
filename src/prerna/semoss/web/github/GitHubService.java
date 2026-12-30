@@ -64,7 +64,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
 import prerna.auth.utils.SecurityExternalConnectorsUtils;
-import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.io.connector.github.GitHubAppClient;
 import prerna.io.connector.github.GitHubProjectSync;
 import prerna.semoss.web.app.GitHubApplication;
@@ -86,8 +85,6 @@ import prerna.web.services.util.WebUtility;
 public class GitHubService {
 
 	private static final Logger classLogger = LogManager.getLogger(GitHubService.class);
-
-	private static final String GITHUB_SYNC_OPERATION = "github sync";
 
 	// ---------------------------------------------------------------------
 	// Per-user authorization (scopes the picker to what each user can access)
@@ -131,9 +128,7 @@ public class GitHubService {
 	}
 
 	/**
-	 * Step 1: redirects the project's owner to GitHub to install the GitHub App
-	 * for that project. Only the owner may start a link, since the install
-	 * callback links whatever project this remembers.
+	 * Step 1: redirects the user to GitHub to install the GitHub App for a project.
 	 * <p>
 	 * {@code GET /github/install/app?projectId=...}
 	 */
@@ -142,7 +137,9 @@ public class GitHubService {
 	public Response installApp(@Context HttpServletRequest req) {
 		// 1. Grab the projectId the frontend passed in
 		String projectId = req.getParameter("projectId");
-		GitHubProjectGuard.requireProjectOwner(req, projectId);
+		if (projectId == null || projectId.isEmpty()) {
+			return WebUtility.getResponse(Map.of("status", "error", "reason", "projectId is required"), 400);
+		}
 
 		// 2. Look up the configured app slug (set by the app-manifest flow)
 		Map<String, Object> app = SecurityExternalConnectorsUtils.getGitHubApp();
@@ -205,9 +202,8 @@ public class GitHubService {
 
 	/**
 	 * Links (or routes to the picker for) a freshly installed app, after confirming
-	 * the caller still owns the project and the installation is one the current
-	 * user can actually access. Shared by the install callback and its
-	 * just-in-time authorization resume.
+	 * the installation is one the current user can actually access. Shared by the
+	 * install callback and its just-in-time authorization resume.
 	 *
 	 * @param canReauth whether an expired token may trigger another authorization
 	 *                  redirect (true from the install callback; false on the
@@ -215,11 +211,6 @@ public class GitHubService {
 	 */
 	private Response completeInstallLink(HttpServletRequest req, String projectId, String installationId,
 			String userToken, boolean canReauth) {
-		// ownership is checked again here, not only when the link started: the
-		// session may have changed hands, or lost ownership, during the GitHub round
-		// trip
-		GitHubProjectGuard.requireProjectOwner(req, projectId);
-
 		long installId;
 		try {
 			installId = Long.parseLong(installationId);
@@ -386,14 +377,11 @@ public class GitHubService {
 
 		// If we were sent here to authorize an install callback that needs validation,
 		// resume it now that we have a user token (canReauth=false to avoid a loop).
-		// The project comes from the session: only the nonce in state is checked, so
-		// the project id after it could have been edited on the way back.
 		String pendingInstall = (String) session.getAttribute("github_pending_install_id");
 		if (pendingInstall != null) {
-			String pendingProject = (String) session.getAttribute("github_pending_project_id");
 			session.removeAttribute("github_pending_install_id");
 			session.removeAttribute("github_pending_project_id");
-			return completeInstallLink(req, pendingProject, pendingInstall, userToken, false);
+			return completeInstallLink(req, projectId, pendingInstall, userToken, false);
 		}
 
 		String redirectUrl = GitHubAppClient.publicBaseUrl();
@@ -844,7 +832,7 @@ public class GitHubService {
 		for (Map<String, Object> link : links) {
 			String projectId = (String) link.get("projectId");
 			SYNC_EXECUTOR.submit(() -> {
-				try (PlatformOperation operation = PlatformOperation.begin(GITHUB_SYNC_OPERATION)) {
+				try {
 					String result = GitHubProjectSync.syncProjectFromGitHub(projectId, branch);
 					classLogger.info("Sync complete for project {} after push to branch {}: {}", projectId, branch,
 							result);
