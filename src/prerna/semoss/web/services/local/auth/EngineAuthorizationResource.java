@@ -31,10 +31,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.javatuples.Pair;
-
 import com.google.gson.Gson;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
@@ -46,9 +51,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
-import prerna.auth.AccessPermissionEnum;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelUsageLimitUtils;
@@ -60,7 +63,26 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.openapi.CommonSchemas.Success;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineAddUserPermissionRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineApproveAccessRequestsRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineDenyAccessRequestsRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineEditUserPermissionRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineGetEnginesRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineGetEnginesRow;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineGetUserEnginePermission;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineRemoveUserPermissionRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineRemoveUserPermissionsRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineSetDiscoverableRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineSetFavoriteRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineSetGlobalRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineSetVisibilityRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineUnexpectedError;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineUserPermissionsRequest;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineUsersNoCredentialsRow;
+import prerna.semoss.web.services.local.auth.EngineAuthorizationResourceSchemas.AuthEngineUsersPage;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/engine")
@@ -79,43 +101,30 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Get the engines the user has access to
-	 *
-	 * @param request             the request, whose session holds the signed in
-	 *                            user
-	 * @param engineFilter        keep only these engine ids; null or empty for
-	 *                            every engine
-	 * @param engineTypes         keep only the engines of these types; null or
-	 *                            empty for every type
-	 * @param searchTerm          keep only the engines whose id, name, or display
-	 *                            name matches; null or blank for no search
-	 * @param limit               the most engines to return, or null for no limit
-	 * @param offset              how many engines to skip, or null for none
-	 * @param favoritesOnly       true to keep only the favorites of the user
-	 * @param metaKeys            the metadata keys to add to each engine; null or
-	 *                            empty for all of them, and markdown is never added
-	 * @param noMeta              true to leave the metadata out
-	 * @param includeUserTracking true to add how many upvotes each engine has and
-	 *                            whether the user gave one, when user tracking is
-	 *                            on
-	 * @return the response: one map per engine, with its details and metadata, and
-	 *         the user's level on it
+	 * 
+	 * @param request
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getEngines")
-	public Response getEngines(@Context HttpServletRequest request, @QueryParam("engineId") List<String> engineFilter,
-			@QueryParam("engineTypes") List<String> engineTypes, @QueryParam("filterWord") String searchTerm,
-			@QueryParam("limit") Integer limit, @QueryParam("offset") Integer offset,
-			@QueryParam("onlyFavorites") Boolean favoritesOnly, @QueryParam("metaKeys") List<String> metaKeys,
+	@Operation(operationId = "getEnginesGet", summary = "List the engines the user can access", description = "Returns the engines the user can access, with their metadata unless noMeta is set. The query string version of getEngines.")
+	@ApiResponse(responseCode = "200", description = "The engines", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthEngineGetEnginesRow.class))))
+	@ApiResponse(responseCode = "400", description = "The filters are not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
+	public Response getEngines(@Context HttpServletRequest request, @Parameter(description = "Engine ids to keep; repeat for each") @QueryParam("engineId") List<String> engineFilter,
+			@Parameter(description = "Engine types to keep; repeat for each") @QueryParam("engineTypes") List<String> engineTypes, @Parameter(description = "Text to find in the engine id, name or display name") @QueryParam("filterWord") String searchTerm,
+			@Parameter(description = "The most rows to return; 0 or less for all") @QueryParam("limit") Integer limit, @Parameter(description = "The rows to skip") @QueryParam("offset") Integer offset,
+			@Parameter(description = "True to return only the engines the user favorited") @QueryParam("onlyFavorites") Boolean favoritesOnly, @Parameter(description = "Metadata keys to add to each engine; repeat for each") @QueryParam("metaKeys") List<String> metaKeys,
 //			@QueryParam("metaFilters") Map<String, Object> metaFilters,
-			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking) {
+			@Parameter(description = "True to leave out the engines' metadata") @QueryParam("noMeta") Boolean noMeta, @Parameter(description = "True to add the upvote counts") @QueryParam("userT") Boolean includeUserTracking) {
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		List<String> engines = WebUtility.inputSanitizer(engineFilter);
 		List<String> types = WebUtility.inputSanitizer(engineTypes);
 		List<String> keys = WebUtility.inputSanitizer(metaKeys);
 		return ResourceUtility.respond(request, "list the engines they can access", user -> {
-			// MyEnginesReactor runs directly, not through a pixel: a throwaway
-			// insight carries the user, and each filter sent becomes one of its inputs
 			MyEnginesReactor reactor = new MyEnginesReactor();
 			reactor.In();
 			Insight temp = new Insight();
@@ -183,20 +192,16 @@ public class EngineAuthorizationResource {
 		});
 	}
 
-	/**
-	 * Lists the engines the user has access to, with the filters sent as a form. It
-	 * takes a filter on metadata, {@code metaFilters}, as a JSON object of metadata
-	 * keys and values.
-	 *
-	 * @param request the request, whose session holds the signed in user and whose
-	 *                form holds the filters: filterWord, limit, offset, engineId,
-	 *                engineTypes, metaKeys, metaFilters, noMeta and userT
-	 * @return the response: one map per engine, with its details and metadata, and
-	 *         the user's level on it
-	 */
 	@POST
 	@Produces("application/json")
 	@Path("getEngines")
+	@Operation(operationId = "getEngines", summary = "List the engines the user can access", description = "Returns the engines the user can access, with their metadata unless noMeta is set. Takes the filters as a form, so metaFilters can be sent.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineGetEnginesRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The engines", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthEngineGetEnginesRow.class))))
+	@ApiResponse(responseCode = "400", description = "The filters are not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response getEnginesPOST(@Context HttpServletRequest request) {
 		return ResourceUtility.respond(request, "list the engines they can access", user -> {
 			MyEnginesReactor reactor = new MyEnginesReactor();
@@ -278,25 +283,27 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Gets the signed in user's current level on an engine, which they have
-	 * directly, through a team or because it is public.
-	 *
-	 * @param request  the request, whose session holds the signed in user
-	 * @param engineId the engine
-	 * @return the response: the level's name as {@code permission}, or {@code
-	 *         DISCOVERABLE} when the user has none and the engine is discoverable;
-	 *         an error when neither is so
+	 * Get the user engine permission level
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getUserEnginePermission")
+	@Operation(operationId = "getUserEnginePermission", summary = "Read the user's permission on an engine", description = "Returns the user's best permission on the engine, or DISCOVERABLE when they have none but the engine is discoverable.")
+	@ApiResponse(responseCode = "200", description = "The user's permission", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineGetUserEnginePermission.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user has no access to the engine", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response getUserEnginePermission(@Context HttpServletRequest request,
-			@QueryParam("engineId") String engineId) {
+			@Parameter(description = "The engine id") @QueryParam("engineId") String engineId) {
 		String engine = WebUtility.inputSanitizer(engineId);
 		String action = "read their permission on engine " + engine;
 		return ResourceUtility.respond(request, action, user -> {
-			AccessPermissionEnum level = SecurityEngineUtils.getCurrentUserEngineLevel(user, engine);
-			String permission = level == null ? null : level.getLevelName();
+			String permission = SecurityEngineUtils.getActualUserEnginePermission(user, engine);
 			if (permission == null) {
 				// are you discoverable?
 				if (SecurityEngineUtils.engineIsDiscoverable(engine)) {
@@ -316,31 +323,27 @@ public class EngineAuthorizationResource {
 	 * Get the engine users and their permissions. On a model, each row has its
 	 * {@code usage_limit}.
 	 *
-	 * @param request    the request, whose session holds the signed in user
-	 * @param engineId   the engine
-	 * @param userId     used as the search text when there is no {@code searchTerm}
-	 * @param searchTerm text to find in the id, name, username or email; null or
-	 *                   blank for no search
-	 * @param permission the level to keep, by name; null or blank for every level,
-	 *                   and a name that is not a level is read as Read-Only
-	 * @param limit      the most people to return, or 0 or less for all
-	 * @param offset     the people to skip, or 0 or less for none
-	 * @return the response: a page of the people as {@code members}, and how many
-	 *         match in all as {@code totalMembers}
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getEngineUsers")
-	public Response getEngineUsers(@Context HttpServletRequest request, @QueryParam("engineId") String engineId,
-			@QueryParam("userId") String userId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("permission") String permission, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
+	@Operation(operationId = "getEngineUsers", summary = "List the people with access to an engine", description = "Returns a page of the people with access to the engine, with how many match. On a model, each has their usage_limit.")
+	@ApiResponse(responseCode = "200", description = "A page of the engine's people", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUsersPage.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user cannot view the engine", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
+	public Response getEngineUsers(@Context HttpServletRequest request, @Parameter(description = "The engine id") @QueryParam("engineId") String engineId,
+			@Parameter(description = "Text to find in the people's id, name, username or email, used when searchTerm is not given") @QueryParam("userId") String userId, @Parameter(description = "Text to find in the people's id, name, username or email") @QueryParam("searchTerm") String searchTerm,
+			@Parameter(description = "The permission level to keep: OWNER, EDIT or READ_ONLY") @QueryParam("permission") String permission, @Parameter(description = "The most rows to return; 0 or less for all") @QueryParam("limit") long limit,
+			@Parameter(description = "The rows to skip") @QueryParam("offset") long offset) {
 		String engine = WebUtility.inputSanitizer(engineId);
 		String member = WebUtility.inputSQLSanitizer(userId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		String level = WebUtility.inputSanitizer(permission);
-		// One search serves both: the search term wins over userId, and either one
-		// matches a user's id, name, username or email
 		String searchParam = term != null ? term : member;
 		return ResourceUtility.respond(request, "list the users of engine " + engine, user -> {
 			List<Map<String, Object>> members = SecurityEngineUtils.getEngineUsers(user, engine, searchParam, level,
@@ -354,40 +357,36 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Gives a person access to an engine. Only a model's owners give a usage limit.
+	 * Add a user to an engine. A model's usage limit is sent as {@code usageLimit}
+	 * (JSON, empty for no limit defined); without it the person gets no limit. Only
+	 * the model's owners give a limit.
 	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId}, {@code id} (the person), {@code type} (their
-	 *                login type; with none, the id's sole login is used),
-	 *                {@code permission} (OWNER, EDIT or READ_ONLY), {@code endDate}
-	 *                (optional, an ISO date and time with a zone; missing or blank,
-	 *                the access never ends) and {@code usageLimit} (optional, a
-	 *                model's usage limit as JSON; missing or empty, the person gets
-	 *                no limit)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who may not give it
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addEngineUserPermission")
+	@Operation(operationId = "addEngineUserPermission", summary = "Add a person to an engine", description = "Gives a person a permission level on the engine, and on a model optionally a usage limit, which only the model's owners give.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineAddUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The person cannot be added, such as when they already have access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response addEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request, "add user " + newUserId + " to engine " + engineId, user -> {
-			// SecurityEngineUtils leaves the admin-only add setting to its endpoints,
-			// so it is checked here, by the engine's type; the user's own level on
-			// the engine is checked when the change is saved
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			String level = AccessPermissionEnum.requireValidLevelName(permission);
-			SecurityEngineUtils.addEngineUser(user, newUserId, newUserType, engineId, level, endDate,
+			SecurityEngineUtils.addEngineUser(user, newUserId, engineId, permission, endDate,
 					SecurityModelUsageLimitUtils.readJson(usageLimit));
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -396,34 +395,32 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Gives many people access to an engine. Only a model's owners give a usage
-	 * limit.
+	 * Add user permissions in bulk to a engine. Each row of {@code userpermissions}
+	 * can carry a model's usage limit as {@code usageLimit}, which only the model's
+	 * owners give; a row without it gives no limit.
 	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId} and {@code userpermissions}, a JSON list of
-	 *                rows with {@code userid}, {@code type} (the person's login
-	 *                type; with none, the id's sole login is used),
-	 *                {@code permission} (OWNER, EDIT or READ_ONLY), and optionally
-	 *                {@code endDate} (an ISO date and time with a zone; a row
-	 *                without it gives access that never ends) and
-	 *                {@code usageLimit} (a model's usage limit; a row without it
-	 *                gives no limit)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who may not give access to the engine
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addEngineUserPermissions")
+	@Operation(operationId = "addEngineUserPermissions", summary = "Add people to an engine", description = "Gives several people permission levels on the engine, in one batch. People picked from the Microsoft directory are added as users first.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The people cannot be added, such as when some already have access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response addEngineUserPermissions(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "add users to engine " + engineId, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// adding user permissions in bulk
-			List<Map<String, Object>> permission = AccessPermissionEnum
-					.requireValidLevelNameOnEachRow(new Gson().fromJson(form.getFirst("userpermissions"), List.class));
+			List<Map<String, Object>> permission = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
 			// users picked from the Microsoft directory may not be in the security db yet
 			if (MicrosoftGraphUserLookup.isEnabled()) {
 				MicrosoftGraphUserLookup.addMissingUsers(user, permission);
@@ -438,48 +435,44 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Changes a person's access to an engine. Only a model's owners change a usage
-	 * limit.
+	 * Edit user permission for an engine. A model's usage limit is sent as
+	 * {@code usageLimit} (JSON, empty for no limit defined); a form without it,
+	 * such as a change of level only, leaves the limit as it is. Only the model's
+	 * owners change a limit.
 	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId}, {@code id} (the person), {@code type} (their
-	 *                login type; with none, the id's sole login is used),
-	 *                {@code permission} (optional, OWNER, EDIT or READ_ONLY;
-	 *                missing or blank keeps the level the person has),
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing keeps the end date the person has, and blank removes
-	 *                it, so the access never ends) and {@code usageLimit}
-	 *                (optional, a model's usage limit as JSON; missing keeps the
-	 *                limit the person has, and empty removes it)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who may not change it
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editEngineUserPermission")
+	@Operation(operationId = "editEngineUserPermission", summary = "Change a person's access to an engine", description = "Changes a person's permission level on the engine, and on a model their usage limit when usageLimit is sent.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineEditUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The access cannot be changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response editEngineUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
+		String existingUserType = WebUtility.inputSQLSanitizer(form.getFirst("type"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 
-		// Whether the field was sent at all picks the save: an empty value removes
-		// the limit, and a form without the field keeps it
 		boolean usageLimitSent = form.containsKey(USAGE_LIMIT);
 		String usageLimit = form.getFirst(USAGE_LIMIT);
 		return ResourceUtility.respond(request, "edit user " + existingUserId + " on engine " + engineId, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission);
 			if (usageLimitSent) {
-				SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId, level,
-						endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
+				SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId,
+						newPermission, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
 			} else {
-				SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId, level,
-						endDate);
+				SecurityEngineUtils.editEngineUserPermission(user, existingUserId, existingUserType, engineId,
+						newPermission, endDate);
 			}
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -488,36 +481,35 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Changes many people's access to an engine. Only a model's owners change a
-	 * usage limit.
+	 * Edit user permission for an engine, in bulk. Each row of
+	 * {@code userpermissions} can carry a model's usage limit as
+	 * {@code usageLimit}, which only the model's owners change; a row without it
+	 * keeps the person's limit, and a row whose {@code usageLimit} is null removes
+	 * it.
 	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId} and {@code userpermissions}, a JSON list of
-	 *                rows with {@code userid}, {@code type} (the person's login
-	 *                type; with none, the id's sole login is used), and optionally
-	 *                {@code permission} (OWNER, EDIT or READ_ONLY; a row without it
-	 *                keeps the person's level), {@code endDate} (an ISO date and
-	 *                time with a zone; a row without it keeps the person's end
-	 *                date, and null or blank removes it) and {@code usageLimit} (a
-	 *                model's usage limit; a row without it keeps the person's
-	 *                limit, and null removes it)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who may not change access to the engine
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editEngineUserPermissions")
+	@Operation(operationId = "editEngineUserPermissions", summary = "Change people's access to an engine", description = "Changes several people's permission levels on the engine, in one batch.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The access cannot be changed, such as when some people have no access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response editEngineUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "edit user permissions on engine " + engineId, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			List<Map<String, Object>> requests = new Gson().fromJson(form.getFirst("userpermissions"), List.class);
-			SecurityEngineUtils.editEngineUserPermissions(user, engineId,
-					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests));
+			SecurityEngineUtils.editEngineUserPermissions(user, engineId, requests);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -526,29 +518,31 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Remove user permission for an engine
-	 *
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code id}, {@code type} and {@code engineId}
-	 * @return the response: {@code success} as true when the change was saved
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("removeEngineUserPermission")
+	@Operation(operationId = "removeEngineUserPermission", summary = "Remove a person from an engine", description = "Removes a person's access to the engine.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineRemoveUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The person cannot be removed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response removeEngineUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String action = "remove user " + existingUserId + " from engine " + engineId;
 		return ResourceUtility.respond(request, action, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityEngineUtils.removeEngineUser(user, existingUserId, existingUserType, engineId);
+			SecurityEngineUtils.removeEngineUser(user, existingUserId, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -557,28 +551,31 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Remove user permissions for an engine, in bulk
-	 *
-	 * {@code ids} lists the people, each a user id or an object with an {@code id}
-	 * and a {@code type}, their login type; with no type, the id's sole login is
-	 * used.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code ids} as a JSON list, and {@code engineId}
-	 * @return the response: {@code success} as true when the change was saved
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("removeEngineUserPermissions")
+	@Operation(operationId = "removeEngineUserPermissions", summary = "Remove people from an engine", description = "Removes several people's access to the engine.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineRemoveUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The people cannot be removed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response removeEngineUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "remove users from engine " + engineId, user -> {
-			List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
+			ids = WebUtility.inputSQLSanitizer(ids);
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
-			SecurityEngineUtils.removeEngineUsers(user, logins, engineId);
+			SecurityEngineUtils.removeEngineUsers(user, ids, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -586,125 +583,28 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Lists the apps and engines an engine gives a permission to. An app's custom
-	 * reactors, or another engine's own code, use the permission in place of the
-	 * signed in user's own. The engine's editors and owners list them.
-	 *
-	 * @param request  the request, whose session holds the user
-	 * @param engineId the engine
-	 * @return one entry for each app or engine, with its id, catalog type
-	 *         ({@code PROJECT} for an app) and name, its level and end date and, on
-	 *         a model, its App Limit or Engine Limit; 403 for a user who cannot
-	 *         edit the engine
-	 */
-	@GET
-	@Produces("application/json")
-	@Path("getEngineDelegatedPermissions")
-	public Response getEngineDelegatedPermissions(@Context HttpServletRequest request,
-			@QueryParam("engineId") String engineId) {
-		String id = WebUtility.inputSanitizer(engineId);
-		return ResourceUtility.respond(request, "list the apps and engines engine " + id + " gives a permission to",
-				user -> SecurityEngineUtils.getEngineDelegatedPermissions(user, id));
-	}
-
-	/**
-	 * Gives an app or another engine a permission on an engine, or changes the one
-	 * it has, so the app's custom reactors or the other engine's own code can use
-	 * the engine for people who have no access to it. Only the engine's owners can.
-	 * On a model the App Limit or Engine Limit is sent as {@code usageLimit} (JSON,
-	 * empty for no limit defined); without it the grantee keeps the limit it has.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId}, {@code granteeEngineId},
-	 *                {@code granteeEngineType} (the grantee's catalog type,
-	 *                {@code PROJECT} for an app), {@code permission} (READ_ONLY or
-	 *                EDIT; missing or blank keeps the level the grantee has, and is
-	 *                refused when it has none), {@code endDate} (optional, an ISO
-	 *                date and time with a zone; missing keeps the end date the
-	 *                grantee has, and blank removes it, so the access never ends)
-	 *                and {@code usageLimit} (optional)
-	 * @return 200 when the permission is saved, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an owner of the engine
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("setEngineDelegatedPermission")
-	public Response setEngineDelegatedPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
-		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
-		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		boolean givesUsageLimit = form.containsKey(USAGE_LIMIT);
-		String usageLimit = form.getFirst(USAGE_LIMIT);
-		String action = "set the access of " + granteeEngineType + " " + granteeEngineId + " to engine " + engineId;
-		return ResourceUtility.respond(request, action, user -> {
-			// The owner check and the admin-only add setting are both applied when
-			// SecurityEngineUtils saves the change
-			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
-			if (givesUsageLimit) {
-				SecurityEngineUtils.setEngineDelegatedPermission(user, granteeEngineId, granteeEngineType, engineId,
-						level, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
-			} else {
-				SecurityEngineUtils.setEngineDelegatedPermission(user, granteeEngineId, granteeEngineType, engineId,
-						level, endDate);
-			}
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
-	}
-
-	/**
-	 * Takes away the permission an engine gives an app or another engine. Only the
-	 * engine's owners can. On a model the grantee's App Limit or Engine Limit goes
-	 * with it.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId}, {@code granteeEngineId} and
-	 *                {@code granteeEngineType}
-	 * @return 200 when the permission is taken away, 400 with the reason when it
-	 *         cannot be, and 403 for a user who is not an owner of the engine
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("removeEngineDelegatedPermission")
-	public Response removeEngineDelegatedPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
-		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
-		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to engine "
-				+ engineId;
-		return ResourceUtility.respond(request, action, user -> {
-			SecurityEngineUtils.removeEngineDelegatedPermission(user, granteeEngineId, granteeEngineType, engineId);
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
-	}
-
-	/**
-	 * Sets whether an engine is public, which lets everyone on this SEMOSS instance
-	 * read it. Only an owner of the engine can, and the catalog settings can limit
-	 * it to admins.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code engineId}, and {@code public} as true to make it
-	 *                public; anything else makes it private
-	 * @return the response: {@code success} as true when the change was saved
+	 * Set the engine as being global (read only) for the entire semoss instance
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("setEngineGlobal")
+	@Operation(operationId = "setEngineGlobal", summary = "Make an engine public or private", description = "Sets whether everyone on the server can use the engine.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineSetGlobalRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The engine cannot be changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response setEngineGlobal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isPublic = Boolean.parseBoolean(form.getFirst("public"));
 		String action = "make engine " + engineId + (isPublic ? " public" : " private");
 		return ResourceUtility.respond(request, action, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.SET_PUBLIC)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			SecurityEngineUtils.setEngineGlobal(user, engineId, isPublic);
@@ -715,26 +615,29 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Sets whether an engine is discoverable, which lets people on this SEMOSS
-	 * instance with no access see it and ask for access. Only an owner of the
-	 * engine can, and the catalog settings can limit it to admins.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code engineId}, and {@code discoverable} as true to make it
-	 *                discoverable; anything else makes it not discoverable
-	 * @return the response: {@code success} as true when the change was saved
+	 * Set the engine as being discoverable for the entire semoss instance
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("setEngineDiscoverable")
+	@Operation(operationId = "setEngineDiscoverable", summary = "Make an engine discoverable or not", description = "Sets whether people without access can find the engine and request access.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineSetDiscoverableRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The engine cannot be changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response setEngineDiscoverable(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
 		String action = "make engine " + engineId + (isDiscoverable ? " discoverable" : " not discoverable");
 		return ResourceUtility.respond(request, action, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.SET_DISCOVERABLE)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
-				throw new IllegalAccessException(ADMINS_ONLY);
+			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
+				throw new IllegalAccessException("User session is invalid");
 			}
 			SecurityEngineUtils.setEngineDiscoverable(user, engineId, isDiscoverable);
 			Map<String, Object> ret = new HashMap<>();
@@ -744,17 +647,22 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Shows or hides an engine in the signed in user's own list. Nobody else's list
-	 * changes.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code engineId}, and {@code visibility} as true to show it;
-	 *                anything else hides it
-	 * @return the response: true when the choice was saved
+	 * Set the engine visibility for the user to be seen
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("setEngineVisibility")
+	@Operation(operationId = "setEngineVisibility", summary = "Show or hide an engine for the user", description = "Sets whether the engine shows in the user's own engine lists.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineSetVisibilityRequest.class)))
+	@ApiResponse(responseCode = "200", description = "Always true", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "Always true")))
+	@ApiResponse(responseCode = "400", description = "The engine cannot be changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user has no access to the engine", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response setEngineVisibility(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean visible = Boolean.parseBoolean(form.getFirst("visibility"));
@@ -766,17 +674,22 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Adds an engine to the favorites of the signed in user, or takes it out of
-	 * them.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code engineId}, and {@code isFavorite} as true to add it;
-	 *                anything else takes it out
-	 * @return the response: true when the choice was saved
+	 * Set the engine as favorited by the user
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("setEngineFavorite")
+	@Operation(operationId = "setEngineFavorite", summary = "Favorite or unfavorite an engine", description = "Sets whether the user favorited the engine.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineSetFavoriteRequest.class)))
+	@ApiResponse(responseCode = "200", description = "Always true", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "Always true")))
+	@ApiResponse(responseCode = "400", description = "The engine cannot be changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user has no access to the engine", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response setEngineFavorite(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		boolean isFavorite = Boolean.parseBoolean(form.getFirst("isFavorite"));
@@ -789,28 +702,24 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Get users with no access to a given engine
-	 *
-	 * @param request       the request, whose session holds the signed in user
-	 * @param engineId      the engine
-	 * @param searchTerm    text to find in the id, name, username or email; null or
-	 *                      blank for no search
-	 * @param limit         the most people to return, or 0 or less for all; in the
-	 *                      Microsoft directory, the page size
-	 * @param offset        the people to skip; in the Microsoft directory, 0 starts
-	 *                      the search and anything else continues it
-	 * @param msGraphLookup whether to search the Microsoft directory instead of the
-	 *                      accounts in SEMOSS; null or blank searches it when it is
-	 *                      available, and a server without it searches the accounts
-	 * @return the response: a row for each person with no access, with their id,
-	 *         login type, username, name and email
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getEngineUsersNoCredentials")
+	@Operation(operationId = "getEngineUsersNoCredentials", summary = "Find people to add to an engine", description = "Returns people with no access to the engine, from the security database or, when the Microsoft directory is used, from the directory.")
+	@ApiResponse(responseCode = "200", description = "The people with no access", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthEngineUsersNoCredentialsRow.class))))
+	@ApiResponse(responseCode = "400", description = "The search failed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user cannot view the engine, or the directory search needs a Microsoft login", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response getEngineUsersNoCredentials(@Context HttpServletRequest request,
-			@QueryParam("engineId") String engineId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset,
-			@QueryParam(MicrosoftGraphUserLookup.LOOKUP_PARAM) String msGraphLookup) {
+			@Parameter(description = "The engine id") @QueryParam("engineId") String engineId, @Parameter(description = "Text to find in the people's id, name, username or email") @QueryParam("searchTerm") String searchTerm,
+			@Parameter(description = "The most rows to return; 0 or less for all") @QueryParam("limit") long limit, @Parameter(description = "The rows to skip") @QueryParam("offset") long offset,
+			@Parameter(description = "True to search the Microsoft directory instead of the security database, when it is enabled") @QueryParam(MicrosoftGraphUserLookup.LOOKUP_PARAM) String msGraphLookup) {
 		String engine = WebUtility.inputSanitizer(engineId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		return ResourceUtility.respond(request, "find people to add to engine " + engine, user -> {
@@ -824,35 +733,32 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Approves requests for access to an engine.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code engineId}, {@code requests}, a JSON list of rows with
-	 *                {@code requestid}, {@code userid}, {@code type} (the person's
-	 *                login type) and {@code permission} (OWNER, EDIT or READ_ONLY),
-	 *                and {@code endDate} (optional, for everyone in
-	 *                {@code requests}, an ISO date and time with a zone; missing,
-	 *                the people with access keep the end date they have and the
-	 *                others get access that never ends; blank gives everyone access
-	 *                that never ends)
-	 * @return 200 when the requests are approved, 400 with the reason when they
-	 *         cannot be, and 403 for a user who may not approve them
+	 * approval of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("approveEngineUserAccessRequest")
+	@Operation(operationId = "approveEngineUserAccessRequest", summary = "Approve access requests to an engine", description = "Approves the access requests, giving each person the permission level in their request.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineApproveAccessRequestsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The requests cannot be approved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response approveEngineUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respond(request, "approve access requests for engine " + engineId, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// adding user permissions and updating user access requests in bulk
 			List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
-			AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
 			SecurityEngineUtils.approveEngineUserAccessRequests(user, engineId, requests, endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
@@ -861,23 +767,27 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Denies requests for access to an engine. Only an owner of the engine can, and
-	 * the catalog settings can limit it to admins.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code engineId}, and the ids of the requests as a JSON list
-	 *                in {@code requestIds}
-	 * @return the response: {@code success} as true when the change was saved
+	 * deny of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("denyEngineUserAccessRequest")
+	@Operation(operationId = "denyEngineUserAccessRequest", summary = "Deny access requests to an engine", description = "Denies the access requests.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthEngineDenyAccessRequestsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The requests cannot be denied", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not change the engine's access, or only admins may on this server", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthEngineUnexpectedError.class)))
 	public Response denyEngineUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		return ResourceUtility.respond(request, "deny access requests for engine " + engineId, user -> {
-			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.ADD_ACCESS)
-					&& !SecurityAdminUtils.userIsAdmin(user)) {
+			if (AbstractSecurityUtils.adminOnlyEngineAddAccess(engineId) && !SecurityAdminUtils.userIsAdmin(user)) {
 				throw new IllegalAccessException(ADMINS_ONLY);
 			}
 			// updating user access requests in bulk

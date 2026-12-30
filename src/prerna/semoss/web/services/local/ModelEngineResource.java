@@ -52,6 +52,7 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import io.swagger.v3.oas.annotations.Hidden;
 import prerna.auth.User;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -59,7 +60,6 @@ import prerna.sablecc2.comm.PixelJobManager;
 import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.sablecc2.comm.PixelJobStatus;
 import prerna.util.Utility;
-import prerna.web.services.util.ModelPixelExecutor;
 import prerna.web.services.util.WebUtility;
 
 @Path("/model-{modelId}")
@@ -76,6 +76,8 @@ public class ModelEngineResource {
 	@Path("/llm")
 	@Consumes({ "application/x-www-form-urlencoded", "application/json" })
 	@Produces("application/json;charset=utf-8")
+	// Hidden: takes a path parameter and a JSON or form body, and no client calls it
+	@Hidden
 	public Response llm(@Context HttpServletRequest request, @PathParam("modelId") String modelId) {
 		modelId = WebUtility.inputSanitizer(modelId);
 
@@ -124,6 +126,8 @@ public class ModelEngineResource {
 	@Path("/llmStreaming")
 	@Consumes({ "application/x-www-form-urlencoded", "application/json" })
 	@Produces("text/event-stream")
+	// Hidden: takes a path parameter and a JSON or form body and streams text/event-stream, and no client calls it
+	@Hidden
 	public Response llmStreaming(@Context HttpServletRequest request, @PathParam("modelId") String modelId) {
 		modelId = WebUtility.inputSanitizer(modelId);
 
@@ -197,11 +201,9 @@ public class ModelEngineResource {
 								new OutputStreamWriter(output, StandardCharsets.UTF_8))) {
 							STREAM_LOOP: while (true) {
 								PixelJobRunner jt = manager.getJob(jobId);
-								// read before the chunks, so a job that has stopped has sent every chunk
-								// this poll drains
+								List<Map<String, Object>> partial = manager.getStreamOut(jobId);
 								PixelJobStatus jobStatus = jt == null ? PixelJobStatus.UNKNOWN_JOB
 										: jt.getPixelJobStatus();
-								List<Map<String, Object>> partial = manager.getStreamOut(jobId);
 
 								if (partial != null && !partial.isEmpty()) {
 									for (Map<String, Object> chunk : partial) {
@@ -218,15 +220,6 @@ public class ModelEngineResource {
 											writeChunk(writer, chunk);
 										}
 									}
-									writer.write("data: [DONE]\n\n");
-									writer.flush();
-									break STREAM_LOOP;
-								}
-								String failure = ModelPixelExecutor.streamFailureMessage(jobStatus);
-								if (failure != null) {
-									Map<String, Object> error = new LinkedHashMap<>();
-									error.put("error", failure);
-									writeChunk(writer, error);
 									writer.write("data: [DONE]\n\n");
 									writer.flush();
 									break STREAM_LOOP;
@@ -266,6 +259,8 @@ public class ModelEngineResource {
 	@Path("/embeddings")
 	@Consumes({ "application/x-www-form-urlencoded", "application/json" })
 	@Produces("application/json;charset=utf-8")
+	// Hidden: takes a path parameter and a JSON or form body, and no client calls it
+	@Hidden
 	public Response embeddings(@Context HttpServletRequest request, @PathParam("modelId") String modelId) {
 		modelId = WebUtility.inputSanitizer(modelId);
 
@@ -298,6 +293,8 @@ public class ModelEngineResource {
 	@Path("/vision")
 	@Consumes({ "application/x-www-form-urlencoded", "application/json" })
 	@Produces("application/json;charset=utf-8")
+	// Hidden: takes a path parameter and a JSON or form body, and no client calls it
+	@Hidden
 	public Response vision(@Context HttpServletRequest request, @PathParam("modelId") String modelId) {
 		modelId = WebUtility.inputSanitizer(modelId);
 

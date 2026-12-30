@@ -31,8 +31,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.javatuples.Pair;
-
 import com.google.gson.Gson;
 
 import jakarta.annotation.security.PermitAll;
@@ -46,12 +44,16 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
-import prerna.auth.AccessPermissionEnum;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import prerna.auth.AccessToken;
 import prerna.auth.utils.SecurityAdminUtils;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.reactors.admin.AdminMyProjectsReactor;
-import prerna.engine.impl.SmssEditCopy;
 import prerna.graph.utility.MsGraphUtility;
 import prerna.io.connector.ms.MicrosoftGraphUserLookup;
 import prerna.om.Insight;
@@ -59,8 +61,26 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.semoss.web.services.local.ProjectResource;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.openapi.CommonSchemas.Success;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectApproveUserAccessRequest;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectGetProjectsRequest;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectGetProjectsRow;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectGrantAllProjectsRequest;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectPermissionRequest;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectUserNoAccessProjectRow;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectUserPermissionRequest;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectUserPermissionsRequest;
+import prerna.semoss.web.services.local.auth.AdminProjectAuthorizationResourceSchemas.AuthAdminProjectUserProjectRow;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectDenyUserAccessRequest;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectMembersPage;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectRemoveUserPermissionRequest;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectRemoveUserPermissionsRequest;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectSetDiscoverableRequest;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectSetGlobalRequest;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectSetTemplateRequest;
+import prerna.semoss.web.services.local.auth.ProjectAuthorizationResourceSchemas.AuthProjectUserCandidate;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/admin/project")
@@ -71,51 +91,33 @@ public class AdminProjectAuthorizationResource {
 	protected ServletContext context;
 
 	/**
-	 * Lists every project on the server for an admin, sorted by name.
-	 *
-	 * @param request              the request, whose session holds the signed in
-	 *                             user
-	 * @param projectFilter        keep only these project ids; null or empty for
-	 *                             every project
-	 * @param searchTerm           keep only the projects whose id, name, or display
-	 *                             name matches; null or blank for no search
-	 * @param limit                the most projects to return, or null for no limit
-	 * @param offset               how many projects to skip, or null for none
-	 * @param metaKeys             the metadata keys to add to each project; null or
-	 *                             empty for all of them, and markdown is never
-	 *                             added
-	 * @param noMeta               true to leave the metadata out
-	 * @param includeUserTracking  has no effect; projects are listed the same with
-	 *                             or without it
-	 * @param permissionUser       the user id whose level on each project is added
-	 *                             and checked by {@code effectivePermissions}; null
-	 *                             or blank for none
-	 * @param permissionUserType   the login type of {@code permissionUser}, such as
-	 *                             {@code NATIVE}; required with it
-	 * @param effectivePermissions keep only the projects on which permissionUser
-	 *                             has one of these level ids now; null or empty for
-	 *                             no filter
-	 * @param createdBy            keep only the projects made by one of these
-	 *                             people, as a JSON list of objects with an
-	 *                             {@code id} and a login {@code type}; null or
-	 *                             blank for no filter
-	 * @param createdByMe          true to keep the projects the admin made, along
-	 *                             with those of {@code createdBy}
-	 * @return the response: one map per project, with its details and metadata
+	 * Get the projects the user has access to
+	 * 
+	 * @param request
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getProjects")
+	@Operation(operationId = "getProjectsGet", summary = "List every project, as an admin", description = "Returns the projects on the server, with their metadata unless noMeta is true. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The projects", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthAdminProjectGetProjectsRow.class))))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getProjectsGET(@Context HttpServletRequest request,
-			@QueryParam("projectId") List<String> projectFilter, @QueryParam("filterWord") String searchTerm,
-			@QueryParam("limit") Integer limit, @QueryParam("offset") Integer offset,
-			@QueryParam("metaKeys") List<String> metaKeys,
+			@Parameter(description = "Only these project ids") @QueryParam("projectId") List<String> projectFilter,
+			@Parameter(description = "Text to search the project ids and names for") @QueryParam("filterWord") String searchTerm,
+			@Parameter(description = "The most projects to return") @QueryParam("limit") Integer limit,
+			@Parameter(description = "How many projects to skip") @QueryParam("offset") Integer offset,
+			@Parameter(description = "The metadata keys to add to each project") @QueryParam("metaKeys") List<String> metaKeys,
 //			@QueryParam("metaFilters") Map<String, Object> metaFilters,
-			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking,
-			@QueryParam("permissionUser") String permissionUser,
-			@QueryParam("permissionUserType") String permissionUserType,
-			@QueryParam("effectivePermissions") List<Integer> effectivePermissions,
-			@QueryParam("createdBy") String createdBy, @QueryParam("createdByMe") Boolean createdByMe) {
+			@Parameter(description = "When true, no metadata is added to the projects") @QueryParam("noMeta") Boolean noMeta,
+			@Parameter(description = "Whether to include user tracking information") @QueryParam("userT") Boolean includeUserTracking,
+			@Parameter(description = "Only the projects this user id has a permission on, directly or through a group, with effectivePermissions read for this user") @QueryParam("permissionUser") String permissionUser,
+			@Parameter(description = "Only the projects whose effective permission is one of these levels: 1 owner, 2 edit, 3 read only") @QueryParam("effectivePermissions") List<Integer> effectivePermissions,
+			@Parameter(description = "JSON-encoded array of creators, each an object with the creator's login id and type, such as [{\"id\": \"abc\", \"type\": \"MICROSOFT\"}]; only projects one of them created are listed") @QueryParam("createdBy") String createdBy,
+			@Parameter(description = "When true, only the projects the signed in admin created") @QueryParam("createdByMe") Boolean createdByMe) {
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		List<String> projects = WebUtility.inputSQLSanitizer(projectFilter);
 		List<String> keys = WebUtility.inputSQLSanitizer(metaKeys);
@@ -176,11 +178,6 @@ public class AdminProjectAuthorizationResource {
 				struct.add(new NounMetadata(permissionUser.trim(), PixelDataType.CONST_STRING));
 				reactor.getNounStore().addNoun("permissionUser", struct);
 			}
-			if (permissionUserType != null && !permissionUserType.trim().isEmpty()) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(new NounMetadata(permissionUserType.trim(), PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun("permissionUserType", struct);
-			}
 			if (effectivePermissions != null && !effectivePermissions.isEmpty()) {
 				GenRowStruct struct = new GenRowStruct();
 				for (Integer permission : effectivePermissions) {
@@ -206,21 +203,16 @@ public class AdminProjectAuthorizationResource {
 		});
 	}
 
-	/**
-	 * Lists every project on the server for an admin, sorted by name, with the
-	 * filters sent as a form. It takes a filter on metadata, {@code metaFilters},
-	 * as a JSON object of metadata keys and values.
-	 *
-	 * @param request the request, whose session holds the signed in user and whose
-	 *                form holds the filters: filterWord, limit, offset, projectId,
-	 *                metaKeys, metaFilters, noMeta, userT, permissionUser and the
-	 *                permissionUserType required with it, effectivePermissions,
-	 *                createdBy and createdByMe
-	 * @return the response: one map per project, with its details and metadata
-	 */
 	@POST
 	@Produces("application/json")
 	@Path("getProjects")
+	@Operation(operationId = "getProjects", summary = "List every project, as an admin", description = "Returns the projects on the server, as getProjectsGet does, with the filters sent as a form, which also takes metaFilters. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectGetProjectsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The projects", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthAdminProjectGetProjectsRow.class))))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getProjectsPOST(@Context HttpServletRequest request) {
 		return ResourceUtility.respondAsAdmin(request, "list all projects", user -> {
 			AdminMyProjectsReactor reactor = new AdminMyProjectsReactor();
@@ -293,13 +285,6 @@ public class AdminProjectAuthorizationResource {
 				struct.add(new NounMetadata(parameterMap.get("permissionUser")[0].trim(), PixelDataType.CONST_STRING));
 				reactor.getNounStore().addNoun("permissionUser", struct);
 			}
-			if (parameterMap.containsKey("permissionUserType") && parameterMap.get("permissionUserType") != null
-					&& parameterMap.get("permissionUserType").length > 0) {
-				GenRowStruct struct = new GenRowStruct();
-				struct.add(
-						new NounMetadata(parameterMap.get("permissionUserType")[0].trim(), PixelDataType.CONST_STRING));
-				reactor.getNounStore().addNoun("permissionUserType", struct);
-			}
 			if (parameterMap.containsKey("effectivePermissions") && parameterMap.get("effectivePermissions") != null
 					&& parameterMap.get("effectivePermissions").length > 0) {
 				GenRowStruct struct = new GenRowStruct();
@@ -329,190 +314,120 @@ public class AdminProjectAuthorizationResource {
 		});
 	}
 
-	/**
-	 * Lists the projects a person has a grant on, with the level of each, for an
-	 * admin.
-	 *
-	 * The person is {@code userId}, with their login type as {@code userType}; with
-	 * no type, the grants of every login of the id are read.
-	 *
-	 * @param request      the request, whose session holds the signed in user
-	 * @param userId       the person's user id
-	 * @param userType     the person's login type, such as {@code NATIVE}; null or
-	 *                     blank for every login of the id
-	 * @param projectTypes keep only the projects of these types; null or empty for
-	 *                     every type
-	 * @param searchTerm   keep only the projects whose id, name, or display name
-	 *                     matches; null or blank for no search
-	 * @param limit        the most projects to return, or 0 or less for all
-	 * @param offset       the projects to skip, or 0 or less for none
-	 * @return the response: a row for each grant, with the project and the level
-	 */
 	@GET
 	@Path("/getAllUserProjects")
 	@Produces("application/json")
-	public Response getAllUserProjects(@Context HttpServletRequest request, @QueryParam("userId") String userId,
-			@QueryParam("userType") String userType, @QueryParam("projectTypes") List<String> projectTypes,
-			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
+	@Operation(operationId = "getAllUserProjects", summary = "List a user's projects, as an admin", description = "Returns the projects a user has a direct permission on. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The projects", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthAdminProjectUserProjectRow.class))))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getAllUserProjects(@Context HttpServletRequest request,
+			@Parameter(description = "The user id") @QueryParam("userId") String userId,
+			@Parameter(description = "Only projects of these types, such as CODE or INSIGHTS") @QueryParam("projectTypes") List<String> projectTypes,
+			@Parameter(description = "Text to search the project ids and names for") @QueryParam("searchTerm") String searchTerm,
+			@Parameter(description = "The most projects to return; 0 or less for all") @QueryParam("limit") long limit,
+			@Parameter(description = "How many projects to skip") @QueryParam("offset") long offset) {
 		String id = WebUtility.inputSQLSanitizer(userId);
-		String loginType = ResourceUtility.readLoginType(userType);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		List<String> types = WebUtility.inputSanitizer(projectTypes);
 		return ResourceUtility.respondAsAdmin(request, "list the projects of user " + id,
 				SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getAllUserProjects(id, loginType, types, term, limit, offset));
+				(user, adminUtils) -> adminUtils.getAllUserProjects(id, types, term, limit, offset));
 	}
 
-	/**
-	 * Lists the projects a person has no grant on, for an admin to give them
-	 * access.
-	 *
-	 * The person is {@code userId}, with their login type as {@code userType}; with
-	 * no type, the grants of every login of the id are read.
-	 *
-	 * @param request      the request, whose session holds the signed in user
-	 * @param userId       the person's user id
-	 * @param userType     the person's login type, such as {@code NATIVE}; null or
-	 *                     blank for every login of the id
-	 * @param projectTypes keep only the projects of these types; null or empty for
-	 *                     every type
-	 * @param searchTerm   keep only the projects whose id, name, or display name
-	 *                     matches; null or blank for no search
-	 * @param limit        the most projects to return, or 0 or less for all
-	 * @param offset       the projects to skip, or 0 or less for none
-	 * @return the response: a row for each project the person has no access to,
-	 *         with its id, names and type
-	 */
 	@GET
 	@Path("/getUserProjectsNoCredentials")
 	@Produces("application/json")
+	@Operation(operationId = "getUserProjectsNoCredentials", summary = "List the projects a user cannot access, as an admin", description = "Returns the projects a user has no direct permission on, to grant them new access. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The projects", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthAdminProjectUserNoAccessProjectRow.class))))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getUserProjectsNoCredentials(@Context HttpServletRequest request,
-			@QueryParam("userId") String userId, @QueryParam("userType") String userType,
-			@QueryParam("projectTypes") List<String> projectTypes, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
+			@Parameter(description = "The user id") @QueryParam("userId") String userId,
+			@Parameter(description = "Only projects of these types, such as CODE or INSIGHTS") @QueryParam("projectTypes") List<String> projectTypes,
+			@Parameter(description = "Text to search the project ids and names for") @QueryParam("searchTerm") String searchTerm,
+			@Parameter(description = "The most projects to return; 0 or less for all") @QueryParam("limit") long limit,
+			@Parameter(description = "How many projects to skip") @QueryParam("offset") long offset) {
 		String id = WebUtility.inputSQLSanitizer(userId);
-		String loginType = ResourceUtility.readLoginType(userType);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		List<String> types = WebUtility.inputSanitizer(projectTypes);
 		return ResourceUtility.respondAsAdmin(request, "list the projects user " + id + " does not have access to",
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> adminUtils.getUserProjectsNoCredentials(id,
-						loginType, types, term, limit, offset));
+				SecurityAdminUtils::getInstance,
+				(user, adminUtils) -> adminUtils.getUserProjectsNoCredentials(id, types, term, limit, offset));
 	}
 
-	/**
-	 * Saves new smss content for any project, in admin mode, and opens the project
-	 * again with it. A changed {@code PROJECT_DISPLAY_NAME} is saved to the
-	 * security database in admin mode too. The owner's endpoint is
-	 * {@code /project-<projectId>/updateSmssFile}.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code smss}, the new content of the file,
-	 *                and {@code smssHash}, the hash that came with the copy edited
-	 * @return 200 with the new {@code smssHash} when the content is saved, 400 with
-	 *         the reason when it cannot be, 403 for a user who is not an admin, and
-	 *         409 with {@code errorCode} {@code SMSS_CHANGED} when the smss changed
-	 *         since that copy was read
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("updateSmssFile")
-	public Response updateSmssFile(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		String requestedId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String projectId = WebUtility.safePathSegment(requestedId);
-		String smss = form.getFirst("smss");
-		String smssHash = form.getFirst(SmssEditCopy.SMSS_HASH);
-		return ResourceUtility.respondAsAdmin(request, "update the smss of project " + requestedId,
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					if (projectId == null || !SecurityProjectUtils.projectExists(projectId)) {
-						throw new IllegalArgumentException("Project " + requestedId + " does not exist");
-					}
-					return ProjectResource.saveSmssFile(user, adminUtils, projectId, smss, smssHash);
-				});
-	}
-
-	/**
-	 * Gives a person one level on every project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code userId} (the person), {@code userType} (their login
-	 *                type; with none, the id's sole login is used),
-	 *                {@code permission} (OWNER, EDIT or READ_ONLY), {@code endDate}
-	 *                (optional, an ISO date and time with a zone; missing or blank,
-	 *                the projects the person has access to keep their end date and
-	 *                the others are given with no end date) and {@code isAddNew}
-	 *                (true adds the projects the person has no access to, and
-	 *                anything else changes the ones they have access to)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
-	 */
 	@POST
 	@Path("/grantAllProjects")
 	@Produces("application/json")
+	@Operation(operationId = "grantAllProjects", summary = "Give a user a permission on every project", description = "With isAddNew, gives a user the permission on every project they have no access to; otherwise changes the projects they can access to it. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectGrantAllProjectsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The access was given", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response grantAllProjects(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String userType = ResourceUtility.readLoginType(form.getFirst("userType"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		boolean isAddNew = Boolean.parseBoolean(form.getFirst("isAddNew") + "");
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request,
 				"grant all projects to user " + userId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.grantAllProjects(userId, userType,
-							AccessPermissionEnum.requireValidLevelName(permission), isAddNew, user, endDate);
+					adminUtils.grantAllProjects(userId, permission, isAddNew, user);
 					return success();
 				});
 	}
 
-	/**
-	 * Gives everyone who has no access to a project one level on it, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
-	 *                with a zone; missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
-	 */
 	@POST
 	@Path("/grantNewUsersProjectAccess")
 	@Produces("application/json")
+	@Operation(operationId = "grantNewUsersProjectAccess", summary = "Give new users access to a project", description = "Gives users who sign in for the first time a permission on a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The access was set", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response grantNewUsersProjectAccess(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respondAsAdmin(request,
 				"grant project " + projectId + " to new users with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelName(permission);
-					adminUtils.grantNewUsersProjectAccess(projectId, level, user, endDate);
+					adminUtils.grantNewUsersProjectAccess(projectId, permission, user, endDate);
 					return success();
 				});
 	}
 
 	/**
 	 * Get the project users and their permissions
-	 *
-	 * @param request    the request, whose session holds the signed in user
-	 * @param projectId  the project
-	 * @param userId     used as the search text when there is no {@code searchTerm}
-	 * @param searchTerm text to find in the id, name, username or email; null or
-	 *                   blank for no search
-	 * @param permission the level to keep, by name; null or blank for every level,
-	 *                   and a name that is not a level is read as Read-Only
-	 * @param limit      the most people to return, or 0 or less for all
-	 * @param offset     the people to skip, or 0 or less for none
-	 * @return the response: a page of the people as {@code members}, and how many
-	 *         match in all as {@code totalMembers}
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getProjectUsers")
-	public Response getProjectUsers(@Context HttpServletRequest request, @QueryParam("projectId") String projectId,
-			@QueryParam("userId") String userId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("permission") String permission, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
+	@Operation(operationId = "getProjectUsers", summary = "List the people with access to a project, as an admin", description = "Returns a page of the people with a permission on a project, and how many match in all. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The page of people", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthProjectMembersPage.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getProjectUsers(@Context HttpServletRequest request,
+			@Parameter(description = "The project id") @QueryParam("projectId") String projectId,
+			@Parameter(description = "Text to search the people's ids, names, user names and emails for, used when searchTerm is not sent") @QueryParam("userId") String userId,
+			@Parameter(description = "Text to search the people's ids, names, user names and emails for") @QueryParam("searchTerm") String searchTerm,
+			@Parameter(description = "Only people with this permission: OWNER, EDIT or READ_ONLY") @QueryParam("permission") String permission,
+			@Parameter(description = "The most people to return; 0 or less for all") @QueryParam("limit") long limit,
+			@Parameter(description = "How many people to skip") @QueryParam("offset") long offset) {
 		String project = WebUtility.inputSQLSanitizer(projectId);
 		String id = WebUtility.inputSQLSanitizer(userId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
@@ -531,178 +446,179 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Gives a person access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
-	 *                (their login type; with none, the id's sole login is used),
-	 *                {@code permission} (OWNER, EDIT or READ_ONLY) and
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
+	 * Add a user to an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addProjectUserPermission")
+	@Operation(operationId = "addProjectUserPermission", summary = "Give a person access to a project, as an admin", description = "Gives a person a permission on a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The person was given access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response addProjectUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respondAsAdmin(request,
 				"add user " + newUserId + " to project " + projectId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelName(permission);
-					adminUtils.addProjectUser(newUserId, newUserType, projectId, level, user, endDate);
+					adminUtils.addProjectUser(newUserId, projectId, permission, user, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * Gives everyone one level on a project, for an admin: people with no access
-	 * get it, and people with access change to it.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
-	 *                with a zone; missing or blank, the people with access keep the
-	 *                end date they have and the others get access that never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
+	 * Add all users to an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addAllUsers")
+	@Operation(operationId = "addAllUsers", summary = "Give every user access to a project", description = "Gives every user a permission on a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The users were given access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response addAllUsers(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String permission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respondAsAdmin(request,
 				"add all users to project " + projectId + " with permission " + permission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.addAllProjectUsers(projectId, AccessPermissionEnum.requireValidLevelName(permission),
-							user, endDate);
+					adminUtils.addAllProjectUsers(projectId, permission, user, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * Changes a person's access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code id} (the person), {@code type}
-	 *                (their login type; with none, the id's sole login is used),
-	 *                {@code permission} (optional, OWNER, EDIT or READ_ONLY;
-	 *                missing or blank keeps the level the person has) and
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing keeps the end date the person has, and blank removes
-	 *                it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
+	 * Edit user permission for an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editProjectUserPermission")
+	@Operation(operationId = "editProjectUserPermission", summary = "Change a person's permission on a project, as an admin", description = "Changes the permission a person has on a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The permission was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response editProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respondAsAdmin(request,
-				"change the access of user " + existingUserId + " to project " + projectId,
+				"change the permission of user " + existingUserId + " on project " + projectId + " to " + newPermission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission);
-					adminUtils.editProjectUserPermission(existingUserId, existingUserType, projectId, level, user,
-							endDate);
+					adminUtils.editProjectUserPermission(existingUserId, projectId, newPermission, user, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * Changes many people's access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
-	 *                rows with {@code userid}, {@code type} (the person's login
-	 *                type) and {@code permission} (optional, OWNER, EDIT or
-	 *                READ_ONLY; a row without it keeps the person's level), and
-	 *                {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing keeps the end date each person has, and blank removes
-	 *                it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
+	 * Edit user permission for a project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editProjectUserPermissions")
+	@Operation(operationId = "editProjectUserPermissions", summary = "Change people's permissions on a project, as an admin", description = "Changes the permissions several people have on a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The permissions were changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response editProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respondAsAdmin(request, "edit the user permissions on project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
 					adminUtils.editProjectUserPermissions(projectId, requests, user, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * Changes everyone with access to a project to one level, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY) and {@code endDate} (optional, an ISO date and time
-	 *                with a zone; missing or blank, each person keeps the end date
-	 *                they have)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
+	 * update all user's permission level to new permission level for an project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("updateProjectUserPermissions")
+	@Operation(operationId = "updateProjectUserPermissions", summary = "Change everyone's permission on a project", description = "Changes the permission of every person with access to a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The permissions were changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response updateProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		String newPermission = WebUtility.inputSQLSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respondAsAdmin(request,
 				"change the permission of every user on project " + projectId + " to " + newPermission,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					String level = AccessPermissionEnum.requireValidLevelName(newPermission);
-					adminUtils.updateProjectUserPermissions(projectId, level, user, endDate);
+					adminUtils.updateProjectUserPermissions(projectId, newPermission, user, endDate);
 					return success();
 				});
 	}
 
 	/**
 	 * Remove user permission for an project
-	 *
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code id}, {@code type} and {@code projectId}
-	 * @return the response: {@code success} as true when the change was saved
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("removeProjectUserPermission")
+	@Operation(operationId = "removeProjectUserPermission", summary = "Remove a person from a project, as an admin", description = "Removes a person's permission on a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthProjectRemoveUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The person was removed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response removeProjectUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		return ResourceUtility.respondAsAdmin(request, "remove user " + existingUserId + " from project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					adminUtils.removeProjectUser(existingUserId, existingUserType, projectId);
+					adminUtils.removeProjectUser(existingUserId, projectId);
 					return success();
 				});
 	}
@@ -717,6 +633,13 @@ public class AdminProjectAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("setProjectTemplate")
+	@Operation(operationId = "setProjectTemplate", summary = "Set whether a project is a template, as an admin", description = "Sets whether users who can view a project may clone it as a template. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthProjectSetTemplateRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The project was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setProjectTemplate(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String projectIdInput = form.getFirst("projectId");
 		String templateInput = form.getFirst("template");
@@ -735,48 +658,16 @@ public class AdminProjectAuthorizationResource {
 				});
 	}
 
-	/**
-	 * Sets whether a project has a login page of its own in its portal, as an
-	 * admin, so its portal is served to signed out visitors for them to sign in
-	 * there.
-	 *
-	 * @param request the request
-	 * @param form    projectId, and customLogin as true or false
-	 * @return whether the flag was saved
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("setProjectCustomLogin")
-	public Response setProjectCustomLogin(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		String projectIdInput = form.getFirst("projectId");
-		String customLoginInput = form.getFirst("customLogin");
-		String projectId = WebUtility.inputSQLSanitizer(projectIdInput);
-		boolean hasCustomLogin = Boolean.parseBoolean(customLoginInput);
-		return ResourceUtility.respondAsAdmin(request, "set whether project " + projectId + " has its own login page",
-				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					boolean validCustomLogin = "true".equalsIgnoreCase(customLoginInput)
-							|| "false".equalsIgnoreCase(customLoginInput);
-					if (projectIdInput == null || projectIdInput.trim().isEmpty() || !validCustomLogin) {
-						throw new IllegalArgumentException(
-								"projectId and a true or false customLogin value are required");
-					}
-					adminUtils.setProjectCustomLogin(projectId, hasCustomLogin);
-					return success();
-				});
-	}
-
-	/**
-	 * Sets whether a project is public, as an admin. A Digital Twin cannot be made
-	 * public.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code projectId}, and {@code public} as true to make it
-	 *                public; anything else makes it private
-	 * @return the response: {@code success} as true when the change was saved
-	 */
 	@POST
 	@Produces("application/json")
 	@Path("setProjectGlobal")
+	@Operation(operationId = "setProjectGlobal", summary = "Make a project public or private, as an admin", description = "Sets whether a project is public. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthProjectSetGlobalRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The project was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setProjectGlobal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		boolean isPublic = Boolean.parseBoolean(form.getFirst("public"));
@@ -789,18 +680,22 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Sets whether a project is discoverable to everyone on this SEMOSS instance,
-	 * as an admin. People with no access can see a discoverable project and ask for
-	 * access. A Digital Twin cannot be made discoverable.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code projectId}, and {@code discoverable} as true to make it
-	 *                discoverable; anything else makes it not discoverable
-	 * @return the response: {@code success} as true when the change was saved
+	 * Set the project as being discoverable for the entire semoss instance
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("setProjectDiscoverable")
+	@Operation(operationId = "setProjectDiscoverable", summary = "Set whether a project is discoverable, as an admin", description = "Sets whether users without access can discover a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthProjectSetDiscoverableRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The project was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setProjectDiscoverable(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		boolean isDiscoverable = Boolean.parseBoolean(form.getFirst("discoverable"));
@@ -814,28 +709,26 @@ public class AdminProjectAuthorizationResource {
 
 	/**
 	 * Get users with no access to a given project
-	 *
-	 * @param request       the request, whose session holds the signed in user
-	 * @param projectId     the project
-	 * @param searchTerm    text to find in the id, name, username or email; null or
-	 *                      blank for no search
-	 * @param limit         the most people to return, or 0 or less for all; in the
-	 *                      Microsoft directory, the page size
-	 * @param offset        the people to skip; in the Microsoft directory, 0 starts
-	 *                      the search and anything else continues it
-	 * @param msGraphLookup whether to search the Microsoft directory instead of the
-	 *                      accounts in SEMOSS; null or blank searches it when it is
-	 *                      available, and a server without it searches the accounts
-	 * @return the response: a row for each person with no access, with their id,
-	 *         login type, username, name and email
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("getProjectUsersNoCredentials")
+	@Operation(operationId = "getProjectUsersNoCredentials", summary = "Find people to add to a project, as an admin", description = "Returns people who have no permission on a project yet, from the security database or, when it is enabled and asked for, the Microsoft directory. A directory search is paged with offset 0 to start and any other offset to continue. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The people", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthProjectUserCandidate.class))))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getProjectUsersNoCredentials(@Context HttpServletRequest request,
-			@QueryParam("projectId") String projectId, @QueryParam("searchTerm") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset,
-			@QueryParam(MicrosoftGraphUserLookup.LOOKUP_PARAM) String msGraphLookup) {
+			@Parameter(description = "The project id") @QueryParam("projectId") String projectId,
+			@Parameter(description = "Text to search the people's ids, names, user names and emails for") @QueryParam("searchTerm") String searchTerm,
+			@Parameter(description = "The most people to return; 0 or less for all, or one directory page") @QueryParam("limit") long limit,
+			@Parameter(description = "How many people to skip; for a directory search, 0 starts the search and anything else continues it") @QueryParam("offset") long offset,
+			@Parameter(description = "false to search the security database instead of the Microsoft directory, when the directory is enabled; the directory is searched by default") @QueryParam(MicrosoftGraphUserLookup.LOOKUP_PARAM) String msGraphLookup) {
 		String project = WebUtility.inputSQLSanitizer(projectId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		return ResourceUtility.respondAsAdmin(request, "search for people to add to project " + project,
@@ -855,27 +748,26 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Approves requests for access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code requests}, a JSON list of rows with
-	 *                {@code requestid}, {@code userid}, {@code type} (the person's
-	 *                login type) and {@code permission} (OWNER, EDIT or READ_ONLY),
-	 *                and {@code endDate} (optional, for everyone in
-	 *                {@code requests}, an ISO date and time with a zone; missing,
-	 *                the people with access keep the end date they have and the
-	 *                others get access that never ends; blank gives everyone access
-	 *                that never ends)
-	 * @return 200 when the requests are approved, 400 with the reason when they
-	 *         cannot be, and 403 for a user who is not an admin
+	 * Admin approval of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("approveProjectUserAccessRequest")
+	@Operation(operationId = "approveProjectUserAccessRequest", summary = "Approve access requests to a project, as an admin", description = "Gives each requester the permission they asked for and marks their requests approved by the signed in admin. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectApproveUserAccessRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The requests were approved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response approveProjectUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respondAsAdmin(request, "approve the access requests to project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					// adding user permissions and updating user access requests in bulk
@@ -883,24 +775,28 @@ public class AdminProjectAuthorizationResource {
 					AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 					String userId = token.getId();
 					String userType = token.getProvider().toString();
-					AccessPermissionEnum.requireValidLevelNameOnEachRow(requests);
 					adminUtils.approveProjectUserAccessRequests(userId, userType, projectId, requests, endDate);
 					return success();
 				});
 	}
 
 	/**
-	 * Denies requests for access to a project, as an admin. They are marked as
-	 * denied by the primary login of the admin.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code projectId}, and the ids of the requests as a JSON list
-	 *                in {@code requestids}
-	 * @return the response: {@code success} as true when the change was saved
+	 * Admin deny of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("denyProjectUserAccessRequest")
+	@Operation(operationId = "denyProjectUserAccessRequest", summary = "Deny access requests to a project, as an admin", description = "Marks access requests to a project denied by the signed in admin. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthProjectDenyUserAccessRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The requests were denied", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response denyProjectUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
@@ -917,160 +813,76 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Gives many people access to a project, for an admin.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code userpermissions}, a JSON list of
-	 *                rows with {@code userid}, {@code type} (the person's login
-	 *                type), {@code permission} (OWNER, EDIT or READ_ONLY) and
-	 *                optionally the person's own {@code endDate}, and
-	 *                {@code endDate} (optional, an ISO date and time with a zone,
-	 *                for the rows without their own; with neither, the access never
-	 *                ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 for a user who is not an admin
+	 * Add user permissions in bulk to a project
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addProjectUserPermissions")
+	@Operation(operationId = "addProjectUserPermissions", summary = "Give people access to a project, as an admin", description = "Gives several people permissions on a project. People picked from the Microsoft directory are added to the security database first. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthAdminProjectUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The people were given access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response addProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
 		return ResourceUtility.respondAsAdmin(request, "add user permissions to project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 					// adding user permissions in bulk
 					List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRow(permission);
 					// users picked from the Microsoft directory may not be in the security db yet
 					if (MicrosoftGraphUserLookup.isEnabled()) {
 						MicrosoftGraphUserLookup.addMissingUsers(user, permission);
 					}
-					adminUtils.addProjectUserPermissions(projectId, permission, user, endDate);
+					adminUtils.addProjectUserPermissions(projectId, permission, user);
 					return success();
 				});
 	}
 
 	/**
 	 * Remove user permissions for a project, in bulk
-	 *
-	 * {@code ids} lists the people, each a user id or an object with an {@code id}
-	 * and a {@code type}, their login type; with no type, the id's sole login is
-	 * used.
-	 *
-	 * @param request the request, whose session holds the signed in user
-	 * @param form    {@code ids} as a JSON list, and {@code projectId}
-	 * @return the response: {@code success} as true when the change was saved
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("removeProjectUserPermissions")
+	@Operation(operationId = "removeProjectUserPermissions", summary = "Remove people from a project, as an admin", description = "Removes several people's permissions on a project. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthProjectRemoveUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The people were removed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The request is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response removeProjectUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSQLSanitizer(form.getFirst("projectId"));
 		return ResourceUtility.respondAsAdmin(request, "remove users from project " + projectId,
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-					List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
-					adminUtils.removeProjectUsers(logins, projectId);
+					Gson gson = new Gson();
+					List<String> ids = gson.fromJson(form.getFirst("ids"), List.class);
+					ids = WebUtility.inputSQLSanitizer(ids);
+					adminUtils.removeProjectUsers(ids, projectId);
 					return success();
 				});
 	}
 
 	/**
-	 * Builds the response body the endpoints here send when a change was saved.
-	 *
 	 * @return the body of a change that was made
 	 */
 	private static Map<String, Object> success() {
 		Map<String, Object> ret = new HashMap<String, Object>();
 		ret.put("success", true);
 		return ret;
-	}
-
-	/**
-	 * Lists the apps, agents and engines a project gives a permission to, in admin
-	 * mode.
-	 *
-	 * @param request   the request, whose session holds the admin
-	 * @param projectId the project
-	 * @return one entry for each app and engine, with its id, catalog type
-	 *         ({@code PROJECT} for an app or an agent), name and subtype, and its
-	 *         level and end date; 403 for a user who is not an admin
-	 */
-	@GET
-	@Produces("application/json")
-	@Path("getProjectDelegatedPermissions")
-	public Response getProjectDelegatedPermissions(@Context HttpServletRequest request,
-			@QueryParam("projectId") String projectId) {
-		String id = WebUtility.inputSanitizer(projectId);
-		return ResourceUtility.respondAsAdmin(request,
-				"list the apps and engines project " + id + " gives a permission to", SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getProjectDelegatedPermissions(id));
-	}
-
-	/**
-	 * Gives an app or an agent a permission on any project, or changes the one it
-	 * has, in admin mode. A project gives access to apps and agents only.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code granteeEngineId},
-	 *                {@code granteeEngineType} ({@code PROJECT}),
-	 *                {@code permission} (READ_ONLY or EDIT; missing or blank keeps
-	 *                the level the grantee has, and is refused when it has none)
-	 *                and {@code endDate} (optional, an ISO date and time with a
-	 *                zone; missing keeps the end date the grantee has, and blank
-	 *                removes it, so the access never ends)
-	 * @return 200 when the permission is saved, 400 with the reason when it cannot
-	 *         be, and 403 for a user who is not an admin
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("setProjectDelegatedPermission")
-	public Response setProjectDelegatedPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
-		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
-		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
-		String action = "set the access of " + granteeEngineType + " " + granteeEngineId + " to project " + projectId;
-		return ResourceUtility.respondAsAdmin(request, action, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
-			adminUtils.setProjectDelegatedPermission(granteeEngineId, granteeEngineType, projectId, level, user,
-					endDate);
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
-	}
-
-	/**
-	 * Takes away the permission a project gives an app, an agent or an engine, in
-	 * admin mode.
-	 *
-	 * @param request the request, whose session holds the admin
-	 * @param form    {@code projectId}, {@code granteeEngineId} and
-	 *                {@code granteeEngineType}
-	 * @return 200 when the permission is taken away, 400 with the reason when it
-	 *         cannot be, and 403 for a user who is not an admin
-	 */
-	@POST
-	@Produces("application/json")
-	@Path("removeProjectDelegatedPermission")
-	public Response removeProjectDelegatedPermission(@Context HttpServletRequest request,
-			MultivaluedMap<String, String> form) {
-		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
-		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
-		String granteeEngineType = WebUtility.inputSanitizer(form.getFirst("granteeEngineType"));
-		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to project "
-				+ projectId;
-		return ResourceUtility.respondAsAdmin(request, action, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-			adminUtils.removeProjectDelegatedPermission(granteeEngineId, granteeEngineType, projectId, user);
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("success", true);
-			return ret;
-		});
 	}
 
 }

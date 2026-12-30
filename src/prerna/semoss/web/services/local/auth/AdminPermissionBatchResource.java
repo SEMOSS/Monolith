@@ -27,6 +27,13 @@
  *******************************************************************************/
 package prerna.semoss.web.services.local.auth;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.GET;
@@ -36,11 +43,18 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
-import prerna.auth.access.DelegatedPermissionQuery;
 import prerna.auth.utils.EffectivePermissionUtils;
 import prerna.auth.utils.SecurityAccessPermissionBatchUtils;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.semoss.web.services.local.auth.PermissionBatchResourceSchemas.PermissionBatchBatchesRequest;
+import prerna.semoss.web.services.local.auth.PermissionBatchResourceSchemas.PermissionBatchEffectivePermissions;
+import prerna.semoss.web.services.local.auth.PermissionBatchResourceSchemas.PermissionBatchPermissionToCopy;
+import prerna.semoss.web.services.local.auth.PermissionBatchResourceSchemas.PermissionBatchPermissions;
+import prerna.semoss.web.services.local.auth.PermissionBatchResourceSchemas.PermissionBatchSaveResult;
+import prerna.semoss.web.services.local.auth.PermissionBatchResourceSchemas.PermissionBatchUsageLimitPath;
+import prerna.semoss.web.services.local.auth.PermissionBatchResourceSchemas.PermissionBatchValidation;
 import prerna.web.services.util.WebUtility;
 
 /**
@@ -57,15 +71,17 @@ public class AdminPermissionBatchResource {
 
 	/**
 	 * Validates batches without saving them.
-	 *
-	 * @param request the request, whose session holds the signed in admin; its form
-	 *                field {@code batches} is the batches as JSON
-	 * @return for each batch, its target and each change's index, whether it is
-	 *         allowed, and why not when it is not
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("/validatePermissionBatches")
+	@Operation(operationId = "validatePermissionBatches", summary = "Validate permission batches as an admin", description = "Checks every change of the batches in admin mode, where an admin can change any project, engine, insight or custom team whatever their own access, without saving anything.")
+	@RequestBody(required = true, content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = PermissionBatchBatchesRequest.class)))
+	@ApiResponse(responseCode = "200", description = "For each batch, its target and whether each change can be made", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = PermissionBatchValidation.class))))
+	@ApiResponse(responseCode = "400", description = "The batches are missing or not valid JSON", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response validatePermissionBatches(@Context HttpServletRequest request) {
 		String batches = request.getParameter("batches");
 		return ResourceUtility.respondAsAdmin(request, "validate a permission batch as an admin",
@@ -76,14 +92,17 @@ public class AdminPermissionBatchResource {
 	/**
 	 * Saves batches in one transaction, or none of them when any change cannot be
 	 * made.
-	 *
-	 * @param request the request, whose session holds the signed in admin; its form
-	 *                field {@code batches} is the batches as JSON
-	 * @return how many targets and changes were saved, or the reasons nothing was
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("/savePermissionBatches")
+	@Operation(operationId = "savePermissionBatches", summary = "Save permission batches as an admin", description = "Saves every batch in admin mode in one transaction, or none of them when any change cannot be made.")
+	@RequestBody(required = true, content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = PermissionBatchBatchesRequest.class)))
+	@ApiResponse(responseCode = "200", description = "How many targets and changes were saved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = PermissionBatchSaveResult.class)))
+	@ApiResponse(responseCode = "400", description = "The batches are not valid, or a change cannot be made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response savePermissionBatches(@Context HttpServletRequest request) {
 		String batches = request.getParameter("batches");
 		return ResourceUtility.respondAsAdmin(request, "save a permission batch as an admin",
@@ -92,57 +111,23 @@ public class AdminPermissionBatchResource {
 	}
 
 	/**
-	 * Every permission any engine or project gives an app, an agent or an engine,
-	 * in admin mode, each one changeable.
-	 *
-	 * @param request     the request, whose session holds the signed in admin
-	 * @param search      text the name or id of the target or grantee contains
-	 * @param targetKind  PROJECT or ENGINE, what gives the permission, or none for
-	 *                    either
-	 * @param targetType  the target's type: a project's type, such as SKILL, or an
-	 *                    engine's catalog type, such as MODEL
-	 * @param granteeKind PROJECT or ENGINE, what is given the permission, or none
-	 *                    for either
-	 * @param granteeType the grantee's type in the same way, such as WORKSPACE
-	 * @param limit       how many to return; none or 0 for all
-	 * @param offset      how many to skip
-	 * @return the page and how many match; 400 for a kind that is neither
-	 */
-	@GET
-	@Produces("application/json")
-	@Path("/getAllDelegatedPermissions")
-	public Response getAllDelegatedPermissions(@Context HttpServletRequest request, @QueryParam("search") String search,
-			@QueryParam("targetKind") String targetKind, @QueryParam("targetType") String targetType,
-			@QueryParam("granteeKind") String granteeKind, @QueryParam("granteeType") String granteeType,
-			@QueryParam("limit") int limit, @QueryParam("offset") int offset) {
-		String searchTerm = WebUtility.inputSanitizer(search);
-		String targetKindName = WebUtility.inputSanitizer(targetKind);
-		String target = WebUtility.inputSanitizer(targetType);
-		String granteeKindName = WebUtility.inputSanitizer(granteeKind);
-		String grantee = WebUtility.inputSanitizer(granteeType);
-		return ResourceUtility.respondAsAdmin(request, "list every permission engines and projects give as an admin",
-				SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> SecurityAccessPermissionBatchUtils.getAllDelegatedPermissions(adminUtils, user,
-						new DelegatedPermissionQuery(searchTerm, targetKindName, target, granteeKindName, grantee,
-								limit, offset)));
-	}
-
-	/**
 	 * Who can use a project or an engine now, or who is in or manages a custom
-	 * group. Each member of a group is returned with the date their membership
-	 * ends.
+	 * group.
 	 *
-	 * @param request      the request, whose session holds the signed in admin
-	 * @param resourceType PROJECT, ENGINE, TEAM or TEAM_MANAGERS
-	 * @param id           the id of the project, engine or custom group
-	 * @return the people, teams and grantees with their access, and what an admin
-	 *         may change
+	 * @param resourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
+	 *                     {@code TEAM_MANAGERS}
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("/getPermissions")
-	public Response getPermissions(@Context HttpServletRequest request, @QueryParam("resourceType") String resourceType,
-			@QueryParam("id") String id) {
+	@Operation(operationId = "getPermissions", summary = "Read who can use a target now, as an admin", description = "Who can use a project or an engine now, or who is in or manages a custom team, read in admin mode.")
+	@ApiResponse(responseCode = "200", description = "The people and teams with access, and what the admin may change", content = @Content(mediaType = "application/json", schema = @Schema(implementation = PermissionBatchPermissions.class)))
+	@ApiResponse(responseCode = "400", description = "The resource type or id is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getPermissions(@Context HttpServletRequest request, @Parameter(description = "The type of target: PROJECT, ENGINE, TEAM or TEAM_MANAGERS (PROJECT or ENGINE for effective permissions)", required = true) @QueryParam("resourceType") String resourceType,
+			@Parameter(description = "The project or engine id, or the custom team's name", required = true) @QueryParam("id") String id) {
 		String resource = WebUtility.inputSQLSanitizer(id);
 		return ResourceUtility.respondAsAdmin(request, "read the permissions on " + resource + " as an admin",
 				SecurityAdminUtils::getInstance, (user, adminUtils) -> SecurityAccessPermissionBatchUtils
@@ -151,26 +136,19 @@ public class AdminPermissionBatchResource {
 
 	/**
 	 * The people to copy from a project, engine or custom group into another.
-	 *
-	 * @param request            the request, whose session holds the signed in
-	 *                           admin
-	 * @param sourceResourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
-	 *                           {@code TEAM_MANAGERS}
-	 * @param sourceId           the id of the project, engine or custom group to
-	 *                           copy from
-	 * @param targetResourceType {@code PROJECT}, {@code ENGINE}, {@code TEAM} or
-	 *                           {@code TEAM_MANAGERS}
-	 * @param targetId           the id of the project, engine or custom group to
-	 *                           copy into
-	 * @return one row for each person, with their access on the source and on the
-	 *         target
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("/getPermissionsToCopy")
+	@Operation(operationId = "getPermissionsToCopy", summary = "Read the people to copy between targets, as an admin", description = "The people to copy from a project, engine or custom team into another, with the access each has on both, read in admin mode.")
+	@ApiResponse(responseCode = "200", description = "One row per person on the source", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = PermissionBatchPermissionToCopy.class))))
+	@ApiResponse(responseCode = "400", description = "A resource type or id is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getPermissionsToCopy(@Context HttpServletRequest request,
-			@QueryParam("sourceResourceType") String sourceResourceType, @QueryParam("sourceId") String sourceId,
-			@QueryParam("targetResourceType") String targetResourceType, @QueryParam("targetId") String targetId) {
+			@Parameter(description = "The type of source: PROJECT, ENGINE, TEAM or TEAM_MANAGERS", required = true) @QueryParam("sourceResourceType") String sourceResourceType, @Parameter(description = "The source's id", required = true) @QueryParam("sourceId") String sourceId,
+			@Parameter(description = "The type of target: PROJECT, ENGINE, TEAM or TEAM_MANAGERS", required = true) @QueryParam("targetResourceType") String targetResourceType, @Parameter(description = "The target's id", required = true) @QueryParam("targetId") String targetId) {
 		String source = WebUtility.inputSQLSanitizer(sourceId);
 		String target = WebUtility.inputSQLSanitizer(targetId);
 		return ResourceUtility.respondAsAdmin(request,
@@ -184,16 +162,19 @@ public class AdminPermissionBatchResource {
 	/**
 	 * Everyone who can use a project or an engine in the end, one row per person.
 	 *
-	 * @param request      the request, whose session holds the signed in admin
 	 * @param resourceType {@code PROJECT} or {@code ENGINE}
-	 * @param id           the id of the project or engine
-	 * @return one row for each person, with their access and where it comes from
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("/getEffectivePermissions")
+	@Operation(operationId = "getEffectivePermissions", summary = "Read who can use a project or engine in the end, as an admin", description = "Everyone who can use a project or an engine in the end, one row per person, read in admin mode.")
+	@ApiResponse(responseCode = "200", description = "The effective access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = PermissionBatchEffectivePermissions.class)))
+	@ApiResponse(responseCode = "400", description = "The resource type or id is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getEffectivePermissions(@Context HttpServletRequest request,
-			@QueryParam("resourceType") String resourceType, @QueryParam("id") String id) {
+			@Parameter(description = "The type of target: PROJECT, ENGINE, TEAM or TEAM_MANAGERS (PROJECT or ENGINE for effective permissions)", required = true) @QueryParam("resourceType") String resourceType, @Parameter(description = "The project or engine id, or the custom team's name", required = true) @QueryParam("id") String id) {
 		String resource = WebUtility.inputSQLSanitizer(id);
 		return ResourceUtility.respondAsAdmin(request, "read the effective permissions on " + resource + " as an admin",
 				SecurityAdminUtils::getInstance,
@@ -205,17 +186,21 @@ public class AdminPermissionBatchResource {
 	 * How usage limits apply to one person on a model, with every step's rules and
 	 * each team's total.
 	 *
-	 * @param request  the request, whose session holds the signed in admin
 	 * @param engineId the model
 	 * @param userId   the person
 	 * @param userType the person's login type, required
-	 * @return the path, with what each rule has used
 	 */
 	@GET
 	@Produces("application/json")
 	@Path("/getUsageLimitPath")
-	public Response getUsageLimitPath(@Context HttpServletRequest request, @QueryParam("engineId") String engineId,
-			@QueryParam("userId") String userId, @QueryParam("userType") String userType) {
+	@Operation(operationId = "getUsageLimitPath", summary = "Read how usage limits apply to a person on a model, as an admin", description = "How usage limits apply to any person on a model, with every step's rules and each team's total; no grant on the model is needed.")
+	@ApiResponse(responseCode = "200", description = "The person's usage limit path", content = @Content(mediaType = "application/json", schema = @Schema(implementation = PermissionBatchUsageLimitPath.class)))
+	@ApiResponse(responseCode = "400", description = "An input is missing, or the engine does not exist or is not a model", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getUsageLimitPath(@Context HttpServletRequest request, @Parameter(description = "The model's engine id", required = true) @QueryParam("engineId") String engineId,
+			@Parameter(description = "The person's user id", required = true) @QueryParam("userId") String userId, @Parameter(description = "The person's login type, such as NATIVE", required = true) @QueryParam("userType") String userType) {
 		String engine = WebUtility.inputSQLSanitizer(engineId);
 		String person = WebUtility.inputSQLSanitizer(userId);
 		String type = WebUtility.inputSQLSanitizer(userType);

@@ -33,14 +33,17 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.Executor;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
@@ -61,13 +64,28 @@ import prerna.auth.utils.SecurityUserAccessKeyUtils;
 import prerna.auth.utils.SecurityUserUtils;
 import prerna.auth.utils.UserRegistrationEmailService;
 import prerna.date.SemossDate;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.openapi.CommonSchemas.Success;
 import prerna.semoss.web.services.local.ResourceUtility;
-import prerna.theme.AdminThemeUtils;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserAccessKeyRow;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserChangePasswordRequest;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserCreateAccessKeyRequest;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserCreatedAccessKey;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserDeleteAccessKeyRequest;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserEditUserBody;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserEditUserForm;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserEditUserResult;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserPasswordResult;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserResetPasswordRequest;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserSetUserMetadataBody;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserSetUserMetadataForm;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserSetUserMetadataResult;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserSetupResetPasswordRequest;
+import prerna.semoss.web.services.local.auth.UserAuthorizationResourceSchemas.AuthUserSetupResetPasswordResult;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
-import prerna.util.Utility;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/user")
@@ -77,29 +95,6 @@ public class UserAuthorizationResource {
 	private static final Logger classLogger = LogManager.getLogger(UserAuthorizationResource.class);
 
 	private static final String RESET_PASSWORD = "/resetPassword/";
-	private static final Set<String> PASSWORD_RESET_TYPES = Set.of(AuthProvider.NATIVE.name(),
-			AuthProvider.LDAP.name(), AuthProvider.LINOTP.name());
-	private static final String RESET_REQUESTED_MESSAGE = "If an account with that email exists, a password reset link has been sent to it.";
-	private static final String DEFAULT_PRODUCT_NAME = "SEMOSS";
-	final Executor passwordResetSender;
-
-	/**
-	 * Creates the resource the way RESTEasy does, sending password reset emails on
-	 * virtual threads.
-	 */
-	public UserAuthorizationResource() {
-		this(task -> Thread.ofVirtual().name("password-reset-email").start(task));
-	}
-
-	/**
-	 * Creates the resource with the executor that stores the reset token and sends
-	 * the reset email once the request has answered.
-	 *
-	 * @param passwordResetSender runs each password reset email
-	 */
-	UserAuthorizationResource(Executor passwordResetSender) {
-		this.passwordResetSender = passwordResetSender;
-	}
 
 	/**
 	 * Edit user properties. The user information is passed in the request body as a
@@ -112,6 +107,15 @@ public class UserAuthorizationResource {
 	@Path("/editUser")
 	@Produces("application/json")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
+	@Operation(operationId = "editUser", summary = "Edit my user details", description = "Changes the signed in user's display name and email address, sent as a JSON body or as a JSON-encoded user form field, and echoes the details back.")
+	@RequestBody(required = true, content = {
+			@Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthUserEditUserForm.class)),
+			@Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserEditUserBody.class)) })
+	@ApiResponse(responseCode = "200", description = "The details sent, as saved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserEditUserResult.class)))
+	@ApiResponse(responseCode = "400", description = "The details cannot be read, or the email is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response editUser(@Context HttpServletRequest request) {
 		return ResourceUtility.respond(request, "edit their user details", user -> {
 			Map<String, Object> userInfo = null;
@@ -169,6 +173,9 @@ public class UserAuthorizationResource {
 	@Produces("application/json")
 	@Path("/deleteUser")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
+	@Operation(operationId = "deleteUser", summary = "Delete my user (not implemented)", description = "Not implemented: answers with no content for a signed in user and deletes nothing.")
+	@ApiResponse(responseCode = "204", description = "Nothing was done")
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response deleteUser(@Context HttpServletRequest request) {
 		User user = null;
 		try {
@@ -195,6 +202,15 @@ public class UserAuthorizationResource {
 	@Produces("application/json")
 	@Path("createUserAccessKey")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
+	@Operation(operationId = "createUserAccessKey", summary = "Create an access key", description = "Creates an access key for the signed in user's primary login, and returns its secret, which is shown only this once.")
+	@RequestBody(required = true, content = {
+			@Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthUserCreateAccessKeyRequest.class)),
+			@Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserCreateAccessKeyRequest.class)) })
+	@ApiResponse(responseCode = "200", description = "The new access key", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserCreatedAccessKey.class)))
+	@ApiResponse(responseCode = "400", description = "The name or description is too long, or the body cannot be read", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "Access keys are not allowed for the user's login", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response createUserAccessKey(@Context HttpServletRequest request) {
 		return ResourceUtility.respond(request, "create an access key", user -> {
 			AccessToken token = user.getPrimaryLoginToken();
@@ -253,6 +269,13 @@ public class UserAuthorizationResource {
 	@Produces("application/json")
 	@Path("deleteUserAccessKey")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
+	@Operation(operationId = "deleteUserAccessKey", summary = "Delete an access key", description = "Deletes one of the signed in user's access keys.")
+	@RequestBody(required = true, content = {
+			@Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthUserDeleteAccessKeyRequest.class)),
+			@Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserDeleteAccessKeyRequest.class)) })
+	@ApiResponse(responseCode = "200", description = "The key was deleted", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The key is missing or was not deleted ({success: false}), or the request failed", content = @Content(mediaType = "application/json", schema = @Schema(oneOf = { Success.class, ErrorMessage.class })))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response deleteUserAccessKey(@Context HttpServletRequest request) {
 		User user = null;
 		try {
@@ -323,33 +346,38 @@ public class UserAuthorizationResource {
 	@GET
 	@Path("/getUserAccessKeys")
 	@Produces("application/json")
+	@Operation(operationId = "getUserAccessKeys", summary = "List my access keys", description = "Lists the signed in user's access keys, without their secrets.")
+	@ApiResponse(responseCode = "200", description = "The access keys", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthUserAccessKeyRow.class))))
+	@ApiResponse(responseCode = "400", description = "The request could not be read", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getUserAccessKeys(@Context HttpServletRequest request) {
 		return ResourceUtility.respond(request, "list their access keys",
 				user -> SecurityUserAccessKeyUtils.getUserAccessKeyInfo(user.getPrimaryLoginToken()));
 	}
 
 	/**
-	 * Set up a password reset request for a user. When an account with the email
-	 * exists for the login type, it is emailed a link to this application's reset
-	 * page, built from the configured application URL; the request (a
-	 * caller-supplied URL or the Host header) never decides where the reset token
-	 * goes, and the subject comes from the active theme, not the caller. The answer
-	 * is the same whether or not the account exists, so the endpoint cannot be used
-	 * to find out which emails are registered. The token and the email are handled
-	 * on a background thread after the answer, so an existing account does not take
-	 * longer to answer than a missing one.
-	 *
+	 * Set up a password reset request for a user. This will send an email to the
+	 * user with a password reset link.
+	 * 
 	 * @param context The servlet context.
 	 * @param request The HTTP request.
-	 * @return 200 with the same message whether or not the account exists; 400 for
-	 *         a missing email or a login type that cannot reset passwords; 401 when
-	 *         only administrators may change passwords; 500 when no mail server is
-	 *         configured
+	 * @return A response indicating whether the password reset email was sent
+	 *         successfully.
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("/setupResetPassword")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
+	@Operation(operationId = "setupResetPassword", summary = "Send a password reset email", description = "Sends a password reset link to a user's email. Works without signing in.")
+	@RequestBody(required = true, content = {
+			@Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthUserSetupResetPasswordRequest.class)),
+			@Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserSetupResetPasswordRequest.class)) })
+	@ApiResponse(responseCode = "200", description = "The email was sent", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserSetupResetPasswordResult.class)))
+	@ApiResponse(responseCode = "400", description = "The JSON body cannot be read", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "Users may not change their password, or the user cannot reset it", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "The email could not be sent", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setupResetPassword(@Context ServletContext context, @Context HttpServletRequest request) {
 		// do we allow users to change their password?
 		try {
@@ -367,6 +395,8 @@ public class UserAuthorizationResource {
 
 		String email = null;
 		String type = null;
+		String resetEmailUrl = null;
+		String subject = null;
 
 		String contentType = request.getContentType();
 		if (contentType != null && contentType.startsWith("application/json")) {
@@ -381,6 +411,8 @@ public class UserAuthorizationResource {
 				JSONObject root = new JSONObject(jsonBuffer.toString());
 				email = root.has("email") ? root.getString("email") : null;
 				type = root.has("type") ? root.getString("type") : null;
+				resetEmailUrl = root.has("url") ? root.getString("url") : null;
+				subject = root.has("subject") ? root.getString("subject") : null;
 			} catch (IOException | org.json.JSONException e) {
 				classLogger.error("Failed to setup reset password.", e);
 				Map<String, String> errorMap = new HashMap<String, String>();
@@ -390,113 +422,47 @@ public class UserAuthorizationResource {
 		} else {
 			email = request.getParameter("email");
 			type = request.getParameter("type");
+			resetEmailUrl = request.getParameter("url");
+			subject = request.getParameter("subject");
 		}
 
 		email = WebUtility.inputSQLSanitizer(email);
 		type = WebUtility.inputSQLSanitizer(type);
+		resetEmailUrl = WebUtility.inputSQLSanitizer(resetEmailUrl);
+		subject = WebUtility.inputSQLSanitizer(subject);
 
-		if (email == null || (email = email.trim()).isEmpty()) {
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "An email is required to reset a password");
-			return WebUtility.getResponse(errorMap, 400);
-		}
-		if (type == null || !PASSWORD_RESET_TYPES.contains(type)) {
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Passwords can only be reset for NATIVE, LDAP and LINOTP logins");
-			return WebUtility.getResponse(errorMap, 400);
-		}
-		if (SocialPropertiesUtil.getInstance().getSmtpEngine() == null) {
-			classLogger.error("Cannot send password reset emails, no mail server is configured");
-			Map<String, String> errorMap = new HashMap<String, String>();
-			errorMap.put(Constants.ERROR_MESSAGE, "Password reset emails are not available on this server");
-			return WebUtility.getResponse(errorMap, 500);
-		}
-
-		if (!SecurityPasswordResetUtils.userEmailExists(email, type)) {
-			classLogger.info("Password reset requested for an email with no {} account", type);
-			return resetRequestedResponse();
-		}
-
-		String accountEmail = email;
-		String accountType = type;
-		passwordResetSender.execute(() -> sendResetEmail(accountEmail, accountType));
-		return resetRequestedResponse();
-	}
-
-	/**
-	 * Stores a reset token for an existing account and emails it the reset link.
-	 * It runs after the request has answered, so failures only reach the log; a
-	 * token whose email did not go out is deleted.
-	 *
-	 * @param email the account's email
-	 * @param type  the account's login type
-	 */
-	private static void sendResetEmail(String email, String type) {
 		String uniqueToken = null;
 		try {
 			uniqueToken = SecurityPasswordResetUtils.allowUserResetPassword(email, type);
-			String resetEmailUrl = Utility.getApplicationUrl() + RESET_PASSWORD + "index.html?token=" + uniqueToken;
-			if (UserRegistrationEmailService.getInstance().sendPasswordResetRequestEmail(email, resetEmailUrl,
-					resetEmailSubject())) {
-				classLogger.info("User has requested a password reset for email = {}", email);
-				return;
-			}
-			classLogger.error("Failed to send the password reset email for a {} account", type);
 		} catch (Exception e) {
-			classLogger.error("Failed to set up the password reset for a {} account", type, e);
+			classLogger.error("Failed to setup reset password.", e);
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorMap, 401);
 		}
-		if (uniqueToken != null) {
-			try {
-				SecurityPasswordResetUtils.deleteToken(uniqueToken);
-			} catch (RuntimeException e) {
-				classLogger.error("Failed to delete an unsent password reset token", e);
-			}
-		}
-	}
 
-	/**
-	 * Returns the one answer a password reset request gets, whether or not the
-	 * account exists and whether or not its email went out.
-	 *
-	 * @return 200 with {@link #RESET_REQUESTED_MESSAGE}
-	 */
-	private static Response resetRequestedResponse() {
+		if (resetEmailUrl == null || (resetEmailUrl = resetEmailUrl.trim()).isEmpty()) {
+			String fullUrl = WebUtility.cleanHttpResponse(request.getRequestURL().toString());
+			String contextPath = request.getContextPath();
+			resetEmailUrl = fullUrl.substring(0, fullUrl.indexOf(contextPath) + contextPath.length()) + RESET_PASSWORD
+					+ "index.html?token=" + uniqueToken;
+		} else {
+			resetEmailUrl += "?token=" + uniqueToken;
+		}
+
+		if (!UserRegistrationEmailService.getInstance().sendPasswordResetRequestEmail(email, resetEmailUrl, subject)) {
+			Map<String, String> errorMap = new HashMap<String, String>();
+			errorMap.put(Constants.ERROR_MESSAGE, "Error occurred sending email to " + email);
+			SecurityPasswordResetUtils.deleteToken(uniqueToken);
+			return WebUtility.getResponse(errorMap, 500);
+		}
+
+		classLogger.info("User has requested a password reset for email = {}", email);
+
 		Map<String, Object> retMap = new HashMap<>();
 		retMap.put("success", true);
-		retMap.put("message", RESET_REQUESTED_MESSAGE);
+		retMap.put("message", "Email has been sent to: " + email);
 		return WebUtility.getResponse(retMap, 200);
-	}
-
-	/**
-	 * Builds the subject of the password reset email from the active admin theme's
-	 * {@code client.brand.name}, the name the login page shows, so a caller cannot
-	 * choose the wording of an email the server sends to someone else.
-	 *
-	 * @return the subject, such as {@code SEMOSS Reset Password Request}
-	 */
-	private static String resetEmailSubject() {
-		String name = null;
-		if (AdminThemeUtils.getActiveAdminTheme() instanceof Map<?, ?> theme
-				&& theme.get("THEME_MAP") instanceof String themeMap) {
-			try {
-				Object parsed = new JSONTokener(themeMap).nextValue();
-				// some servers store the theme encoded twice, as a JSON string of JSON
-				if (parsed instanceof String encoded) {
-					parsed = new JSONTokener(encoded).nextValue();
-				}
-				if (parsed instanceof JSONObject json
-						&& json.optQuery("/client/brand/name") instanceof String brandName) {
-					name = brandName;
-				}
-			} catch (org.json.JSONException e) {
-				classLogger.warn("The active admin theme map is not valid JSON", e);
-			}
-		}
-		// whitespace runs, line breaks included, become single spaces in a mail header
-		if (name == null || (name = name.replaceAll("\\s+", " ").trim()).isEmpty()) {
-			name = DEFAULT_PRODUCT_NAME;
-		}
-		return name + " Reset Password Request";
 	}
 
 	/**
@@ -510,6 +476,13 @@ public class UserAuthorizationResource {
 	@Produces("application/json")
 	@Path("/resetPassword")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
+	@Operation(operationId = "resetPassword", summary = "Reset a password with a reset token", description = "Sets a new password with the token from a password reset email, and sends a confirmation email. Works without signing in.")
+	@RequestBody(required = true, content = {
+			@Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthUserResetPasswordRequest.class)),
+			@Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserResetPasswordRequest.class)) })
+	@ApiResponse(responseCode = "200", description = "The password was reset", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserPasswordResult.class)))
+	@ApiResponse(responseCode = "400", description = "The JSON body cannot be read", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "Users may not change their password, or the token or password is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response resetPassword(@Context ServletContext context, @Context HttpServletRequest request) {
 		// do we allow users to change their password?
 		try {
@@ -597,6 +570,15 @@ public class UserAuthorizationResource {
 	@POST
 	@Path("setUserMetadata")
 	@Produces("application/json")
+	@Operation(operationId = "setUserMetadata", summary = "Set my user metadata", description = "Sets one metadata key on the signed in user to a value or a list of values.")
+	@RequestBody(required = true, content = {
+			@Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthUserSetUserMetadataForm.class)),
+			@Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserSetUserMetadataBody.class)) })
+	@ApiResponse(responseCode = "200", description = "The metadata was set", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserSetUserMetadataResult.class)))
+	@ApiResponse(responseCode = "400", description = "metaKey or metaValue is missing, or the body cannot be read", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error; also carries techErrorMessage", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setUserMetadata(@Context HttpServletRequest request) {
 		return ResourceUtility.respond(request, "set their user metadata", user -> {
 			String metaKey = null;
@@ -656,6 +638,13 @@ public class UserAuthorizationResource {
 	@Produces("application/json")
 	@Consumes({ "application/json", "application/x-www-form-urlencoded" })
 	@Path("/changePassword")
+	@Operation(operationId = "changePassword", summary = "Change my password", description = "Changes the signed in user's password after checking the current one. NATIVE logins only.")
+	@RequestBody(required = true, content = {
+			@Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthUserChangePasswordRequest.class)),
+			@Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserChangePasswordRequest.class)) })
+	@ApiResponse(responseCode = "200", description = "The password was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthUserPasswordResult.class)))
+	@ApiResponse(responseCode = "400", description = "A JSON body is missing a field ({success: false}) or cannot be read", content = @Content(mediaType = "application/json", schema = @Schema(oneOf = { AuthUserPasswordResult.class, ErrorMessage.class })))
+	@ApiResponse(responseCode = "401", description = "The current password is wrong or the new one not valid ({success: false}), or there is no signed in NATIVE user or the change failed", content = @Content(mediaType = "application/json", schema = @Schema(oneOf = { AuthUserPasswordResult.class, ErrorMessage.class })))
 	public Response changePassword(@Context ServletContext context, @Context HttpServletRequest request) {
 		User user = null;
 		String userId = null;

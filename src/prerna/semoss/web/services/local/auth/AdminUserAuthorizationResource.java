@@ -29,7 +29,6 @@ package prerna.semoss.web.services.local.auth;
 
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -37,6 +36,13 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.GET;
@@ -54,9 +60,17 @@ import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityModelUsageLimitUtils;
 import prerna.auth.utils.SecurityUpdateUtils;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.openapi.CommonSchemas.Success;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResourceSchemas.AdminUserDeleteUserRequest;
+import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResourceSchemas.AdminUserEditUserRequest;
+import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResourceSchemas.AdminUserGetAllAPIUsersRow;
+import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResourceSchemas.AdminUserGetAllUsersRow;
+import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResourceSchemas.AdminUserRegisterUserRequest;
+import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResourceSchemas.AdminUserSetUserLockedRequest;
+import prerna.semoss.web.services.local.auth.AdminUserAuthorizationResourceSchemas.AdminUserSetUserPublisherRequest;
 import prerna.util.Constants;
-import prerna.util.ValueUtils;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/admin/user")
@@ -69,12 +83,13 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	 * empty for no limit defined
 	 */
 	private static final String MODEL_USAGE_LIMIT = "modelUsageLimit";
-	private static final String USER_ID_REQUIRED = "The user id ('userId') cannot be null or empty";
-	private static final String TYPE_REQUIRED = "The login type ('type') cannot be null or empty";
 
 	@GET
 	@Path("/isAdminUser")
 	@Produces("application/json")
+	@Operation(operationId = "isAdminUser", summary = "Check whether the signed in user is an admin", description = "Returns true when the signed in user is an admin.")
+	@ApiResponse(responseCode = "200", description = "Whether the user is an admin", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "True for an admin")))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response isAdminUser(@Context HttpServletRequest request) {
 		User user = null;
 		try {
@@ -90,9 +105,7 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	}
 
 	/**
-	 * Registers a person, with the signed in admin recorded as the account's
-	 * creator. A native person needs an initial {@code password} that meets the
-	 * password requirements. Their all-models default is sent as
+	 * Registers a person. Their all-models default is sent as
 	 * {@code modelUsageLimit} (JSON, empty or left out for no limit defined).
 	 *
 	 * @param request the request
@@ -102,13 +115,34 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@POST
 	@Path("/registerUser")
 	@Produces("application/json")
+	@Operation(operationId = "registerUser", summary = "Register a user", description = "Registers a person, with their all-models default usage limit. Admins only.")
+	@RequestBody(required = true, content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AdminUserRegisterUserRequest.class)))
+	@ApiResponse(responseCode = "200", description = "Whether the user was registered", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "True when the user was registered")))
+	@ApiResponse(responseCode = "400", description = "The user is not an admin, or an input is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the email, phone or password is not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response registerUser(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
-		String newUserId = form.getFirst("userId");
-		return ResourceUtility.respondAsAdmin(request, "register user " + newUserId, user -> {
+		User user = null;
+		try {
+			user = ResourceUtility.getUser(request);
+		} catch (IllegalAccessException e) {
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, "User session is invalid");
+			return WebUtility.getResponse(errorMap, 401);
+		}
+		Map<String, String> errorRet = new HashMap<>();
+		if (!SecurityAdminUtils.userIsAdmin(user)) {
+			errorRet.put(Constants.ERROR_MESSAGE, "The user doesn't have the permissions to perform this action.");
+			return WebUtility.getResponse(errorRet, 400);
+		}
+
+		boolean success = false;
+		try {
+			String newUserId = form.getFirst("userId");
 			if (newUserId == null || newUserId.isEmpty()) {
 				throw new IllegalArgumentException("The user id cannot be null or empty");
 			}
-			String type = requireLoginType(WebUtility.inputSanitizer(form.getFirst("type")));
+			String type = WebUtility.inputSanitizer(form.getFirst("type"));
 			String name = WebUtility.inputSQLSanitizer(form.getFirst("name"));
 			String email = WebUtility.inputSQLSanitizer(form.getFirst("email"));
 			String phone = WebUtility.inputSanitizer(request.getParameter("phone"));
@@ -120,22 +154,48 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 			String password = WebUtility.inputSQLSanitizer(form.getFirst("password"));
 			ModelUsageLimit modelUsageLimit = SecurityModelUsageLimitUtils.readJson(form.getFirst(MODEL_USAGE_LIMIT));
 
-			// each check throws an IllegalArgumentException, answered with 400
+			// validate email & password
 			if (email != null && !email.isEmpty()) {
-				AbstractSecurityUtils.validEmail(email, true);
+				try {
+					AbstractSecurityUtils.validEmail(email, true);
+				} catch (Exception e) {
+					Map<String, String> errorMap = new HashMap<>();
+					errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+					return WebUtility.getResponse(errorMap, 401);
+				}
 			}
 			if (phone != null && !phone.isEmpty()) {
-				phone = AbstractSecurityUtils.formatPhone(phone);
+				try {
+					phone = AbstractSecurityUtils.formatPhone(phone);
+				} catch (Exception e) {
+					Map<String, String> errorMap = new HashMap<>();
+					errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+					return WebUtility.getResponse(errorMap, 401);
+				}
 			}
-			// A native user signs in with the initial password set here, so it is
-			// required; other login types sign in with their provider and keep no password
-			if (AuthProvider.NATIVE.getLabel().equals(type)) {
-				AbstractSecurityUtils.validPassword(newUserId, AuthProvider.NATIVE, password);
+			// password is only defined if native type
+			if (password != null && !password.isEmpty()) {
+				try {
+					AbstractSecurityUtils.validPassword(newUserId, AuthProvider.NATIVE, password);
+				} catch (Exception e) {
+					Map<String, String> errorMap = new HashMap<>();
+					errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
+					return WebUtility.getResponse(errorMap, 401);
+				}
 			}
 
-			return SecurityUpdateUtils.registerUser(user, newUserId, name, email, password, type, phone, phoneExtension,
+			success = SecurityUpdateUtils.registerUser(newUserId, name, email, password, type, phone, phoneExtension,
 					countryCode, newUserAdmin, publisher, exporter, modelUsageLimit);
-		});
+		} catch (IllegalArgumentException e) {
+			classLogger.error("Failed to register user.", e);
+			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
+			return WebUtility.getResponse(errorRet, 400);
+		} catch (Exception e) {
+			classLogger.error("Failed to register user.", e);
+			errorRet.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
+			return WebUtility.getResponse(errorRet, 500);
+		}
+		return WebUtility.getResponse(success, 200);
 	}
 
 	/**
@@ -148,6 +208,11 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@POST
 	@Path("/setUserPublisher")
 	@Produces("application/json")
+	@Operation(operationId = "setUserPublisher", summary = "Set whether a user may publish", description = "Gives or takes away a user's publisher rights. Admins only.")
+	@RequestBody(required = true, content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AdminUserSetUserPublisherRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The change failed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setUserPublisher(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -162,12 +227,10 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		}
 
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String type = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(form.getFirst("type")));
 		boolean isPublisher = Boolean.parseBoolean(form.getFirst("isPublisher"));
 
 		try {
-			adminUtils.setUserPublisher(ValueUtils.requireNonBlank(userId, USER_ID_REQUIRED),
-					ValueUtils.requireNonBlank(type, TYPE_REQUIRED), isPublisher);
+			adminUtils.setUserPublisher(userId, isPublisher);
 		} catch (Exception e) {
 			classLogger.error("Failed to update user publisher.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -190,6 +253,11 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@POST
 	@Path("/setUserLocked")
 	@Produces("application/json")
+	@Operation(operationId = "setUserLocked", summary = "Lock or unlock a user", description = "Locks or unlocks a user's account. Admins only.")
+	@RequestBody(required = true, content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AdminUserSetUserLockedRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The change was made", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The change failed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setUserLocked(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -204,12 +272,11 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		}
 
 		String userId = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String type = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(form.getFirst("type")));
+		String type = WebUtility.inputSQLSanitizer(form.getFirst("type"));
 		boolean isLocked = Boolean.parseBoolean(form.getFirst("isLocked"));
 
 		try {
-			adminUtils.setUserLock(ValueUtils.requireNonBlank(userId, USER_ID_REQUIRED),
-					ValueUtils.requireNonBlank(type, TYPE_REQUIRED), isLocked);
+			adminUtils.setUserLock(userId, type, isLocked);
 		} catch (Exception e) {
 			classLogger.error("Failed to update user locked.", e);
 			Map<String, String> errorMap = new HashMap<String, String>();
@@ -234,6 +301,11 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@POST
 	@Path("/editUser")
 	@Produces("application/json")
+	@Operation(operationId = "editUser", summary = "Edit a user", description = "Edits any user's details, rights and all-models default usage limit. The last admin cannot lose admin rights. Admins only.")
+	@RequestBody(required = true, content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AdminUserEditUserRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The user was edited", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "Always true")))
+	@ApiResponse(responseCode = "400", description = "The edit is not valid or failed, or would remove the last admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response editUser(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -301,6 +373,11 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@POST
 	@Path("/deleteUser")
 	@Produces("application/json")
+	@Operation(operationId = "deleteUser", summary = "Delete a user", description = "Deletes a user. The last admin cannot be deleted. Admins only.")
+	@RequestBody(required = true, content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AdminUserDeleteUserRequest.class)))
+	@ApiResponse(responseCode = "200", description = "Whether the user was deleted", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "True when the user was deleted")))
+	@ApiResponse(responseCode = "400", description = "The user is the last admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response deleteUser(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -315,13 +392,7 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		}
 
 		String userIdToDelete = WebUtility.inputSQLSanitizer(form.getFirst("userId"));
-		String userTypeToDelete = AuthProvider.getProviderLabel(WebUtility.inputSQLSanitizer(form.getFirst("type")));
-		if (userIdToDelete == null || userIdToDelete.isBlank() || userTypeToDelete == null
-				|| userTypeToDelete.isBlank()) {
-			// a user is an id and a login type; without the type, the last-admin check
-			// below would look for a user that does not exist
-			return ResourceUtility.errorResponse("The user id ('userId') and login type ('type') are required", 400);
-		}
+		String userTypeToDelete = WebUtility.inputSQLSanitizer(form.getFirst("type"));
 
 		boolean isDeletedUserAdmin = adminUtils.userIsAdmin(userIdToDelete, userTypeToDelete);
 		if (isDeletedUserAdmin) {
@@ -342,31 +413,14 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 		return WebUtility.getResponse(success, 200);
 	}
 
-	/**
-	 * Returns the label of a login type a request sends, such as NATIVE for
-	 * "native" or MICROSOFT for "ms". Any provider SEMOSS has is accepted, whether
-	 * or not its login is turned on here.
-	 *
-	 * @param type the login type the request sends
-	 * @return the provider's label
-	 * @throws IllegalArgumentException when the type is missing or names no
-	 *                                  provider
-	 */
-	private static String requireLoginType(String type) {
-		String sent = ValueUtils.requireNonBlank(type, TYPE_REQUIRED);
-		AuthProvider provider = AuthProvider.getSocialPropKeysToEnum().get(sent.trim().toLowerCase(Locale.ROOT));
-		if (provider == null) {
-			throw new IllegalArgumentException(
-					"The login type ('type') is not a known login type. Received value = " + sent);
-		}
-		return provider.getLabel();
-	}
-
 	@GET
 	@Path("/getAllUsers")
 	@Produces("application/json")
-	public Response getAllUsers(@Context HttpServletRequest request, @QueryParam("filterWord") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
+	@Operation(operationId = "getAllUsers", summary = "List users", description = "Lists a page of every user, sorted by name and type, with their all-models default usage limit. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The users", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AdminUserGetAllUsersRow.class))))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getAllUsers(@Context HttpServletRequest request, @Parameter(description = "Matches the user id, name, user name or email") @QueryParam("filterWord") String searchTerm,
+			@Parameter(description = "How many users to return; 0 or left out for all") @QueryParam("limit") long limit, @Parameter(description = "How many users to skip") @QueryParam("offset") long offset) {
 		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -387,7 +441,10 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@GET
 	@Path("/getNumUsers")
 	@Produces("application/json")
-	public Response getNumUsers(@Context HttpServletRequest request, @QueryParam("filterWord") String searchTerm) {
+	@Operation(operationId = "getNumUsers", summary = "Count users", description = "Counts the users matching a search term. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The number of users", content = @Content(mediaType = "application/json", schema = @Schema(types = "integer", format = "int64", description = "The number of users")))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getNumUsers(@Context HttpServletRequest request, @Parameter(description = "Matches the user id, name, user name or email") @QueryParam("filterWord") String searchTerm) {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
 		try {
@@ -407,8 +464,11 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@GET
 	@Path("/getAllAPIUsers")
 	@Produces("application/json")
-	public Response getAllAPIUsers(@Context HttpServletRequest request, @QueryParam("filterWord") String searchTerm,
-			@QueryParam("limit") long limit, @QueryParam("offset") long offset) {
+	@Operation(operationId = "getAllAPIUsers", summary = "List API users", description = "Lists a page of the API_USER accounts, sorted by name, with their all-models default usage limit. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The API users", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AdminUserGetAllAPIUsersRow.class))))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getAllAPIUsers(@Context HttpServletRequest request, @Parameter(description = "Matches the user id, name, user name or email") @QueryParam("filterWord") String searchTerm,
+			@Parameter(description = "How many users to return; 0 or left out for all") @QueryParam("limit") long limit, @Parameter(description = "How many users to skip") @QueryParam("offset") long offset) {
 		searchTerm = WebUtility.inputSQLSanitizer(searchTerm);
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
@@ -429,7 +489,10 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 	@GET
 	@Path("/getNumAPIUsers")
 	@Produces("application/json")
-	public Response getNumAPIUsers(@Context HttpServletRequest request, @QueryParam("filterWord") String searchTerm) {
+	@Operation(operationId = "getNumAPIUsers", summary = "Count API users", description = "Counts the API_USER accounts matching a search term. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The number of API users", content = @Content(mediaType = "application/json", schema = @Schema(types = "integer", format = "int64", description = "The number of API users")))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getNumAPIUsers(@Context HttpServletRequest request, @Parameter(description = "Matches the user id, name, user name or email") @QueryParam("filterWord") String searchTerm) {
 		SecurityAdminUtils adminUtils = null;
 		User user = null;
 		try {
@@ -444,45 +507,6 @@ public class AdminUserAuthorizationResource extends AbstractAdminResource {
 
 		Long ret = adminUtils.getNumAPIUsers(searchTerm);
 		return WebUtility.getResponse(ret, 200);
-	}
-
-	/**
-	 * What a person can use now, and how they get through each dependency link, as
-	 * {@link SecurityAdminUtils#getUserCatalogAccess} reads it: every engine and
-	 * project they can use, with their level on each and where it comes from (their
-	 * own grant, a custom team's grant, or the item being public), and every link
-	 * their calls reach from those, with whether they can use its dependency
-	 * themselves, reach it through delegated permissions on every path, or reach it
-	 * on a path that nothing covers. Grants and team memberships that have ended do
-	 * not count.
-	 *
-	 * @param request  the request, whose session holds the admin
-	 * @param userId   the person's login id
-	 * @param userType the login's type, such as {@code NATIVE}; without it the id
-	 *                 alone is matched
-	 * @return {@code userId}, {@code userType}, {@code access}, a row for each
-	 *         engine and then each project, {@code links}, a row for each link
-	 *         reached, and {@code reachedIds}, the engines and projects reached
-	 *         only through delegated permissions; 400 without a user id, and 403
-	 *         for a user who is not an admin
-	 */
-	@GET
-	@Path("/getUserCatalogAccess")
-	@Produces("application/json")
-	public Response getUserCatalogAccess(@Context HttpServletRequest request, @QueryParam("userId") String userId,
-			@QueryParam("userType") String userType) {
-		String sentUserId = WebUtility.inputSQLSanitizer(userId);
-		String sentUserType = ValueUtils.trimToNull(WebUtility.inputSanitizer(userType));
-		return ResourceUtility.respondAsAdmin(request, "read the catalog access of user " + sentUserId, user -> {
-			String id = ValueUtils.requireNonBlank(sentUserId, USER_ID_REQUIRED);
-			Map<String, Object> ret = new HashMap<>();
-			ret.put("userId", id);
-			ret.put("userType", sentUserType);
-			// The person's access, the links their calls reach and how they get through
-			// each, and what they reach only through delegated permissions
-			ret.putAll(SecurityAdminUtils.getUserCatalogAccess(id, sentUserType));
-			return ret;
-		});
 	}
 
 }

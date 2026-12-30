@@ -49,13 +49,8 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.semoss.web.services.local.ResourceUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.web.services.util.WebUtility;
 
-/**
- * Sends everyone to the admin setup page until the first admin is set. The
- * first user to sign in is otherwise an ordinary user, which leaves the
- * application without an admin. A login that does not go through this filter
- * asks {@link #needsInitialAdmin()} before it signs anyone in.
- */
 public class NoUserExistsFilter implements Filter {
 
 	private static final Logger classLogger = LogManager.getLogger(NoUserExistsFilter.class);
@@ -63,61 +58,54 @@ public class NoUserExistsFilter implements Filter {
 	private static final String SMSS_INITIAL_ADMIN = "SMSS_INITIAL_ADMIN";
 	private static final String SET_ADMIN_HTML = "/setAdmin/";
 
-	private static volatile boolean userDefined = false;
+	private static boolean userDefined = false;
 
 	@Override
 	public void doFilter(ServletRequest arg0, ServletResponse arg1, FilterChain arg2)
 			throws IOException, ServletException {
-		if (!ResourceUtility.canAccessWithoutUsers((HttpServletRequest) arg0) && needsInitialAdmin()) {
-			// the UI reads where to go from the header
-			String redirectUrl = getAdminSetupUrl();
-			((HttpServletResponse) arg1).setHeader("redirect", redirectUrl);
-			((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + redirectUrl);
-			return;
+		// i do not want to run this query for every single call
+		// just gets annoying
+		if (!NoUserExistsFilter.userDefined) {
+			// this will be the full path of the request
+			// like http://localhost:8080/Monolith_Dev/api/engine/runPixel
+			String fullUrl = WebUtility.cleanHttpResponse(((HttpServletRequest) arg0).getRequestURL().toString());
+			if (!ResourceUtility.canAccessWithoutUsers(fullUrl)) {
+				boolean hasUser = hasUser();
+				// no users at all registered, we need to send to the admin page
+				if (!hasUser) {
+					if (System.getenv(SMSS_INITIAL_ADMIN) != null) {
+						// set initial admin id via env
+						setInitialAdminViaEnv(((HttpServletRequest) arg0));
+					} else {
+						// we redirect to the index.html page where we have pushed the admin page
+						String redirectUrl = Utility.getApplicationUrl() + SET_ADMIN_HTML;
+						((HttpServletResponse) arg1).setHeader("redirect", redirectUrl);
+						((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + redirectUrl);
+						return;
+					}
+				} else {
+					// set boolean so we dont keep querying all the time
+					NoUserExistsFilter.userDefined = true;
+				}
+			}
 		}
 
 		arg2.doFilter(arg0, arg1);
 	}
 
 	/**
-	 * Whether the first admin still has to be set, in which case nobody can sign in
-	 * yet and the browser belongs on {@link #getAdminSetupUrl()}. An admin named by
-	 * the SMSS_INITIAL_ADMIN environment variable is registered here.
-	 *
-	 * @return true while there is no user and no admin to register
+	 * Check again that initial user does not exist and create from env
 	 */
-	public static boolean needsInitialAdmin() {
-		// the answer is kept once a user exists, so it is not queried on every call
-		if (NoUserExistsFilter.userDefined) {
-			return false;
-		}
-		if (!hasUser()) {
-			if (System.getenv(SMSS_INITIAL_ADMIN) == null) {
-				return true;
-			}
-			setInitialAdminViaEnv();
-		}
-		NoUserExistsFilter.userDefined = true;
-		return false;
-	}
-
-	/**
-	 * Gets the page where the first admin is set.
-	 *
-	 * @return the page's full URL
-	 */
-	public static String getAdminSetupUrl() {
-		return Utility.getApplicationUrl() + SET_ADMIN_HTML;
-	}
-
-	/**
-	 * Registers the admin the SMSS_INITIAL_ADMIN environment variable names, unless
-	 * a user was created in the meantime.
-	 */
-	private static synchronized void setInitialAdminViaEnv() {
-		if (!hasUser()) {
-			SecurityUpdateUtils.registerInitialAdmin(System.getenv(SMSS_INITIAL_ADMIN));
+	private synchronized void setInitialAdminViaEnv(HttpServletRequest request) {
+		boolean hasUser = hasUser();
+		if (!hasUser) {
+			// if there a env var for initial admin
+			// set the admin so we are done
+			String id = System.getenv(SMSS_INITIAL_ADMIN);
+			SecurityUpdateUtils.registerUser(id, null, null, null, null, null, null, null, true, true, true, null);
 			classLogger.info("The initial admin has been defined via an environment variable");
+			// set boolean so we dont keep querying all the time
+			NoUserExistsFilter.userDefined = true;
 		}
 	}
 

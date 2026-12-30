@@ -49,15 +49,15 @@ import prerna.semoss.web.github.GitHubService;
 @ApplicationPath("/github")
 public class GitHubApplication extends Application {
 
-	private Set<Class<?>> classes = new HashSet<>();
+	private Set<Object> singletons = new HashSet<Object>();
 
 	public GitHubApplication() {
-		classes.add(GitHubService.class);
-		classes.add(AdminGitHubService.class);
+		singletons.add(new GitHubService());
+		singletons.add(new AdminGitHubService());
 	}
 
 	@Override
-	public Set<Class<?>> getClasses() {
-		return classes;
+	public Set<Object> getSingletons() {
+		return singletons;
 	}
 }

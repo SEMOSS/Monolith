@@ -165,6 +165,7 @@ services:
   db:
     image: postgres:18
     container_name: postgres
+    restart: always
     environment:
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mylocalfipspassword
@@ -212,6 +213,7 @@ services:
   redis:
     image: redis:7
     container_name: redis
+    restart: always
     ports:
       - "6379:6379"
     volumes:
@@ -229,6 +231,7 @@ services:
   redis-ui:
     image: redis/redisinsight:latest
     container_name: redis-ui
+    restart: always
     ports:
       - "5540:5540"
     depends_on:

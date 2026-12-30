@@ -67,6 +67,14 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.NewCookie;
 import jakarta.ws.rs.core.Response;
+import io.swagger.v3.oas.annotations.Hidden;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.SyncUserAssetsThread;
@@ -85,7 +93,29 @@ import prerna.io.connector.salesforce.SalesforceTokenFiller;
 import prerna.io.connector.servicenow.ServiceNowTokenFiller;
 import prerna.security.HttpHelperUtility;
 import prerna.security.PKCEUtil;
-import prerna.semoss.web.services.saml.SamlSingleLogout;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.openapi.CommonSchemas.Success;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthChangeADPasswordRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthChangeADPasswordResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthCreateAPIUserRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthCreateAPIUserResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthCreateUserRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthCreateUserResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthGetAllLoginPropertiesResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLoginLDAPFailure;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLoginLDAPRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLoginLDAPResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLoginLinOTPRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLoginLinOTPResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLoginRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLoginResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthLogoutFailure;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthModifyAllLoginPropertiesRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthModifyLoginPropertiesRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthResetLinOTPFailCounterRequest;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthResetLinOTPFailCounterResult;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthUserinfoProfile;
+import prerna.semoss.web.services.local.UserResourceSchemas.AuthWhoamiResult;
 import prerna.usertracking.AuditErrorCode;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
@@ -99,8 +129,7 @@ import prerna.util.ldap.LDAPPasswordChangeRequiredException;
 import prerna.util.linotp.LinOTPResponse;
 import prerna.util.linotp.LinOTPUtil;
 import prerna.web.conf.DBLoader;
-import prerna.web.services.util.LogoutUtility;
-import prerna.web.services.util.RedirectUtility;
+import prerna.web.conf.UserSessionLoader;
 import prerna.web.services.util.WebUtility;
 import waffle.servlet.WindowsPrincipal;
 
@@ -146,12 +175,6 @@ public class UserResource {
 	private static final String PKCE_VERIFIER_ATTR = "pkce_code_verifier";
 
 	/**
-	 * Session attribute holding the OAuth state between authorize and callback, so
-	 * a callback is accepted only for a login this session started.
-	 */
-	private static final String OAUTH_STATE_ATTR = "oauth_state";
-
-	/**
 	 * Returns the active login providers for the current session user.
 	 *
 	 * @param request inbound HTTP request
@@ -159,6 +182,8 @@ public class UserResource {
 	 */
 	@GET
 	@Path("/logins")
+	@Operation(operationId = "logins", summary = "List the session's logins", description = "Returns the account name of each login the session holds, keyed by provider in upper case; empty when signed out.")
+	@ApiResponse(responseCode = "200", description = "The session's logins", content = @Content(mediaType = "application/json", schema = @Schema(types = "object", description = "The account name of each login, keyed by provider in upper case, such as NATIVE or MICROSOFT", additionalPropertiesSchema = String.class)))
 	public Response getAllLogins(@Context HttpServletRequest request) {
 		List<NewCookie> newCookies = new ArrayList<>();
 		HttpSession session = request.getSession(false);
@@ -168,7 +193,13 @@ public class UserResource {
 		}
 
 		if (semossUser == null) {
-			WebUtility.dropSessionWithoutUser(request, newCookies);
+			// not authenticated
+			// remove any cookies we shouldn't have
+			WebUtility.expireSessionCookies(request, newCookies);
+
+			if (session != null && (session.isNew() || request.isRequestedSessionIdValid())) {
+				session.invalidate();
+			}
 		}
 
 		Map<String, String> retMap = User.getLoginNames(semossUser);
@@ -177,12 +208,6 @@ public class UserResource {
 
 	/**
 	 * Logs a user out of one provider or all providers in the current session.
-	 *
-	 * <p>
-	 * A user who is out of all of them can have a page to go to other than the
-	 * login page, such as the identity provider of a SAML login, which signs them
-	 * out there. The browser is sent to it, or finds it as {@code redirectUrl} in
-	 * the payload when {@code disableRedirect} is true.
 	 *
 	 * @param provider        provider name or {@code ALL}
 	 * @param disableRedirect when true, do not send a redirect response
@@ -194,8 +219,13 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/logout/{provider}")
-	public Response logout(@PathParam("provider") String provider,
-			@QueryParam("disableRedirect") boolean disableRedirect, @Context HttpServletRequest request,
+	@Operation(operationId = "logoutOfProvider", summary = "Sign out of a provider", description = "Signs the session out of one provider, or of every provider with ALL. Signing out of the last login ends the session, and redirects unless disableRedirect is true.")
+	@ApiResponse(responseCode = "200", description = "Whether a login was removed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "302", description = "The session ended and disableRedirect was not true: redirects to the logout or login page")
+	@ApiResponse(responseCode = "400", description = "The session has no user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthLogoutFailure.class)))
+	public Response logout(
+			@Parameter(description = "The provider to sign out of, such as MICROSOFT, or ALL for every provider") @PathParam("provider") String provider,
+			@Parameter(description = "True to answer with JSON instead of redirecting when the session ends") @QueryParam("disableRedirect") boolean disableRedirect, @Context HttpServletRequest request,
 			@Context HttpServletResponse response) throws IOException {
 		boolean noUser = false;
 		boolean removed = false;
@@ -214,72 +244,71 @@ public class UserResource {
 		// log the user logout
 		classLogger.info("User is logging out of provider {}", provider);
 		provider = WebUtility.inputSanitizer(provider);
-		// ALL ends the whole session. A single provider drops only that login,
-		// and the session ends with it only when it was the last one
 		if (provider.equalsIgnoreCase("ALL")) {
 			removed = true;
 			noUser = true;
 		} else {
 			AuthProvider token = AuthProvider.valueOf(provider.toUpperCase());
-			// the asset project this login used in this session, if it used one
-			String assetProjectId = thisUser.getAssetEngineMap().get(token);
+			String assetEngineId = null;
+
+			// TODO: what does this part do?
+			// TODO: feel like when logout need to adjust the asset id
+			if (thisUser.getLogins().size() == 1) {
+				thisUser.getAssetProjectId(token);
+			}
 			removed = thisUser.dropAccessToken(token);
 			if (thisUser.getLogins().isEmpty()) {
-				// ending the session backs up every asset
-				// project (UserSessionLoader.sessionDestroyed)
 				noUser = true;
 			} else {
-				WebUtility.setSessionUser(request.getSession(), thisUser);
-				// the session goes on with the other logins,
-				// so back up this login's project now
-				if (assetProjectId != null) {
-					Thread.ofVirtual().start(new SyncUserAssetsThread(assetProjectId));
-				}
+				request.getSession().setAttribute(Constants.SESSION_USER, thisUser);
+				Thread.ofVirtual().start(new SyncUserAssetsThread(assetEngineId));
 				// put the new map for the user space
 				session.setAttribute(Constants.USER_ASSET_IDS, thisUser.getAssetEngineMap());
 			}
 		}
 
 		List<NewCookie> nullCookies = null;
-		// the page the browser ends on once the session is gone, where that is
-		// not the login page
-		String redirectUrl = null;
 		if (noUser) {
+			// when we call session.invalidate() the UserSessionLoader will properly log is
+			// user logout or tomcat ending
+			session.setAttribute(UserSessionLoader.IS_USER_LOGOUT, true);
+			session.setAttribute(UserSessionLoader.USER_LOGOUT_IP_ADDR, WebUtility.getClientIp(request));
 			classLogger.info("User has logged out from all providers in the session");
-			// every sign out a user starts in SEMOSS comes through here, so this
-			// is also where a SAML user is signed out at the identity provider.
-			// Otherwise the identity provider keeps them signed in, and signs
-			// them straight back in the next time they pick SAML.
-			// For a session that began with a SAML login (the SamlLogin that
-			// SamlVerifierServlet keeps in the session) this is the identity
-			// provider's logout address, which carries a logout request for
-			// this session. It is null for any other login, and when either
-			// side's metadata takes no part in single logout.
-			// The identity provider signs the user out, then sends the browser
-			// back to /saml/logout (SamlLogoutServlet), which takes it on to
-			// the logout or login page. It reads the SAML login from the
-			// session, so it runs before the session ends below
-			redirectUrl = SamlSingleLogout.getIdentityProviderLogoutUrl(session, request, response);
-			// without an identity provider to visit, the page is the
-			// custom-logout-url, or the logout page when use-logout-page is on
-			// or a SAML filter is in use, where the login page would send the
-			// user to SAML again. Null leaves them on the login page
-			if (redirectUrl == null) {
-				redirectUrl = LogoutUtility.getLogoutPageUrl(request);
-			}
 			// well, you have logged out and we always require a login
 			// so i will redirect you by default unless you specifically say not to
 			if (!disableRedirect) {
-				String target = redirectUrl;
-				// no page to end on, so back to the login page of the app the
-				// call came from
-				if (target == null) {
-					target = Encode.forHtml(WebUtility.inputSanitizer(request.getHeader("referer"))
-							+ WebUtility.determineLoginExtension(request));
-				}
 				response.setStatus(302);
-				response.setHeader("redirect", WebUtility.responseHeaderValue(target));
-				response.sendError(302, "Need to redirect to " + target);
+
+				String customUrl = DBLoader.getCustomLogoutUrl();
+				if (customUrl != null && !customUrl.isEmpty()) {
+					response.setHeader("redirect", customUrl);
+					response.sendError(302, "Need to redirect to " + customUrl);
+				} else {
+					String redirectUrl = WebUtility.inputSanitizer(request.getHeader("referer"));
+					if (DBLoader.useLogoutPage()) {
+						String scheme = WebUtility.inputSanitizer(request.getScheme());
+						if (!scheme.trim().equalsIgnoreCase("https") && !scheme.trim().equalsIgnoreCase("http")) {
+							throw new IllegalArgumentException("scheme is invalid, please input proper scheme");
+						}
+						String serverName = WebUtility.inputSanitizer(request.getServerName()); // hostname.com
+						int serverPort = request.getServerPort(); // 8080
+						String contextPath = WebUtility.inputSanitizer(request.getContextPath()); // /Monolith
+
+						redirectUrl = "";
+						redirectUrl += scheme + "://" + serverName;
+						if (serverPort != 80 && serverPort != 443) {
+							redirectUrl += ":" + serverPort;
+						}
+						redirectUrl += contextPath + "/logout/";
+						response.setHeader("redirect", redirectUrl);
+						response.sendError(302, "Need to redirect to " + redirectUrl);
+					} else {
+						redirectUrl = redirectUrl + WebUtility.determineLoginExtension(request);
+						String encodedRedirectUrl = Encode.forHtml(redirectUrl);
+						response.setHeader("redirect", encodedRedirectUrl);
+						response.sendError(302, "Need to redirect to " + encodedRedirectUrl);
+					}
+				}
 			}
 
 			// remove the cookie from the browser
@@ -287,17 +316,12 @@ public class UserResource {
 			classLogger.info("Removing session token");
 			nullCookies = new ArrayList<>();
 			WebUtility.expireSessionCookies(request, nullCookies);
-			// user tracking records the session as ended by a sign out
-			LogoutUtility.endSession(session, request);
+			// invalidate the session
+			session.invalidate();
 		}
 
-		Map<String, Object> ret = new HashMap<>();
+		Map<String, Boolean> ret = new HashMap<>();
 		ret.put("success", removed);
-		// the UI calls with disableRedirect and sends the browser to this
-		// page itself (Session.logout in the SDK)
-		if (redirectUrl != null) {
-			ret.put("redirectUrl", redirectUrl);
-		}
 		if (nullCookies == null) {
 			return WebUtility.getResponse(ret, 200);
 		}
@@ -316,7 +340,7 @@ public class UserResource {
 		HttpSession session = request.getSession(true);
 		User semossUser = (User) session.getAttribute(Constants.SESSION_USER);
 		// all of this is now in the user
-		boolean firstLogin = (semossUser == null);
+		boolean firstLogin = semossUser == null;
 		if (firstLogin) {
 			semossUser = new User();
 			session.setAttribute(Constants.SESSION_USER_ID_LOG, token.getId());
@@ -341,7 +365,9 @@ public class UserResource {
 		SecurityUserUtils.loadUserMetadata(token);
 
 		semossUser.setAccessToken(token);
-		WebUtility.setSessionUser(session, semossUser);
+
+		session.setAttribute(Constants.SESSION_USER, semossUser);
+		WebUtility.loggingContextLoginEvent(session);
 
 		UserResource.userTrackingLogin(request, semossUser, token.getProvider());
 
@@ -399,11 +425,14 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/userinfo/{provider}")
-	public Response userinfoGeneric(@PathParam("provider") String provider, @Context HttpServletRequest request) {
+	@Operation(operationId = "userinfoOfProvider", summary = "Read the user's profile at a provider", description = "Reads the session user's profile again from the provider. Answers with an errorMessage asking to sign in when the session has no user or no login for the provider.")
+	@ApiResponse(responseCode = "200", description = "The profile, or an errorMessage asking to sign in to the provider", content = @Content(mediaType = "application/json", schema = @Schema(oneOf = { AuthUserinfoProfile.class, ErrorMessage.class })))
+	public Response userinfoGeneric(
+			@Parameter(description = "The provider's login path, such as ms, google or github") @PathParam("provider") String provider, @Context HttpServletRequest request) {
 		provider = WebUtility.inputSanitizer(provider);
 		AuthProvider providerEnum = AuthProvider.getSocialPropKeysToEnum().getOrDefault(provider.toLowerCase(),
 				AuthProvider.GENERIC);
-		String providerKey = AuthProvider.getSocialPrefixForPath(provider);
+		String prefix = AuthProvider.getSocialPrefixForPath(provider) + "_";
 
 		Map<String, Object> ret = new HashMap<>();
 		HttpSession session = request.getSession(false);
@@ -411,7 +440,11 @@ public class UserResource {
 
 		if (semossUser == null) {
 			List<NewCookie> newCookies = new ArrayList<>();
-			WebUtility.dropSessionWithoutUser(request, newCookies);
+			// not authenticated - remove any cookies we shouldn't have
+			WebUtility.expireSessionCookies(request, newCookies);
+			if (session != null && (session.isNew() || request.isRequestedSessionIdValid())) {
+				session.invalidate();
+			}
 			ret.put(Constants.ERROR_MESSAGE, "Log into your " + providerEnum.getDisplayName() + " account");
 			return WebUtility.getResponseNoCache(ret, 200, newCookies.toArray(new NewCookie[] {}));
 		}
@@ -426,7 +459,7 @@ public class UserResource {
 			// GET/POST, id_token decode, etc. are all encapsulated in the filler)
 			AccessToken newToken = new AccessToken();
 			newToken.setAccess_token(loggedInToken.getAccess_token());
-			providerEnum.newTokenFiller().fillAccessToken(newToken, providerKey);
+			providerEnum.newTokenFiller().fillAccessToken(newToken, prefix);
 			ret.putAll(newToken.toProviderMap(false, null, false));
 			return WebUtility.getResponse(ret, 200);
 		} catch (Exception e) {
@@ -446,9 +479,7 @@ public class UserResource {
 	 */
 	private HttpSession initializeOAuthLoginSession(HttpServletRequest request) {
 		HttpSession session = request.getSession(false);
-		// checked raw: html-encoding first would corrupt valid urls, and the check
-		// refuses control characters
-		String customRedirect = RedirectUtility.allowedReturnUrl(request, request.getParameter("redirect"));
+		String customRedirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 		if (customRedirect != null && !customRedirect.isEmpty()) {
 			if (session == null) {
 				session = request.getSession();
@@ -569,14 +600,13 @@ public class UserResource {
 	}
 
 	/**
-	 * Checks whether the callback request carries an OAuth authorization code in a
-	 * {@code code} parameter.
+	 * Checks whether the callback query contains an OAuth authorization code.
 	 *
-	 * @param request the callback request
-	 * @return {@code true} when a {@code code} parameter is present
+	 * @param queryString encoded callback query string
+	 * @return {@code true} when a code parameter is present
 	 */
-	private boolean hasOAuthCode(HttpServletRequest request) {
-		return request.getParameter("code") != null;
+	private boolean hasOAuthCode(String queryString) {
+		return queryString != null && queryString.contains("code");
 	}
 
 	/**
@@ -585,6 +615,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/adfs")
+	@Operation(operationId = "adfs", summary = "Sign in with ADFS", description = "Starts a sign in with ADFS, and finishes it when ADFS sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to ADFS to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The ADFS login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginADFS(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2/OIDC flow - see loginGeneric + AdfsTokenFiller (id_token mode)
@@ -597,6 +633,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/dropbox")
+	@Operation(operationId = "dropbox", summary = "Sign in with Dropbox", description = "Starts a sign in with Dropbox, and finishes it when Dropbox sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to Dropbox to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The Dropbox login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginDropBox(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + DropboxTokenFiller
@@ -610,6 +652,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/github")
+	@Operation(operationId = "github", summary = "Sign in with GitHub", description = "Starts a sign in with GitHub, and finishes it when GitHub sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to GitHub to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The GitHub login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginGithub(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + GithubTokenFiller
@@ -625,6 +673,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/gitlab")
+	@Operation(operationId = "gitlab", summary = "Sign in with GitLab", description = "Starts a sign in with GitLab, and finishes it when GitLab sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to GitLab to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The GitLab login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginGitlab(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + GitLabTokenFiller
@@ -638,6 +692,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/google")
+	@Operation(operationId = "google", summary = "Sign in with Google", description = "Starts a sign in with Google, and finishes it when Google sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to Google to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The Google login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginGoogle(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + GoogleTokenFiller
@@ -656,12 +716,14 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login2/jira")
+	// Hidden: answers with a redirect or an HTML page, not JSON, and no client calls it
+	@Hidden
 	public Response loginJiraDynamic(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, AuthProvider.JIRA)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 				String code = URLDecoder.decode(outputs[0], StandardCharsets.UTF_8);
@@ -803,8 +865,8 @@ public class UserResource {
 	private String fetchJiraCloudId(String bearerToken) {
 		try {
 			String url = "https://api.atlassian.com/oauth/token/accessible-resources";
-			String output = HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(), url,
-					HttpHelperUtility.bearerJsonHeaders(bearerToken));
+			Map<String, Object> params = new HashMap<>();
+			String output = HttpHelperUtility.makeGetCall(url, bearerToken, params, true);
 			JSONArray resources = new JSONArray(output);
 			if (resources.length() > 0) {
 				return resources.getJSONObject(0).getString("id");
@@ -821,6 +883,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/linkedin")
+	@Operation(operationId = "linkedin", summary = "Sign in with LinkedIn", description = "Starts a sign in with LinkedIn, and finishes it when LinkedIn sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to LinkedIn to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The LinkedIn login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginLinkedin(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + LinkedInTokenFiller
@@ -834,6 +902,12 @@ public class UserResource {
 	@Produces("application/json")
 	@Path("/login/ms")
 	@Deprecated
+	@Operation(operationId = "ms", summary = "Sign in with Microsoft (deprecated alias of microsoft)", description = "Starts a sign in with Microsoft, and finishes it when Microsoft sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to Microsoft to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The Microsoft login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginMS(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		return loginMicrosoft(request, response);
@@ -850,11 +924,17 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/microsoft")
+	@Operation(operationId = "microsoft", summary = "Sign in with Microsoft", description = "Starts a sign in with Microsoft, and finishes it when Microsoft sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to Microsoft to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The Microsoft login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginMicrosoft(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + MicrosoftTokenFiller
 		// (tenant-templated endpoints + login_external enforcement live in the filler)
-		return loginGeneric("microsoft", request, response);
+		return loginGeneric("ms", request, response);
 	}
 
 	/**
@@ -863,10 +943,31 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/okta")
+	@Operation(operationId = "okta", summary = "Sign in with Okta", description = "Starts a sign in with Okta, and finishes it when Okta sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to Okta to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The Okta login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginOkta(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + OktaTokenFiller
 		return loginGeneric("okta", request, response);
+	}
+
+	@Path("/login/producthunt")
+	/**
+	 * Handles Product Hunt OAuth login callback flow.
+	 *
+	 * @param request  inbound HTTP request
+	 * @param response outbound HTTP response
+	 * @return redirect response
+	 * @throws IOException when redirect writing fails
+	 */
+	public Response loginProducthunt(@Context HttpServletRequest request, @Context HttpServletResponse response)
+			throws IOException {
+		// unified OAuth2 flow - see loginGeneric + ProductHuntTokenFiller
+		return loginGeneric("producthunt", request, response);
 	}
 
 	/**
@@ -875,6 +976,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/salesforce")
+	@Operation(operationId = "salesforce", summary = "Sign in with Salesforce", description = "Starts a sign in with Salesforce, and finishes it when Salesforce sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to Salesforce to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The Salesforce login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginSalesforce(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + SalesforceTokenFiller
@@ -887,12 +994,14 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login2/salesforce")
+	// Hidden: answers with a redirect or an HTML page, not JSON, and no client calls it
+	@Hidden
 	public Response loginSalesforceDynamic(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, AuthProvider.SALESFORCE)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
@@ -1017,6 +1126,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/servicenow")
+	@Operation(operationId = "servicenow", summary = "Sign in with ServiceNow", description = "Starts a sign in with ServiceNow, and finishes it when ServiceNow sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to ServiceNow to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The ServiceNow login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginServiceNow(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + ServiceNowTokenFiller
@@ -1029,12 +1144,14 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login2/servicenow")
+	// Hidden: answers with a redirect or an HTML page, not JSON, and no client calls it
+	@Hidden
 	public Response loginServiceNowDynamic(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, AuthProvider.SERVICENOW)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
@@ -1163,6 +1280,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/siteminder")
+	@Operation(operationId = "siteminder", summary = "Sign in with SiteMinder", description = "Starts a sign in with SiteMinder, and finishes it when SiteMinder sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to SiteMinder to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The SiteMinder login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginSiteminder(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + SiteminderTokenFiller
@@ -1175,6 +1298,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/surveymonkey")
+	@Operation(operationId = "surveymonkey", summary = "Sign in with SurveyMonkey", description = "Starts a sign in with SurveyMonkey, and finishes it when SurveyMonkey sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to SurveyMonkey to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The SurveyMonkey login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginSurveyMonkey(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + SurveyMonkeyTokenFiller
@@ -1192,6 +1321,12 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/twitter")
+	@Operation(operationId = "twitter", summary = "Sign in with Twitter", description = "Starts a sign in with Twitter, and finishes it when Twitter sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to Twitter to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The Twitter login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginTwitter(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws IOException {
 		// unified OAuth2 + PKCE flow - see loginGeneric + TwitterTokenFiller (X API v2)
@@ -1204,7 +1339,14 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/login/{provider}")
-	public Response loginGeneric(@PathParam("provider") String provider, @Context HttpServletRequest request,
+	@Operation(operationId = "loginWithProvider", summary = "Sign in with an OAuth provider", description = "Starts a sign in with any OAuth provider configured in social.properties, and finishes it when the provider sends the user back with a code. A sign in started with disableRedirect=true ends on a page that closes its window; any other is redirected to the main page or the redirect.")
+	@Parameter(name = "disableRedirect", in = ParameterIn.QUERY, description = "\"true\" to end the sign in on a page that closes its window instead of redirecting, as for a sign in in a popup", schema = @Schema(types = "string"))
+	@Parameter(name = "redirect", in = ParameterIn.QUERY, description = "Where to send the user once signed in, instead of the main page", schema = @Schema(types = "string"))
+	@ApiResponse(responseCode = "200", description = "The sign in finished and was started with disableRedirect=true: a page that closes its window", content = @Content(mediaType = "text/html", schema = @Schema(types = "string", description = "An HTML page that closes its window")))
+	@ApiResponse(responseCode = "302", description = "Redirects to the provider to sign in, or once signed in to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "The provider's login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response loginGeneric(
+			@Parameter(description = "The provider's login path: its prefix in social.properties, such as google") @PathParam("provider") String provider, @Context HttpServletRequest request,
 			@Context HttpServletResponse response) throws IOException {
 		provider = WebUtility.inputSanitizer(provider);
 		if (socialData.getLoginsAllowed().get(provider) == null || !socialData.getLoginsAllowed().get(provider)) {
@@ -1213,13 +1355,14 @@ public class UserResource {
 			return WebUtility.getResponse(ret, 400);
 		}
 
-		// resolve the provider (handles aliases such as microsoft/ms), its
-		// social.properties key (microsoft for both) and the token filler strategy.
-		// Unknown providers fall back to GENERIC + the raw path key so a fully
-		// config-driven OAuth2 provider still works without any code change here.
+		// resolve the provider (handles aliases such as microsoft/ms and producthunt),
+		// its canonical social.properties prefix, and the token filler strategy.
+		// Unknown
+		// providers fall back to GENERIC + the raw path prefix so a fully config-driven
+		// OAuth2 provider still works without any code change here.
 		AuthProvider providerEnum = AuthProvider.getSocialPropKeysToEnum().getOrDefault(provider.toLowerCase(),
 				AuthProvider.GENERIC);
-		String providerKey = AuthProvider.getSocialPrefixForPath(provider);
+		String prefix = AuthProvider.getSocialPrefixForPath(provider) + "_";
 		IAccessTokenFiller filler = providerEnum.newTokenFiller();
 		// we dont need to ever set redirect_uri so we will set a correct default
 		filler.setDefaultRedirectUri(WebUtility.getCurrentCallbackUrl(request));
@@ -1227,49 +1370,36 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, providerEnum)) {
-				if (!consumeOAuthState(request, providerKey)) {
-					classLogger.warn("Refused a {} login callback that does not carry the state this session issued",
-							provider);
-					UserAuditTrailUtils.recordLoginFailed(null, providerEnum.getLabel(),
-							AuditErrorCode.VALIDATION_FAILED, "The login state did not match",
-							WebUtility.getClientIp(request), 400);
-					Map<String, Object> ret = new HashMap<>();
-					ret.put(Constants.ERROR_MESSAGE, "The login could not be verified. Please start the login again.");
-					return WebUtility.getResponse(ret, 400);
-				}
-
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
 				// oauth code should match [ -~]+ (1 or more ascii)
 				// https://www.rfc-editor.org/rfc/rfc6749#appendix-A.11
 				String code = URLDecoder.decode(outputs[0], StandardCharsets.UTF_8);
 				if (code.matches("[ -~]+")) {
-					boolean autoAdd = Boolean
-							.parseBoolean(socialData.getProviderProperty(providerKey, "auto_add", "true"));
+					boolean autoAdd = Boolean.parseBoolean(socialData.getProperty(prefix + "auto_add", "true"));
 
 					classLogger.debug(">> {}", Utility.cleanLogString(request.getQueryString()));
 
 					// PKCE: replay the code_verifier stashed at authorize time (null otherwise)
-					String codeVerifier = filler.usesPKCE()
-							? (String) session.getAttribute(providerKey + "_" + PKCE_VERIFIER_ATTR)
+					String codeVerifier = filler.usesPKCE() ? (String) session.getAttribute(prefix + PKCE_VERIFIER_ATTR)
 							: null;
 
-					AccessToken accessToken = filler.exchangeCodeForToken(providerKey, code, codeVerifier);
+					AccessToken accessToken = filler.exchangeCodeForToken(prefix, code, codeVerifier);
 					if (accessToken == null) {
 						// not authenticated
 						response.setStatus(302);
-						response.sendRedirect(buildProviderAuthorizeRedirect(filler, providerKey, request));
+						response.sendRedirect(buildProviderAuthorizeRedirect(filler, prefix, session));
 						return null;
 					}
 
 					accessToken.setProvider(providerEnum);
 					// fills the user profile (reads userinfo_url/jsonPattern/beanProps +
 					// provider defaults internally); no-op for providers that fetch lazily
-					filler.fillAccessToken(accessToken, providerKey);
+					filler.fillAccessToken(accessToken, prefix);
 					// fill user groups
-					filler.fillUserGroups(accessToken, providerKey);
+					filler.fillUserGroups(accessToken, prefix);
 
 					addAccessToken(accessToken, request, autoAdd);
 
@@ -1282,7 +1412,7 @@ public class UserResource {
 		if (!hasAccessToken(userObj, providerEnum)) {
 			// not authenticated
 			response.setStatus(302);
-			response.sendRedirect(buildProviderAuthorizeRedirect(filler, providerKey, request));
+			response.sendRedirect(buildProviderAuthorizeRedirect(filler, prefix, session));
 			return null;
 		}
 
@@ -1291,50 +1421,25 @@ public class UserResource {
 	}
 
 	/**
-	 * Takes the state this session issued for the provider and checks that the
-	 * callback returned it. Each state is good for one callback.
+	 * Builds a provider's authorize redirect URL, generating and stashing a PKCE
+	 * code verifier (and passing the derived challenge) when the provider uses
+	 * PKCE.
 	 *
-	 * @param request     the provider's callback request
-	 * @param providerKey the provider's key in social.properties
-	 * @return true when the callback carries the state this session issued
-	 */
-	private boolean consumeOAuthState(HttpServletRequest request, String providerKey) {
-		HttpSession session = request.getSession(false);
-		if (session == null) {
-			return false;
-		}
-		Object issued = session.getAttribute(providerKey + "_" + OAUTH_STATE_ATTR);
-		session.removeAttribute(providerKey + "_" + OAUTH_STATE_ATTR);
-		String returned = request.getParameter("state");
-		return issued != null && issued.equals(returned);
-	}
-
-	/**
-	 * Builds a provider's authorize redirect URL. The state it sends is kept in the
-	 * session for the callback to match, and so is a PKCE code verifier (whose
-	 * derived challenge is sent) when the provider uses PKCE. The session is marked
-	 * as waiting on the sign in, so the endpoints that drop a session without a
-	 * user keep it for the callback.
-	 *
-	 * @param filler      the provider's token filler strategy
-	 * @param providerKey the provider's key in social.properties
-	 * @param request     the request starting the login, whose session carries the
-	 *                    state and verifier to the callback
+	 * @param filler  the provider's token filler strategy
+	 * @param prefix  social.properties prefix for the provider
+	 * @param session the login session used to carry the PKCE verifier to the
+	 *                callback
 	 * @return the authorize redirect URL
 	 */
-	private String buildProviderAuthorizeRedirect(IAccessTokenFiller filler, String providerKey,
-			HttpServletRequest request) {
-		HttpSession session = request.getSession();
+	private String buildProviderAuthorizeRedirect(IAccessTokenFiller filler, String prefix, HttpSession session) {
 		String state = UUID.randomUUID().toString();
-		session.setAttribute(providerKey + "_" + OAUTH_STATE_ATTR, state);
-		WebUtility.markOAuthLoginStarted(session);
 		String codeChallenge = null;
 		if (filler.usesPKCE()) {
 			String codeVerifier = PKCEUtil.generateCodeVerifier();
-			session.setAttribute(providerKey + "_" + PKCE_VERIFIER_ATTR, codeVerifier);
+			session.setAttribute(prefix + PKCE_VERIFIER_ATTR, codeVerifier);
 			codeChallenge = PKCEUtil.codeChallenge(codeVerifier);
 		}
-		return filler.buildAuthorizeRedirect(providerKey, state, codeChallenge);
+		return filler.buildAuthorizeRedirect(prefix, state, codeChallenge);
 	}
 
 	/////////////////////////////////////////////////////////////////
@@ -1352,6 +1457,13 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("/login")
+	@Operation(operationId = "login", summary = "Sign in with a username and password", description = "Signs in a native user. Redirects to the main page or the redirect unless disableRedirect is true.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthLoginRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthLoginResult.class)))
+	@ApiResponse(responseCode = "302", description = "Signed in and disableRedirect was not true: redirects to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "Native login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "The username or password is empty or wrong", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "The sign in failed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginNative(@Context HttpServletRequest request, @Context HttpServletResponse response) {
 		Map<String, String> ret = new HashMap<>();
 
@@ -1366,8 +1478,7 @@ public class UserResource {
 		try {
 			String username = WebUtility.inputSQLSanitizer(request.getParameter("username"));
 			String password = WebUtility.inputSQLSanitizer(request.getParameter("password"));
-			// validated raw in setMainPageRedirect
-			String redirect = request.getParameter("redirect");
+			String redirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 			// so that the default is to redirect
 			Boolean disableRedirect = Boolean.parseBoolean(request.getParameter("disableRedirect") + "");
 
@@ -1450,6 +1561,13 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("/loginLDAP")
+	@Operation(operationId = "loginLDAP", summary = "Sign in with LDAP", description = "Signs in a user against the LDAP directory. Redirects to the main page or the redirect unless disableRedirect is true.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthLoginLDAPRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthLoginLDAPResult.class)))
+	@ApiResponse(responseCode = "302", description = "Signed in and disableRedirect was not true: redirects to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "LDAP login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "The username or password is empty, or the password must be changed first", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthLoginLDAPFailure.class)))
+	@ApiResponse(responseCode = "500", description = "The sign in failed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginLDAP(@Context HttpServletRequest request, @Context HttpServletResponse response) {
 		Map<String, Object> ret = new HashMap<>();
 		if (socialData.getLoginsAllowed().get("ldap") == null || !socialData.getLoginsAllowed().get("ldap")) {
@@ -1538,6 +1656,12 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("/changeADPassword")
+	@Operation(operationId = "changeADPassword", summary = "Change an Active Directory password", description = "Changes a user's password in the LDAP directory.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthChangeADPasswordRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The password was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthChangeADPasswordResult.class)))
+	@ApiResponse(responseCode = "400", description = "LDAP password change is not configured", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "The username, current password or new password is empty", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "The password could not be changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response changeADPassword(@Context HttpServletRequest request, @Context HttpServletResponse response) {
 		Map<String, String> ret = new HashMap<>();
 		if ((socialData.getLoginsAllowed().get("ldap") == null || !socialData.getLoginsAllowed().get("ldap"))
@@ -1596,6 +1720,13 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("/loginLinOTP")
+	@Operation(operationId = "loginLinOTP", summary = "Sign in with LinOTP", description = "Signs in with LinOTP in two steps: the username and pin, which asks for the one-time passcode, then the passcode. Redirects to the main page or the redirect once signed in, unless disableRedirect is true.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthLoginLinOTPRequest.class)))
+	@ApiResponse(responseCode = "200", description = "Signed in, or the pin was accepted and the one-time passcode is needed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthLoginLinOTPResult.class)))
+	@ApiResponse(responseCode = "302", description = "Signed in and disableRedirect was not true: redirects to the main page or the redirect")
+	@ApiResponse(responseCode = "400", description = "LinOTP login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "The username, pin or passcode is missing or wrong, or the directory password must be changed first", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthLoginLDAPFailure.class)))
+	@ApiResponse(responseCode = "500", description = "The sign in failed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginLinOTP(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws ClientProtocolException, IOException {
 		Map<String, Object> returnMap = new HashMap<>();
@@ -1604,8 +1735,7 @@ public class UserResource {
 			return WebUtility.getResponse(returnMap, 400);
 		}
 
-		// validated raw in setMainPageRedirect
-		String redirect = request.getParameter("redirect");
+		String redirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 		// so that the default is to redirect
 		Boolean disableRedirect = Boolean.parseBoolean(request.getParameter("disableRedirect") + "");
 		boolean autoAdd = Boolean.parseBoolean(socialData.getProperty("linotp_auto_add", "true"));
@@ -1648,6 +1778,12 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("/resetLinOTPFailCounter")
+	@Operation(operationId = "resetLinOTPFailCounter", summary = "Reset a user's LinOTP fail counter", description = "Resets the failed sign in counter of a LinOTP user. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthResetLinOTPFailCounterRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The counter was reset", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthResetLinOTPFailCounterResult.class)))
+	@ApiResponse(responseCode = "400", description = "LinOTP login is not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "The username is empty", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "The session user is not an admin, or the counter could not be reset", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response resetLinOTPFailCounter(@Context HttpServletRequest request, @Context HttpServletResponse response)
 			throws ClientProtocolException, IOException {
 		try {
@@ -1674,6 +1810,11 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("createUser")
+	@Operation(operationId = "createUser", summary = "Register a native user", description = "Creates a native user when native login and registration are allowed.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthCreateUserRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The user was created", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthCreateUserResult.class)))
+	@ApiResponse(responseCode = "400", description = "Native login or registration is not allowed, or the username or email already exists", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "The details are not valid, or the user could not be created", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response createNativeUser(@Context HttpServletRequest request) {
 		Map<String, String> ret = new HashMap<>();
 
@@ -1734,8 +1875,7 @@ public class UserResource {
 	}
 
 	/**
-	 * Creates an API user credential, with the signed in user, when there is one,
-	 * recorded as its creator.
+	 * Creates an API user credential. email)
 	 * 
 	 * @param request
 	 * @return true if the user is created otherwise error.
@@ -1743,6 +1883,11 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("createAPIUser")
+	@Operation(operationId = "createAPIUser", summary = "Create an API user", description = "Creates an API user and returns its credentials. Only admins may when the server says so.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthCreateAPIUserRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The new API user's credentials", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthCreateAPIUserResult.class)))
+	@ApiResponse(responseCode = "400", description = "API users are not allowed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "Only admins may create API users, and the session user is not one", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response createAPIUser(@Context HttpServletRequest request) {
 		if (socialData.getLoginsAllowed().get("api_user") == null || !socialData.getLoginsAllowed().get("api_user")) {
 			Map<String, String> ret = new HashMap<>();
@@ -1765,10 +1910,8 @@ public class UserResource {
 			}
 		}
 
-		HttpSession session = request.getSession(false);
-		User creator = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
 		String name = WebUtility.inputSQLSanitizer(request.getParameter("name"));
-		Map<String, String> oneTimeDetails = SecurityAPIUserUtils.createAPIUser(creator, name);
+		Map<String, String> oneTimeDetails = SecurityAPIUserUtils.createAPIUser(name);
 		return WebUtility.getResponse(oneTimeDetails, 200);
 	}
 
@@ -1781,6 +1924,8 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/loginsAllowed/")
+	@Operation(operationId = "loginsAllowed", summary = "List the login providers", description = "Returns whether each login provider is enabled.")
+	@ApiResponse(responseCode = "200", description = "Whether each provider is enabled", content = @Content(mediaType = "application/json", schema = @Schema(types = "object", description = "Whether each login provider is enabled, keyed by provider, such as native, ldap or ms", additionalPropertiesSchema = Boolean.class)))
 	public Response loginsAllowed(@Context HttpServletRequest request) {
 		return WebUtility.getResponse(socialData.getLoginsAllowed(), 200);
 	}
@@ -1794,6 +1939,9 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/loginProperties/")
+	@Operation(operationId = "loginProperties", summary = "Read the login properties", description = "Returns the social.properties values grouped by provider. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The properties of each provider", content = @Content(mediaType = "application/json", schema = @Schema(types = "object", description = "Each provider's properties, keyed by the provider prefix; each holds its values keyed by property name without the prefix", additionalPropertiesSchema = Map.class)))
+	@ApiResponse(responseCode = "401", description = "The session has no user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response loginProperties(@Context HttpServletRequest request) {
 		User user = (User) request.getSession().getAttribute(Constants.SESSION_USER);
 		if (user == null) {
@@ -1810,7 +1958,6 @@ public class UserResource {
 		// you have access - lets send all the info
 
 		Map<String, Map<String, String>> loginApps = new TreeMap<>();
-		Map<String, AuthProvider> providersByKey = AuthProvider.getSocialPropKeysToEnum();
 
 		Set<String> propSet = socialData.stringPropertyNames();
 		for (String prop : propSet) {
@@ -1822,16 +1969,6 @@ public class UserResource {
 			String[] split = prop.toString().split("_", 2);
 			String type = split[0];
 			String type_key = split[1];
-
-			// a known provider's settings are grouped under its own key, such as
-			// microsoft for both microsoft_ and ms_ keys, with the value the platform
-			// reads
-			AuthProvider provider = providersByKey.get(type);
-			if (provider != null) {
-				loginApps.computeIfAbsent(provider.getSocialPrefix(), k -> new TreeMap<>()).put(type_key,
-						socialData.getProviderProperty(provider, type_key, ""));
-				continue;
-			}
 
 			if (!loginApps.containsKey(type)) {
 				loginApps.put(type, new TreeMap<String, String>());
@@ -1854,7 +1991,13 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("/modifyLoginProperties/{provider}")
-	public synchronized Response modifyLoginProperties(@PathParam("provider") String provider,
+	@Operation(operationId = "modifyLoginPropertiesOfProvider", summary = "Change a provider's login properties", description = "Sets some of one provider's social.properties values. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthModifyLoginPropertiesRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The properties were saved", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "Always true")))
+	@ApiResponse(responseCode = "400", description = "The session has no user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(types = "string", description = "Why the request failed")))
+	@ApiResponse(responseCode = "500", description = "The properties could not be saved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public synchronized Response modifyLoginProperties(
+			@Parameter(description = "The provider prefix in social.properties, such as ms") @PathParam("provider") String provider,
 			MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
 
 		provider = WebUtility.inputSanitizer(provider);
@@ -1902,6 +2045,11 @@ public class UserResource {
 	@POST
 	@Produces("application/json")
 	@Path("/modifyAllLoginProperties")
+	@Operation(operationId = "modifyAllLoginProperties", summary = "Replace the login properties", description = "Replaces the whole social.properties file. Admins only.")
+	@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthModifyAllLoginPropertiesRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The properties were saved", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "Always true")))
+	@ApiResponse(responseCode = "400", description = "The session has no user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(types = "string", description = "Why the request failed")))
+	@ApiResponse(responseCode = "500", description = "The properties could not be saved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public synchronized Response modifyAllLoginProperties(@Context HttpServletRequest request) {
 		User user = (User) request.getSession().getAttribute(Constants.SESSION_USER);
 		if (user == null) {
@@ -1936,6 +2084,10 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/getAllLoginProperties")
+	@Operation(operationId = "getAllLoginProperties", summary = "Read the social.properties file", description = "Returns the whole social.properties file. Admins only.")
+	@ApiResponse(responseCode = "200", description = "The file's content", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthGetAllLoginPropertiesResult.class)))
+	@ApiResponse(responseCode = "400", description = "The session has no user, or the user is not an admin", content = @Content(mediaType = "application/json", schema = @Schema(types = "string", description = "Why the request failed")))
+	@ApiResponse(responseCode = "500", description = "The file could not be read", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public synchronized Response getAllLoginProperties(@Context HttpServletRequest request) {
 		User user = (User) request.getSession().getAttribute(Constants.SESSION_USER);
 		if (user == null) {
@@ -1967,8 +2119,7 @@ public class UserResource {
 	 * @param response outbound HTTP response
 	 */
 	private void setMainPageRedirect(@Context HttpServletRequest request, @Context HttpServletResponse response) {
-		// validated raw in setMainPageRedirect(request, response, customRedirect)
-		String customRedirect = request.getParameter("redirect");
+		String customRedirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 		if (customRedirect == null || customRedirect.isEmpty()) {
 			customRedirect = (String) request.getSession().getAttribute(CUSTOM_REDIRECT_SESSION_KEY);
 			// also remove the attribute so additional logins dont do the redirect as well
@@ -1991,21 +2142,18 @@ public class UserResource {
 		// otherwise, we send them back to the FE
 		HttpSession session = request.getSession();
 
-		// the redirect can come from the request or the
-		// session, only return to an allowed destination
-		customRedirect = RedirectUtility.allowedReturnUrl(request, customRedirect);
 		boolean useCustom = customRedirect != null && !customRedirect.isEmpty();
 		boolean endpoint = session.getAttribute(Constants.ENDPOINT_REDIRECT_KEY) != null;
 		response.setStatus(302);
 		try {
 			addSessionCookieHeader(request, response, session);
 			if (useCustom) {
-				response.addHeader("redirect", WebUtility.responseHeaderValue(customRedirect));
+				response.addHeader("redirect", customRedirect);
 				String encodedCustomRedirect = Encode.forHtml(customRedirect);
 				response.sendError(302, "Need to redirect to " + encodedCustomRedirect);
 			} else if (endpoint) {
 				String redirectUrl = session.getAttribute(Constants.ENDPOINT_REDIRECT_KEY) + "";
-				response.addHeader("redirect", WebUtility.responseHeaderValue(redirectUrl));
+				response.addHeader("redirect", redirectUrl);
 				response.sendError(302, "Need to redirect to " + redirectUrl);
 			} else {
 				response.sendRedirect(socialData.getProperty("redirect"));
@@ -2030,7 +2178,7 @@ public class UserResource {
 				+ ((ClusterUtil.IS_CLUSTER || secureRequest)
 						? ("; Secure; SameSite=" + Utility.getSameSiteCookieValue())
 						: "");
-		response.addHeader("Set-Cookie", WebUtility.responseHeaderValue(setCookieString));
+		response.addHeader("Set-Cookie", setCookieString);
 	}
 
 	//////////////////////////////////////////////////////////////////////
@@ -2045,6 +2193,8 @@ public class UserResource {
 	@GET
 	@Produces("application/json")
 	@Path("/whoami")
+	@Operation(operationId = "whoami", summary = "Show who the request is signed in as", description = "Returns the container principal and its Windows groups, else the session user's id.")
+	@ApiResponse(responseCode = "200", description = "Who the request is signed in as", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthWhoamiResult.class)))
 	public Response show(@Context HttpServletRequest request, @Context HttpServletResponse response) {
 		Principal principal = request.getUserPrincipal();
 		Map<String, Object> output = new HashMap<>();

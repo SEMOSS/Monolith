@@ -30,6 +30,7 @@ package prerna.semoss.web.services.local;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileFilter;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -39,13 +40,14 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.Vector;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.filefilter.WildcardFileFilter;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
@@ -53,6 +55,13 @@ import org.json.JSONObject;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import io.swagger.v3.oas.annotations.Hidden;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
@@ -81,32 +90,33 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
-import prerna.engine.impl.SmssEditCopy;
-import prerna.engine.impl.SmssFile;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
 import prerna.notifications.NotificationDbUtils;
 import prerna.om.Insight;
+import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
-import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.IReactor;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorText;
+import prerna.semoss.web.openapi.CommonSchemas.Success;
+import prerna.semoss.web.services.local.ProjectResourceSchemas.ProjectImageUploadRequest;
+import prerna.semoss.web.services.local.ProjectResourceSchemas.ProjectImageUploadResult;
+import prerna.semoss.web.services.local.ProjectResourceSchemas.ProjectUpdateSmssFileRequest;
 import prerna.upload.CatalogImageUploader;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
-import prerna.util.ContentChangedException;
 import prerna.util.DefaultImageGeneratorUtil;
 import prerna.util.EmailUtility;
 import prerna.util.EngineUtility;
 import prerna.util.NotificationConstants;
-import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 import prerna.web.requests.OverrideParametersServletRequest;
 import prerna.web.services.util.CatalogImageResponse;
 import prerna.web.services.util.WebUtility;
@@ -118,13 +128,11 @@ public class ProjectResource {
 	private static final Logger classLogger = LogManager.getLogger(ProjectResource.class);
 
 	private static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
-	// the table after a FROM, which the jdbc endpoints
-	// match against the insight's frame names
-	private static final Pattern FROM_TABLE = Pattern.compile("\\bFROM\\s+([\\w\\.]+)", Pattern.CASE_INSENSITIVE);
 	private static String defaultEmbedLogo = null;
 	private static boolean noLogo = false;
 
 	private boolean canAccessProject(User user, String projectId) throws IllegalAccessException {
+		projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
 		if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
 			throw new IllegalAccessException("Project " + projectId + " does not exist or user does not have access");
 		}
@@ -133,6 +141,7 @@ public class ProjectResource {
 	}
 
 	private boolean canAccessOrDiscoverableProject(User user, String projectId) throws IllegalAccessException {
+		projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
 		if (!SecurityProjectUtils.userCanViewProject(user, projectId)
 				&& !SecurityProjectUtils.projectIsDiscoverable(projectId)) {
 			throw new IllegalAccessException("Project " + projectId + " does not exist or user does not have access");
@@ -142,6 +151,7 @@ public class ProjectResource {
 	}
 
 	private boolean canAccessInsight(User user, String projectId, String insightId) throws IllegalAccessException {
+		projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
 		if (!SecurityInsightUtils.userCanViewInsight(user, projectId, insightId)) {
 			throw new IllegalAccessException("Insight does not exist or user does not have access to view");
 		}
@@ -149,13 +159,25 @@ public class ProjectResource {
 		return true;
 	}
 
+	///////////////////////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////////////////////////////
+	///////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	@POST
 	@Path("/updateSmssFile")
 	@Produces("application/json;charset=utf-8")
-	public Response updateSmssFile(@Context HttpServletRequest request, @PathParam("projectId") String projectId) {
-		// not required for containment. userIsOwner below resolves projectId against
-		// the PROJECT table, so a traversal value is rejected before it reaches the
-		// smss file path
+	@Operation(operationId = "updateSmssFile", summary = "Replace a project's smss file", description = "Replaces the smss file of a project the user owns (or any project, for an admin) and reopens the project with it. The project id, name and type cannot change; the old file is restored when the project cannot reopen with the new one.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = ProjectUpdateSmssFileRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The smss file was replaced", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "The project id is invalid, the current smss file cannot be found, the new file changes the project id, name or type, or the project could not be reopened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user is not the project's owner", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorText.class)))
+	public Response updateSmssFile(@Context HttpServletRequest request,
+			@Parameter(description = "The project id") @PathParam("projectId") String projectId) {
+		// not required for containment. projectExists/userIsOwner below resolve
+		// projectId against the PROJECT table on both the admin and non-admin branch,
+		// so a traversal value is rejected before it reaches the smss file path
 		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
 		if (!WebUtility.isSafePathSegment(projectId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -170,91 +192,40 @@ public class ProjectResource {
 			errorMap.put("error", "User session is invalid");
 			return WebUtility.getResponse(errorMap, 401);
 		}
-		// Only an owner saves here, admins included; an admin who does not own the
-		// project saves through /auth/admin/project/updateSmssFile
-		if (!SecurityProjectUtils.userIsOwner(user, projectId)) {
+		try {
+			boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
+			if (isAdmin) {
+				if (!SecurityProjectUtils.projectExists(projectId)) {
+					throw new IllegalAccessException("Project " + projectId + " does not exist.");
+				}
+			} else {
+				if (!SecurityProjectUtils.userIsOwner(user, projectId)) {
+					throw new IllegalAccessException("Project " + projectId
+							+ " does not exist or user does not have permissions to update the smss of the project. User must be the owner to perform this function.");
+				}
+			}
+		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put("error",
-					"Project " + projectId
-							+ " does not exist or user does not have permissions to update the smss of the project. "
-							+ "User must be the owner to perform this function.");
+			errorMap.put("error", e.getMessage());
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		try {
-			return WebUtility.getResponse(saveSmssFile(user, null, projectId, request.getParameter("smss"),
-					request.getParameter(SmssEditCopy.SMSS_HASH)), 200);
-		} catch (ContentChangedException e) {
-			return ResourceUtility.changedResponse(e);
-		} catch (IllegalAccessException e) {
-			return ResourceUtility.errorResponse(e.getMessage(), 403);
-		} catch (IllegalArgumentException e) {
-			return ResourceUtility.errorResponse(e.getMessage(), 400);
-		}
-	}
-
-	/**
-	 * Saves new smss content for a project and opens the project again with it. The
-	 * save is made from the copy of the smss the user read: it goes through only
-	 * while the smss is still as that copy was ({@link SmssEditCopy}), and holds
-	 * the project's lock so no other save comes between the check and the write.
-	 * The hidden values the new content left untouched are kept, and the smss file
-	 * is put back as it was when the project does not open with the new content.
-	 * Once the save goes through, a changed {@code PROJECT_DISPLAY_NAME} is also
-	 * saved to the security database, which catalog listings, page headers and
-	 * search read the name from. The caller has checked that the user may update
-	 * the project: its owner, or an admin through the admin endpoint. When only
-	 * admins can point a project at an external MCP server, an owner who is not an
-	 * admin cannot change the external MCP endpoint a project has, or add external
-	 * MCP keys to a project that has none
-	 * ({@link ProjectRemoteMCP#requireUserCanSaveSmss}).
-	 *
-	 * @param user           the user saving the smss, for the notification
-	 * @param adminUtils     the admin utilities when an admin saves through the
-	 *                       admin endpoint, which saves a changed display name in
-	 *                       admin mode; null when the project's owner saves
-	 * @param projectId      the project
-	 * @param newSmssContent the new content of the smss file
-	 * @param smssHash       the hash that came with the copy the user edited
-	 * @return the response body, which says the save went through and carries the
-	 *         new {@code smssHash}
-	 * @throws ContentChangedException  when the smss changed since that copy was
-	 *                                  read
-	 * @throws IllegalAccessException   when the content changes the external MCP
-	 *                                  endpoint or adds external MCP keys, and the
-	 *                                  user cannot
-	 * @throws IllegalArgumentException when the content cannot be saved or no hash
-	 *                                  is given, with the reason
-	 */
-	public static Map<String, Object> saveSmssFile(User user, SecurityAdminUtils adminUtils, String projectId,
-			String newSmssContent, String smssHash) throws IllegalAccessException {
-		ReentrantLock lock = ProjectSyncUtility.getProjectLock(projectId);
-		lock.lock();
-		try {
-			return saveSmssFileWhileLocked(user, adminUtils, projectId, newSmssContent, smssHash);
-		} finally {
-			lock.unlock();
-		}
-	}
-
-	private static Map<String, Object> saveSmssFileWhileLocked(User user, SecurityAdminUtils adminUtils,
-			String projectId, String newSmssContent, String smssHash) throws IllegalAccessException {
 		IProject project = Utility.getProject(projectId);
 		String currentSmssFileLocation = project.getSmssFilePath();
 		File currentSmssFile = new File(currentSmssFileLocation);
 		if (!currentSmssFile.exists() || !currentSmssFile.isFile()) {
-			throw new IllegalArgumentException("Could not find current project smss file");
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE, "Could not find current project smss file");
+			return WebUtility.getResponse(errorMap, 400);
 		}
-		SmssEditCopy.requireCurrent(project, smssHash);
 
 		// using the current smss properties
 		// and the new file contents
 		// unconceal any hidden values that have not been altered
 		Properties currentSmssProperties = project.getSmssProp();
+		String newSmssContent = request.getParameter("smss");
 		String unconcealedNewSmssContent = SmssUtilities.unconcealSmssSensitiveInfo(newSmssContent,
 				currentSmssProperties);
-		String oldDisplayName = currentSmssProperties.getProperty(Constants.PROJECT_DISPLAY_NAME);
-		String newDisplayName;
 
 		// validate the new SMSS
 		// that the user is not doing something they cannot do
@@ -264,27 +235,28 @@ public class ProjectResource {
 			if (!newProp.get(Constants.PROJECT).equals(currentSmssProperties.get(Constants.PROJECT))
 					|| !newProp.get(Constants.PROJECT_ALIAS).equals(currentSmssProperties.get(Constants.PROJECT_ALIAS))
 					|| !newProp.get(Constants.PROJECT_TYPE).equals(currentSmssProperties.get(Constants.PROJECT_TYPE))) {
-				throw new IllegalArgumentException("The project id, project name, and project type cannot be changed");
+				Map<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE,
+						"The project id, project name, and project type cannot be changed");
+				return WebUtility.getResponse(errorMap, 400);
 			}
-			newDisplayName = newProp.getProperty(Constants.PROJECT_DISPLAY_NAME);
-			// the external MCP keys as the project reads them once the content is saved
-			ProjectRemoteMCP.requireUserCanSaveSmss(user, project,
-					Utility.loadPropertiesString(unconcealedNewSmssContent));
 		}
 
-		// read the bytes of the current smss, to put them back in case of an error
-		byte[] currentSmssContent = null;
+		// read the current smss as text in case of an error
+		String currentSmssContent = null;
 		try {
-			currentSmssContent = Files.readAllBytes(currentSmssFile.toPath());
+			currentSmssContent = new String(Files.readAllBytes(Paths.get(currentSmssFile.toURI())));
 		} catch (IOException e) {
-			throw new IllegalArgumentException(
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE,
 					"An error occurred reading the current project smss details. Detailed message = " + e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
 		}
 		try {
-			// The project is closed, the smss file overwritten, and the project
-			// opened again from the new file so it runs with the new values
 			project.close();
-			SmssFile.write(currentSmssFile.toPath(), unconcealedNewSmssContent);
+			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
+				fw.write(unconcealedNewSmssContent);
+			}
 			project.open(currentSmssFileLocation);
 		} catch (Exception e) {
 			classLogger.error("Failed to apply updated project SMSS for project {}", projectId, e);
@@ -295,24 +267,23 @@ public class ProjectResource {
 				// will ignore this and try to reopen the project
 				classLogger.error("Failed to close project while reverting SMSS update for project {}", projectId, e1);
 			}
-			// The smss bytes read before the write go back into the file and the
-			// project is opened from it again; when that fails too, the error says
-			// the project could not be put back in working order. A file that still
-			// holds those bytes is not written again, so the project opens also when
-			// the new text could not be saved, such as on a full disk
-			try {
-				SmssFile.write(currentSmssFile.toPath(), currentSmssContent);
+			currentSmssFile.delete();
+			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
+				fw.write(currentSmssContent);
 				project.open(currentSmssFileLocation);
 			} catch (Exception e2) {
 				classLogger.error("Failed to restore original project SMSS for project {}", projectId, e2);
-				throw new IllegalArgumentException(
-						"A fatal error occurred and could not revert the project to an operational state. "
-								+ "Detailed message = " + e2.getMessage());
+				Map<String, String> errorMap = new HashMap<>();
+				errorMap.put(Constants.ERROR_MESSAGE,
+						"A fatal error occurred and could not revert the project to an operational state. Detailed message = "
+								+ e2.getMessage());
+				return WebUtility.getResponse(errorMap, 400);
 			}
-			throw new IllegalArgumentException(
+			Map<String, String> errorMap = new HashMap<>();
+			errorMap.put(Constants.ERROR_MESSAGE,
 					"An error occurred initializing the new project details. Detailed message = " + e.getMessage());
+			return WebUtility.getResponse(errorMap, 400);
 		}
-		syncDisplayNameToSecurityDb(user, adminUtils, projectId, oldDisplayName, newDisplayName);
 
 		// push to cloud
 		ClusterUtil.pushProjectSmss(projectId);
@@ -328,46 +299,14 @@ public class ProjectResource {
 
 		Map<String, Object> success = new HashMap<>();
 		success.put("success", true);
-		// The hash of the smss as saved, which the caller's next save sends back
-		success.put(SmssEditCopy.SMSS_HASH, SmssEditCopy.read(project).getSmssHash());
-		return success;
-	}
-
-	/**
-	 * Saves the display name from a saved smss to the security database, where
-	 * catalog listings, page headers and search read it, when the
-	 * {@code PROJECT_DISPLAY_NAME} value changed and is not blank. The smss is
-	 * already saved when this runs, so a failure is logged and the save still goes
-	 * through.
-	 *
-	 * @param user           the user who saved the smss
-	 * @param adminUtils     the admin utilities for an admin's save, or null for
-	 *                       the owner's
-	 * @param projectId      the project
-	 * @param oldDisplayName the display name in the smss before the save
-	 * @param newDisplayName the display name in the saved smss
-	 */
-	private static void syncDisplayNameToSecurityDb(User user, SecurityAdminUtils adminUtils, String projectId,
-			String oldDisplayName, String newDisplayName) {
-		if (newDisplayName == null || newDisplayName.isBlank() || newDisplayName.equals(oldDisplayName)) {
-			return;
-		}
-		try {
-			if (adminUtils != null) {
-				adminUtils.setProjectDisplayName(projectId, newDisplayName);
-			} else {
-				SecurityProjectUtils.setProjectDisplayName(user, projectId, newDisplayName);
-			}
-		} catch (Exception e) {
-			classLogger.error(
-					"Saved the smss of project {} but could not save its display name to the security database",
-					projectId, e);
-		}
+		return WebUtility.getResponse(success, 200);
 	}
 
 	@POST
 	@Path("/runReactor/{reactorName}")
 	@Produces("application/json;charset=utf-8")
+	// Hidden: has a path parameter and a JSON request body, and no client calls it
+	@Hidden
 	public Response runReactor(@Context HttpServletRequest request, @PathParam("projectId") String projectId,
 			@PathParam("reactorName") String reactorName) {
 		projectId = WebUtility.inputSanitizer(projectId);
@@ -395,8 +334,7 @@ public class ProjectResource {
 		try {
 			if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
 				throw new IllegalAccessException("Project " + projectId
-						+ " does not exist or user does not have permissions to update the smss of the project. "
-						+ "User must be the owner to perform this function.");
+						+ " does not exist or user does not have permissions to update the smss of the project. User must be the owner to perform this function.");
 			}
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -405,8 +343,6 @@ public class ProjectResource {
 		}
 
 		IProject project = Utility.getProject(projectId);
-		// The reactor runs in a throwaway insight that carries the user and is
-		// never added to the insight store
 		String insightId = "TempInsight_" + UUID.randomUUID().toString();
 		Insight insight = new Insight();
 		insight.setInsightId(insightId);
@@ -414,7 +350,6 @@ public class ProjectResource {
 		// assume we have a json in the body being passed
 		try {
 			JsonObject jsonObject = JsonParser.parseReader(request.getReader()).getAsJsonObject();
-			// Each top level key of the body becomes one of the reactor's inputs
 			NounStore nounStore = NounStore.flushJsonToNounStore(jsonObject);
 			IReactor reactor = project.getReactor(reactorName);
 			if (reactor == null) {
@@ -441,9 +376,6 @@ public class ProjectResource {
 							"no-store, no-cache, must-revalidate, max-age=0, post-check=0, pre-check=0")
 					.header("Pragma", "no-cache").build();
 		} catch (Exception e) {
-			// a successful run clears the thread once its response is streamed; a
-			// failure has no stream to do it
-			ThreadStore.remove();
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
 			return WebUtility.getResponse(errorMap, 400);
@@ -457,6 +389,8 @@ public class ProjectResource {
 	@GET
 	@Path("/landing")
 	@Produces(MediaType.TEXT_HTML)
+	// Hidden: has a path parameter and answers with HTML, and no client calls it
+	@Hidden
 	public Response getProjectLandingPage(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId) {
 		User user = null;
@@ -498,8 +432,6 @@ public class ProjectResource {
 				// CacheControl cc = new CacheControl();
 				// cc.setMaxAge(1);
 				// cc.setPrivate(true);
-				// The tag is the hash of the page text, so a browser that sends it back
-				// gets 304 Not Modified until the page changes
 				EntityTag etag = new EntityTag(Integer.toString(html.hashCode()));
 				ResponseBuilder builder = coreRequest.evaluatePreconditions(etag);
 
@@ -528,6 +460,8 @@ public class ProjectResource {
 	@GET
 	@Path("/downloadProjectAsset/{relPath}")
 	@Produces({ MediaType.TEXT_HTML, MediaType.APPLICATION_OCTET_STREAM })
+	// Hidden: has path parameters and answers with a file, and no client calls it
+	@Hidden
 	public Response downloadProjectAsset(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId, @PathParam("relPath") String relPath) {
 		// not required for containment. canAccessProject below resolves projectId
@@ -608,6 +542,8 @@ public class ProjectResource {
 	@GET
 	@Path("/embedLogo")
 	@Produces({ MediaType.TEXT_HTML, MediaType.APPLICATION_OCTET_STREAM })
+	// Hidden: has a path parameter and answers with an image file, and no client calls it
+	@Hidden
 	public Response getEmbedUrl(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId, @QueryParam("insightId") String insightId) {
 
@@ -676,8 +612,6 @@ public class ProjectResource {
 	}
 
 	private static String getEmbedLogo() {
-		// The path is worked out on the first call and kept in static fields; an
-		// unset EMBED_URL_LOGO setting or NONE means there is no logo
 		if (ProjectResource.defaultEmbedLogo == null) {
 			String embedFileName = Utility.getDIHelperProperty(Constants.EMBED_URL_LOGO);
 			if (embedFileName == null || embedFileName.equalsIgnoreCase("NONE")) {
@@ -712,8 +646,17 @@ public class ProjectResource {
 	@Path("/image/upload")
 	@Consumes(MediaType.MULTIPART_FORM_DATA)
 	@Produces(MediaType.APPLICATION_JSON)
+	@Operation(operationId = "upload", summary = "Set a project's catalog image", description = "Replaces the catalog image of a project the user can edit with one PNG, JPEG or GIF of at most 10 MiB, sent as the only part of a multipart form.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(mediaType = "multipart/form-data", schema = @Schema(implementation = ProjectImageUploadRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The image was stored", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ProjectImageUploadResult.class)))
+	@ApiResponse(responseCode = "400", description = "The project id is invalid, or the form is not exactly one valid image in the file field", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The project does not exist or the user cannot edit it", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "413", description = "The image is larger than 10 MiB, or the form has too many parts", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "415", description = "The request is not multipart, or the image is not a PNG, JPEG or GIF", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "The image could not be stored", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response uploadImage(@Context ServletContext context, @Context HttpServletRequest request,
-			@PathParam("projectId") String projectId) {
+			@Parameter(description = "The project id") @PathParam("projectId") String projectId) {
 		return CatalogImageUploader.upload(context, request, projectId, true);
 	}
 
@@ -722,6 +665,8 @@ public class ProjectResource {
 	@Path("/projectImage/upload")
 	@Consumes(MediaType.MULTIPART_FORM_DATA)
 	@Produces(MediaType.APPLICATION_JSON)
+	// Hidden: has a path parameter and a multipart request body, and no client calls it (image/upload is the same upload)
+	@Hidden
 	public Response uploadProjectImage(@Context ServletContext context, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId) {
 		return uploadImage(context, request, projectId);
@@ -735,8 +680,14 @@ public class ProjectResource {
 	@Path("/projectImage/download")
 	@Produces({ "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
 			MediaType.APPLICATION_OCTET_STREAM })
+	@Operation(operationId = "download", summary = "Download a project's catalog image", description = "Returns the catalog image of a project the user can view or discover, or the stock image when it has none. Honors If-None-Match.")
+	@Parameter(name = "theme", in = ParameterIn.QUERY, description = "The theme of the stock image to fall back to", required = false, schema = @Schema(types = "string", allowableValues = { "light", "dark" }))
+	@ApiResponse(responseCode = "200", description = "The image", content = { @Content(mediaType = "image/png", schema = @Schema(types = "string", format = "binary")), @Content(mediaType = "image/jpeg", schema = @Schema(types = "string", format = "binary")), @Content(mediaType = "image/gif", schema = @Schema(types = "string", format = "binary")), @Content(mediaType = "image/webp", schema = @Schema(types = "string", format = "binary")), @Content(mediaType = "image/svg+xml", schema = @Schema(types = "string", format = "binary")), @Content(mediaType = "application/octet-stream", schema = @Schema(types = "string", format = "binary")) })
+	@ApiResponse(responseCode = "304", description = "The image has not changed since the If-None-Match entity tag")
+	@ApiResponse(responseCode = "400", description = "The project id is invalid, or the image could not be found", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user, or the user cannot view or discover the project", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorText.class)))
 	public Response downloadProjectImage(@Context final Request coreRequest, @Context HttpServletRequest request,
-			@PathParam("projectId") String projectId) {
+			@Parameter(description = "The project id") @PathParam("projectId") String projectId) {
 		// not required for containment. canAccessOrDiscoverableProject below resolves
 		// projectId against the PROJECT table on both the view and discoverable branch,
 		// so a traversal value is rejected before it reaches the image path
@@ -766,8 +717,6 @@ public class ProjectResource {
 		String imageTheme = request.getParameter("theme");
 		// Instance-managed projects have one consistent badge in every storage mode.
 		File exportFile = DefaultImageGeneratorUtil.getSystemProjectImage(projectId, imageTheme);
-		// Otherwise CouchDB serves the image when it is on; a CouchDB failure is
-		// logged and the image is looked for on disk instead
 		if (exportFile == null && CouchUtil.COUCH_ENABLED) {
 			try {
 				Map<String, String> selectors = new HashMap<>();
@@ -788,13 +737,10 @@ public class ProjectResource {
 		}
 		if (exportFile != null && exportFile.exists()) {
 			String exportName = projectId + "_Image." + FilenameUtils.getExtension(exportFile.getAbsolutePath());
-			// The tag changes whenever the file is replaced, since it joins the
-			// file's path, last change time and size
 			EntityTag etag = new EntityTag(Integer.toHexString(exportFile.getAbsolutePath().hashCode()) + "-"
 					+ exportFile.lastModified() + "-" + exportFile.length());
 			return CatalogImageResponse.withBrowserCache(coreRequest, Response.ok(exportFile)
-					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName))
-					.tag(etag).build());
+					.header("Content-Disposition", "attachment; filename=" + exportName).tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "error sending image file");
@@ -836,6 +782,8 @@ public class ProjectResource {
 	@Path("/insightImage/download")
 	@Produces({ "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
 			MediaType.APPLICATION_OCTET_STREAM })
+	// Hidden: has a path parameter and answers with an image file, and no client calls it
+	@Hidden
 	public Response downloadInsightImage(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId, @QueryParam("rdbmsId") String id,
 			@QueryParam("params") String params) {
@@ -872,8 +820,6 @@ public class ProjectResource {
 
 		sessionId = request.getSession(false).getId();
 
-		// CouchDB serves the image when it is on; a CouchDB failure is logged and
-		// the image is looked for on disk instead
 		if (CouchUtil.COUCH_ENABLED) {
 			try {
 				Map<String, String> selectors = new HashMap<>();
@@ -904,8 +850,7 @@ public class ProjectResource {
 			}
 
 			return CatalogImageResponse.withContentType(Response.ok(exportFile)
-					.header("Content-Disposition", WebUtility.responseHeaderValue("attachment; filename=" + exportName))
-					.tag(etag).build());
+					.header("Content-Disposition", "attachment; filename=" + exportName).tag(etag).build());
 		} else {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put(Constants.ERROR_MESSAGE, "Error sending image file");
@@ -928,9 +873,6 @@ public class ProjectResource {
 		String fileLocation;
 		try {
 			java.nio.file.Path versionRoot = Paths.get(WebUtility.normalizePath(versionFolder));
-			// Params, URL encoded into one folder name, pick the image saved for
-			// them; no params, an empty value or the text undefined, pick the
-			// insight's own folder
 			if (params != null && !params.isEmpty() && !params.equals("undefined")) {
 				String encodedParams = Utility.encodeURIComponent(params);
 				fileLocation = WebUtility
@@ -1004,75 +946,21 @@ public class ProjectResource {
 		FileFilter imageExtensionFilter = new WildcardFileFilter(extensions);
 		File baseFolder = new File(WebUtility.normalizePath(baseDir));
 		File[] imageFiles = baseFolder.listFiles(imageExtensionFilter);
-		// Any one of the image files, in the order the file system lists them
 		if (imageFiles != null && imageFiles.length > 0) {
 			return imageFiles[0];
 		}
 		return null;
 	}
 
-	/**
-	 * Runs the SQL in the {@code sql} query parameter on an insight and answers the
-	 * result serialized, as {@link #runJdbcSqlAsBinary} does.
-	 *
-	 * @param projectId       the project of a saved insight, or session for an
-	 *                        insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param sql             the SQL to run
-	 * @param open            true to open the saved insight first
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @return the serialized result, or a serialized message when it cannot run
-	 */
 	@GET
 	@Path("/jdbc")
 	@Produces(MediaType.APPLICATION_OCTET_STREAM)
+	// Hidden: has a path parameter and answers with a file, and no client calls it
+	@Hidden
 	public StreamingOutput getJDBCOutput(@PathParam("projectId") String projectId,
 			@QueryParam("insightId") String insightId, @QueryParam("sql") String sql, @QueryParam("open") String open,
 			@Context HttpServletRequest request, @Context ResourceContext resourceContext) {
-		return runJdbcSqlAsBinary(projectId, insightId, sql, open, request, resourceContext);
-	}
 
-	/**
-	 * Runs the SQL sent as the request body on an insight and answers the result
-	 * serialized, as {@link #runJdbcSqlAsBinary} does.
-	 *
-	 * @param projectId       the project of a saved insight, or session for an
-	 *                        insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param open            true to open the saved insight first
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @param sql             the SQL to run, the whole request body
-	 * @return the serialized result, or a serialized message when it cannot run
-	 */
-	@POST
-	@Path("/jdbc")
-	@Produces(MediaType.APPLICATION_OCTET_STREAM)
-	public StreamingOutput postJDBCOutput(@PathParam("projectId") String projectId,
-			@QueryParam("insightId") String insightId, @QueryParam("open") String open,
-			@Context HttpServletRequest request, @Context ResourceContext resourceContext, String sql) {
-		return runJdbcSqlAsBinary(projectId, insightId, sql, open, request, resourceContext);
-	}
-
-	/**
-	 * Runs SQL on an insight and answers the result serialized. A table prefix in
-	 * the SQL that names the project, or the saved insight, is stripped. With
-	 * open=true and a project id the saved insight is opened in a new insight
-	 * first; otherwise the insight is one already open, found in the insight store
-	 * by its id.
-	 *
-	 * @param projectId       the project of a saved insight, or session (or null)
-	 *                        for an insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param sql             the SQL to run
-	 * @param open            true to open the saved insight first
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @return the serialized result, or a serialized message when it cannot run
-	 */
-	private StreamingOutput runJdbcSqlAsBinary(String projectId, String insightId, String sql, String open,
-			HttpServletRequest request, ResourceContext resourceContext) {
 		projectId = WebUtility.inputSanitizer(projectId);
 		insightId = WebUtility.inputSanitizer(insightId);
 
@@ -1084,8 +972,15 @@ public class ProjectResource {
 		if (session == null) {
 			return WebUtility.getBinarySO("You are not authorized");
 		}
-		if (ValueUtils.isBlank(sql)) {
-			return WebUtility.getBinarySO("No SQL to run");
+		if (sql == null) {
+			try {
+				sql = IOUtils.toString(request.getReader());
+				sql = sql.replace("'", "\\\'");
+				sql = sql.replace("\"", "\\\"");
+			} catch (IOException e) {
+				classLogger.error("Failed to read SQL payload for JDBC output for project {} and insight {}", projectId,
+						insightId, e);
+			}
 		}
 
 		// try to clean up project
@@ -1093,8 +988,6 @@ public class ProjectResource {
 		// new insight and exisitng insight
 		sql = tryReplacements(sql, projectId);
 
-		// Only open=true with a project id opens the saved insight first; otherwise
-		// the insight is one already open, found in the insight store by its id
 		boolean firstTime = !projectId.equalsIgnoreCase("session") && (open != null && open.equalsIgnoreCase("true"));
 
 		// first time
@@ -1103,8 +996,6 @@ public class ProjectResource {
 			// what was passed in since it is the true rdbms values
 			sql = tryReplacements(sql, insightId);
 
-			// OpenInsight runs as a pixel through NameServer, in a new insight, and
-			// the id of the insight it opened is read from the pixel's output
 			NameServer server = resourceContext.getResource(NameServer.class);
 			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
 			Map<String, String> paramMap = new HashMap<String, String>();
@@ -1133,8 +1024,7 @@ public class ProjectResource {
 			}
 		}
 		// now we have the insight id.. execute
-		Insight insight = ResourceUtility.getCallerInsight(insightId,
-				(User) session.getAttribute(Constants.SESSION_USER));
+		Insight insight = InsightStore.getInstance().get(insightId);
 		if (insight == null) {
 			return WebUtility.getBinarySO("No such insight");
 		}
@@ -1149,6 +1039,7 @@ public class ProjectResource {
 			// add the instance so it can refer going forward
 			if (output instanceof Map) {
 				((Map) output).put("INSIGHT_INSTANCE", insightId);
+				System.err.println(output);
 			}
 
 			if (output == null) {
@@ -1157,9 +1048,7 @@ public class ProjectResource {
 
 			return WebUtility.getBinarySO(output);
 		} catch (Exception e) {
-			classLogger.error("Failed to run the SQL for JDBC output for project {} and insight {}", projectId,
-					insightId, e);
-			return WebUtility.getBinarySO("Unable to generate output from sql: " + sql);
+			return WebUtility.getBinarySO(e);
 		}
 	}
 
@@ -1170,9 +1059,6 @@ public class ProjectResource {
 	 * @return
 	 */
 	private String tryReplacements(String str, String find) {
-		// Strips every copy of the first of these prefixes found in the SQL, each
-		// followed by a dot: the id, the id with dashes as underscores, either one
-		// in double quotes, or the underscore form in escaped double quotes
 		if (str.contains(find + ".")) {
 			str = str.replace(find + ".", "");
 		} else if (str.contains(find.replace("-", "_") + ".")) {
@@ -1187,64 +1073,16 @@ public class ProjectResource {
 		return str;
 	}
 
-	/**
-	 * Runs the SQL in the {@code sql} query parameter on an insight's frame and
-	 * answers the result as JSON, as {@link #runJdbcSqlAsJson} does.
-	 *
-	 * @param projectId       the project of a saved insight, or session for an
-	 *                        insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param sql             the SQL to run
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @return the result as JSON, or a message when it cannot run
-	 */
 	@GET
-	@Path("/jdbc_json")
-	@Produces(MediaType.APPLICATION_JSON)
-	public StreamingOutput getJDBCJsonOutput(@PathParam("projectId") String projectId,
-			@QueryParam("insightId") String insightId, @QueryParam("sql") String sql,
-			@Context HttpServletRequest request, @Context ResourceContext resourceContext) {
-		return runJdbcSqlAsJson(projectId, insightId, sql, request, resourceContext);
-	}
-
-	/**
-	 * Runs the SQL sent as the request body on an insight's frame and answers the
-	 * result as JSON, as {@link #runJdbcSqlAsJson} does.
-	 *
-	 * @param projectId       the project of a saved insight, or session for an
-	 *                        insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @param sql             the SQL to run, the whole request body
-	 * @return the result as JSON, or a message when it cannot run
-	 */
 	@POST
 	@Path("/jdbc_json")
 	@Produces(MediaType.APPLICATION_JSON)
-	public StreamingOutput postJDBCJsonOutput(@PathParam("projectId") String projectId,
-			@QueryParam("insightId") String insightId, @Context HttpServletRequest request,
-			@Context ResourceContext resourceContext, String sql) {
-		return runJdbcSqlAsJson(projectId, insightId, sql, request, resourceContext);
-	}
+	// Hidden: has a path parameter and reads the SQL from a raw body, and no client calls it
+	@Hidden
+	public StreamingOutput getJDBCJsonOutput(@PathParam("projectId") String projectId,
+			@QueryParam("insightId") String insightId, @QueryParam("sql") String sql,
+			@Context HttpServletRequest request, @Context ResourceContext resourceContext) {
 
-	/**
-	 * Runs SQL on one of an insight's frames, picked by {@link #frameToQuery}, and
-	 * answers the result as JSON. With a project id the saved insight is opened in
-	 * a new insight on every call; otherwise the insight is one already open, found
-	 * in the insight store by its id.
-	 *
-	 * @param projectId       the project of a saved insight, or session (or null)
-	 *                        for an insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param sql             the SQL to run
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @return the result as JSON, or a message when it cannot run
-	 */
-	private StreamingOutput runJdbcSqlAsJson(String projectId, String insightId, String sql, HttpServletRequest request,
-			ResourceContext resourceContext) {
 		projectId = WebUtility.inputSanitizer(projectId);
 		insightId = WebUtility.inputSanitizer(insightId);
 
@@ -1257,13 +1095,18 @@ public class ProjectResource {
 			return WebUtility.getSO("You are not authorized");
 		}
 
-		if (ValueUtils.isBlank(sql)) {
-			return WebUtility.getSO("No SQL to run");
+		sql = WebUtility.inputSanitizer(sql);
+		if (sql == null) {
+			try {
+				sql = WebUtility.inputSanitizer(IOUtils.toString(request.getReader()));
+				sql = sql.replace("'", "\\\'");
+				sql = sql.replace("\"", "\\\"");
+			} catch (IOException e) {
+				classLogger.error("Failed to read SQL payload for JDBC JSON output for project {} and insight {}",
+						projectId, insightId, e);
+			}
 		}
 
-		// With a project id the saved insight is opened in a new insight on every
-		// call, and the new id replaces the one sent; without one, the insight is
-		// one already open, found in the insight store by its id
 		if (!projectId.equalsIgnoreCase("session")) {
 			NameServer server = resourceContext.getResource(NameServer.class);
 			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
@@ -1292,17 +1135,37 @@ public class ProjectResource {
 						projectId, insightId, e);
 			}
 		}
-		Insight insight = ResourceUtility.getCallerInsight(insightId,
-				(User) session.getAttribute(Constants.SESSION_USER));
+		Insight insight = InsightStore.getInstance().get(insightId);
 		if (insight == null) {
 			return WebUtility.getSO("No such insight");
 		}
 		List<String> allFrames = insight.getVarStore().getFrameKeysCopy();
-		if (allFrames.isEmpty()) {
-			return WebUtility.getSO("The insight has no frame to query");
-		}
 		try {
-			Object output = insight.query(sql, frameToQuery(sql, allFrames));
+			// try determine the frame from the SQL statement, otherwise null
+			Object output = null;
+			if (allFrames.size() > 1) {
+				Pattern pattern = Pattern.compile("\\bFROM\\s+([\\w\\.]+)", Pattern.CASE_INSENSITIVE);
+				Matcher matcher = pattern.matcher(sql);
+				FIND_PROPER_FRAME: while (matcher.find()) {
+					String possibleFrame = matcher.group(1);
+					// validate it matches a frame
+					for (String frameName : allFrames) {
+						if (possibleFrame.equalsIgnoreCase(frameName)) {
+							// need to use the frame name for proper casing in varstore
+							output = insight.query(sql, frameName);
+							break FIND_PROPER_FRAME;
+						}
+					}
+				}
+				// if we didn't find a frame
+				// just try the default insight frame...
+				if (output == null) {
+					output = insight.query(sql, null);
+				}
+			} else {
+				// we only have 1 frame so just pick it
+				output = insight.query(sql, allFrames.get(0));
+			}
 
 			// add the instance so it can refer going forward
 			if (output instanceof Map) {
@@ -1314,69 +1177,19 @@ public class ProjectResource {
 			}
 			return WebUtility.getSO(output);
 		} catch (Exception e) {
-			classLogger.error("Failed to run the SQL for JDBC JSON output for project {} and insight {}", projectId,
-					insightId, e);
-			return WebUtility.getSO("Unable to generate output from sql: " + sql);
+			return WebUtility.getSO(ExceptionUtils.getStackFrames(e));
 		}
 	}
 
-	/**
-	 * Runs the SQL in the {@code sql} query parameter on an insight's frame and
-	 * streams the result as CSV, as {@link #runJdbcSqlAsCsv} does.
-	 *
-	 * @param projectId       the project of a saved insight, or session for an
-	 *                        insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param sql             the SQL to run
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @return the result as CSV, or a message when it cannot run
-	 */
+	@POST
 	@GET
 	@Path("/jdbc_csv")
 	@Produces(MediaType.TEXT_PLAIN + ";charset=utf-8")
+	// Hidden: has a path parameter and answers with CSV text, and no client calls it
+	@Hidden
 	public StreamingOutput getJDBCCSVOutput(@PathParam("projectId") String projectId,
 			@QueryParam("insightId") String insightId, @QueryParam("sql") String sql,
 			@Context HttpServletRequest request, @Context ResourceContext resourceContext) {
-		return runJdbcSqlAsCsv(projectId, insightId, sql, request, resourceContext);
-	}
-
-	/**
-	 * Runs the SQL sent as the request body on an insight's frame and streams the
-	 * result as CSV, as {@link #runJdbcSqlAsCsv} does.
-	 *
-	 * @param projectId       the project of a saved insight, or session for an
-	 *                        insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @param sql             the SQL to run, the whole request body
-	 * @return the result as CSV, or a message when it cannot run
-	 */
-	@POST
-	@Path("/jdbc_csv")
-	@Produces(MediaType.TEXT_PLAIN + ";charset=utf-8")
-	public StreamingOutput postJDBCCSVOutput(@PathParam("projectId") String projectId,
-			@QueryParam("insightId") String insightId, @Context HttpServletRequest request,
-			@Context ResourceContext resourceContext, String sql) {
-		return runJdbcSqlAsCsv(projectId, insightId, sql, request, resourceContext);
-	}
-
-	/**
-	 * Runs SQL on one of an insight's frames, picked by {@link #frameToQuery}, and
-	 * streams the CSV file the insight writes to its cache folder. The saved
-	 * insight is opened as {@link #runJdbcSqlAsJson} opens it.
-	 *
-	 * @param projectId       the project of a saved insight, or session (or null)
-	 *                        for an insight already open
-	 * @param insightId       the saved insight's id, or the open insight's id
-	 * @param sql             the SQL to run
-	 * @param request         the request
-	 * @param resourceContext where NameServer is read from to open the insight
-	 * @return the result as CSV, or a message when it cannot run
-	 */
-	private StreamingOutput runJdbcSqlAsCsv(String projectId, String insightId, String sql, HttpServletRequest request,
-			ResourceContext resourceContext) {
 		projectId = WebUtility.inputSanitizer(projectId);
 		insightId = WebUtility.inputSanitizer(insightId);
 
@@ -1389,13 +1202,20 @@ public class ProjectResource {
 			return WebUtility.getSO("You are not authorized");
 		}
 
-		if (ValueUtils.isBlank(sql)) {
-			return WebUtility.getSO("No SQL to run");
+		if (sql == null) {
+			try {
+				sql = IOUtils.toString(request.getReader());
+				sql = sql.replace("'", "\\\'");
+				sql = sql.replace("\"", "\\\"");
+			} catch (IOException e) {
+				classLogger.error("Failed to read SQL payload for JDBC CSV output for project {} and insight {}",
+						projectId, insightId, e);
+			}
 		}
 
-		// With a project id the saved insight is opened in a new insight on every
-		// call, as in runJdbcSqlAsJson
-		if (!projectId.equalsIgnoreCase("session")) {
+		if (!projectId.equalsIgnoreCase("session")) // && InsightStore.getInstance().get(insightId) == null) // see if
+													// you can open the insight
+		{
 			NameServer server = resourceContext.getResource(NameServer.class);
 			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
 			Map<String, String> paramMap = new HashMap<String, String>();
@@ -1424,24 +1244,41 @@ public class ProjectResource {
 			}
 		}
 
-		Insight insight = ResourceUtility.getCallerInsight(insightId,
-				(User) session.getAttribute(Constants.SESSION_USER));
+		Insight insight = InsightStore.getInstance().get(insightId);
 		if (insight == null) {
 			return WebUtility.getSO("No such insight");
 		}
 		List<String> allFrames = insight.getVarStore().getFrameKeysCopy();
-		if (allFrames.isEmpty()) {
-			return WebUtility.getSO("The insight has no frame to query");
-		}
 		try {
-			Object output = insight.queryCSV(sql, frameToQuery(sql, allFrames));
+			// try determine the frame from the SQL statement, otherwise null
+			Object output = null;
+			if (allFrames.size() > 1) {
+				Pattern pattern = Pattern.compile("\\bFROM\\s+([\\w\\.]+)", Pattern.CASE_INSENSITIVE);
+				Matcher matcher = pattern.matcher(sql);
+				FIND_PROPER_FRAME: while (matcher.find()) {
+					String possibleFrame = matcher.group(1);
+					// validate it matches a frame
+					for (String frameName : allFrames) {
+						if (possibleFrame.equalsIgnoreCase(frameName)) {
+							// need to use the frame name for proper casing in varstore
+							output = insight.queryCSV(sql, frameName);
+							break FIND_PROPER_FRAME;
+						}
+					}
+				}
+				// if we didn't find a frame
+				// just try the default insight frame...
+				if (output == null) {
+					output = insight.queryCSV(sql, null);
+				}
+			} else {
+				// we only have 1 frame so just pick it
+				output = insight.query(sql, allFrames.get(0));
+			}
 
 			if (output == null) {
 				return WebUtility.getSO("Unable to generate output from sql: " + sql);
 			}
-			// The output is read as the path of a CSV file, which is streamed only
-			// when it is a regular file inside the insight cache folder; getSOFile
-			// deletes it once streamed
 			java.nio.file.Path cacheRoot = Paths.get(Utility.getInsightCacheDir()).toRealPath();
 			java.nio.file.Path outputPath = Paths.get(output.toString());
 			java.nio.file.Path csvPath = (outputPath.isAbsolute() ? outputPath : cacheRoot.resolve(outputPath))
@@ -1452,36 +1289,8 @@ public class ProjectResource {
 			return WebUtility.getSOFile(csvPath.toString());
 
 		} catch (Exception e) {
-			classLogger.error("Failed to run the SQL for JDBC CSV output for project {} and insight {}", projectId,
-					insightId, e);
-			return WebUtility.getSO("Unable to generate output from sql: " + sql);
+			return WebUtility.getSO(ExceptionUtils.getStackFrames(e));
 		}
-	}
-
-	/**
-	 * Picks the frame a jdbc endpoint runs its SQL on. An insight with one frame
-	 * uses it. With several, the first table after a FROM that names one of them
-	 * picks it, in the frame's own casing; otherwise the insight's current frame is
-	 * used.
-	 *
-	 * @param sql    the SQL sent to the endpoint
-	 * @param frames the names of the insight's frames, at least one
-	 * @return the frame name, or null for the insight's current frame
-	 */
-	private static String frameToQuery(String sql, List<String> frames) {
-		if (frames.size() == 1) {
-			return frames.get(0);
-		}
-		Matcher matcher = FROM_TABLE.matcher(sql);
-		while (matcher.find()) {
-			String table = matcher.group(1);
-			for (String frameName : frames) {
-				if (table.equalsIgnoreCase(frameName)) {
-					return frameName;
-				}
-			}
-		}
-		return null;
 	}
 
 }

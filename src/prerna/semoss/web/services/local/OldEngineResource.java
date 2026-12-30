@@ -28,6 +28,7 @@
 package prerna.semoss.web.services.local;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -36,12 +37,15 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.annotation.security.PermitAll;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
+import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -51,6 +55,16 @@ import prerna.engine.api.IDatabaseEngine;
 import prerna.forms.AbstractFormBuilder;
 import prerna.forms.FormBuilder;
 import prerna.forms.FormFactory;
+import prerna.om.Insight;
+import prerna.om.InsightStore;
+import prerna.om.ThreadStore;
+import prerna.reactor.PixelPlanner;
+import prerna.reactor.legacy.playsheets.GetPlaysheetParamsReactor;
+import prerna.reactor.legacy.playsheets.RunPlaysheetReactor;
+import prerna.sablecc2.om.GenRowStruct;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.web.services.util.WebUtility;
 
@@ -59,6 +73,9 @@ import prerna.web.services.util.WebUtility;
 public class OldEngineResource {
 
 	private static final Logger classLogger = LogManager.getLogger(OldEngineResource.class);
+
+	@Deprecated
+	private static final String APP_KEY = "app";
 
 	// gets everything specific to an engine
 	// essentially this is a wrapper over the engine
@@ -70,10 +87,108 @@ public class OldEngineResource {
 		this.coreEngine = coreEngine;
 	}
 
+	/**
+	 * Uses the title of an insight to get the Insight object as well as the options
+	 * and params Insight object has label (e.g. What is the list of Directors?) and
+	 * propHash which contains order, output, engine, sparql, uri, id
+	 * 
+	 * @param insight
+	 * @return
+	 */
+	@Deprecated
+	@GET
+	@Path("insight")
+	@Produces("application/json")
+	// Hidden: reached only through the /engine/e-{engine} locator, which has a path parameter, and no client calls it
+	@Hidden
+	public Response getInsightParams(@QueryParam("insight") String insightId) {
+		insightId = WebUtility.inputSanitizer(insightId);
+
+		// mocking inputs until FE makes full pixel call
+		GetPlaysheetParamsReactor paramR = new GetPlaysheetParamsReactor();
+		paramR.In();
+		GenRowStruct grs1 = new GenRowStruct();
+		grs1.add(new NounMetadata(coreEngine.getEngineId(), PixelDataType.CONST_STRING));
+		paramR.getNounStore().addNoun(ReactorKeysEnum.DATABASE.getKey(), grs1);
+		paramR.getNounStore().addNoun(APP_KEY, grs1);
+		GenRowStruct grs2 = new GenRowStruct();
+		grs2.add(new NounMetadata(insightId, PixelDataType.CONST_STRING));
+		paramR.getNounStore().addNoun(ReactorKeysEnum.ID.getKey(), grs2);
+
+		NounMetadata retNoun = paramR.execute();
+		return WebUtility.getResponse(retNoun.getValue(), 200);
+	}
+
+	/**
+	 * Executes a particular insight or runs a custom query on the specified
+	 * playsheet To run custom query: must pass playsheet and sparql To run stored
+	 * insight: must pass insight (the actual question), and a string of params
+	 * 
+	 * @param form
+	 * @param request
+	 * @param response
+	 * @return playsheet.getData()--it depends on the playsheet
+	 */
+	@Deprecated
+	@POST
+	@Path("output")
+	@Produces("application/json")
+	// Hidden: reached only through the /engine/e-{engine} locator, which has a path parameter, and no client calls it
+	@Hidden
+	public Response createOutput(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
+		HttpSession session = request.getSession(true);
+		User user = ((User) session.getAttribute(Constants.SESSION_USER));
+
+		Gson gson = new Gson();
+		String insightId = form.getFirst("insight");
+		Map<String, List<Object>> params = null;
+		if (form.getFirst("params") != null && !form.getFirst("params").isEmpty()) {
+			params = gson.fromJson(form.getFirst("params"), new TypeToken<Map<String, List<Object>>>() {
+			}.getType());
+		}
+
+		// mocking inputs until FE makes full pixel call
+		RunPlaysheetReactor playsheetRunReactor = new RunPlaysheetReactor();
+		playsheetRunReactor.In();
+		// make an insight to set
+		// so we can pass the user
+		Insight dummyIn = new Insight();
+		InsightStore.getInstance().put(dummyIn);
+		InsightStore.getInstance().addToSessionHash(session.getId(), dummyIn.getInsightId());
+		dummyIn.setUser(user);
+		playsheetRunReactor.setInsight(dummyIn);
+		PixelPlanner planner = new PixelPlanner();
+		planner.setVarStore(dummyIn.getVarStore());
+		playsheetRunReactor.setPixelPlanner(planner);
+		GenRowStruct grs1 = new GenRowStruct();
+		grs1.add(new NounMetadata(coreEngine.getEngineId(), PixelDataType.CONST_STRING));
+		playsheetRunReactor.getNounStore().addNoun(ReactorKeysEnum.DATABASE.getKey(), grs1);
+		playsheetRunReactor.getNounStore().addNoun(APP_KEY, grs1);
+		GenRowStruct grs2 = new GenRowStruct();
+		grs2.add(new NounMetadata(insightId, PixelDataType.CONST_STRING));
+		playsheetRunReactor.getNounStore().addNoun(ReactorKeysEnum.ID.getKey(), grs2);
+		if (params != null) {
+			GenRowStruct grs3 = new GenRowStruct();
+			grs3.add(new NounMetadata(params, PixelDataType.MAP));
+			playsheetRunReactor.getNounStore().addNoun(ReactorKeysEnum.PARAM_KEY.getKey(), grs3);
+		}
+
+		// set in thread
+		ThreadStore.setInsightId(dummyIn.getInsightId());
+		ThreadStore.setSessionId(session.getId());
+		ThreadStore.setJobId(dummyIn.getInsightId());
+		ThreadStore.setUser(user);
+
+		NounMetadata retNoun = playsheetRunReactor.execute();
+		return WebUtility.getResponse(retNoun.getValue(), 200);
+	}
+
 	@Deprecated
 	@POST
 	@Path("/commitFormData")
 	@Produces("application/json")
+	// Hidden: reached only through the /engine/e-{engine} locator, which has a path parameter, and no client calls it
+	@Hidden
 	public Response commitFormData(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String userId = null;
 		try {
@@ -122,6 +237,8 @@ public class OldEngineResource {
 	@POST
 	@Path("/getAuditLogForEngine")
 	@Produces("application/json")
+	// Hidden: reached only through the /engine/e-{engine} locator, which has a path parameter, and no client calls it
+	@Hidden
 	public Response getAuditLogForEngine(MultivaluedMap<String, String> form, @Context HttpServletRequest request) {
 		Gson gson = new Gson();
 		Map<String, Object> auditInfo = null;

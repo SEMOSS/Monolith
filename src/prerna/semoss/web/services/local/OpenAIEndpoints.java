@@ -65,28 +65,31 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import io.swagger.v3.oas.annotations.Hidden;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
-import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.AbstractModelEngine;
 import prerna.engine.impl.model.ModelPixelInvoker;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
-import prerna.engine.impl.model.message.GoogleInteractionsState;
 import prerna.engine.impl.model.openai.OpenAIChatCompletionsHelper;
-import prerna.engine.impl.model.openai.OpenAIChatCompletionsStream;
 import prerna.engine.impl.model.openai.OpenAIEmbeddingsHelper;
 import prerna.engine.impl.model.openai.OpenAIImagesHelper;
 import prerna.engine.impl.model.openai.OpenAIModelsHelper;
 import prerna.engine.impl.model.openai.OpenAIResponsesHelper;
-import prerna.engine.impl.model.openai.OpenAIResponsesStream;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.sablecc2.comm.PixelJobManager;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.services.local.OpenAIEndpointsSchemas.OpenAIModelList;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.web.services.util.ModelPixelExecutor;
@@ -96,7 +99,7 @@ import prerna.web.services.util.WebUtility;
 @PermitAll
 public class OpenAIEndpoints {
 
-	private static final Logger classLogger = LogManager.getLogger(OpenAIEndpoints.class);
+	private static final Logger classLogger = LogManager.getLogger(NameServer.class);
 
 	private static final String ERROR_TYPE = "errorType";
 	private static final String INSIGHT_NOT_FOUND = "INSIGHT_NOT_FOUND";
@@ -104,6 +107,8 @@ public class OpenAIEndpoints {
 	private static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.disableHtmlEscaping().create();
 
+	// Hidden: JSON request body and a JSON or SSE stream response, and no client calls it
+	@Hidden
 	@POST
 	@Path("/v1/chat/completions")
 	@Consumes({ "application/json" })
@@ -112,6 +117,8 @@ public class OpenAIEndpoints {
 		return runModelChatCompletion(request);
 	}
 
+	// Hidden: JSON request body and a JSON or SSE stream response, and no client calls it
+	@Hidden
 	@POST
 	@Path("/chat/completions")
 	@Consumes({ "application/json" })
@@ -197,11 +204,9 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			// the caller's open insight, from this session or any other
-			insight = ResourceUtility.getCallerInsight(insightId, user);
-			if (insight != null) {
-				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
-			}
+			insight = InsightStore.getInstance().get(insightId);
+			// maybe its an insight id from another session
+			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
 		}
 
 		if (insight == null) {
@@ -219,9 +224,6 @@ public class OpenAIEndpoints {
 		if (roomId == null) {
 			roomId = (String) request.getAttribute("roomId");
 		}
-		if (roomId == null) {
-			roomId = resolveRoomIdFromCodexHeaders(request);
-		}
 		// room name gets updated during parsing of full prompt
 		room = RoomUtils.createRoomIfNotExists(roomId, insight, engine, null);
 		// this is if you are passing full prompt but want us to maintain the history
@@ -233,19 +235,13 @@ public class OpenAIEndpoints {
 		final Insight FINAL_INSIGHT = insight;
 		final Room FINAL_ROOM = room;
 
-		try {
-			dataMap.put(AbstractModelEngine.FULL_PROMPT, restoreInteractions(engine, room, dataMap, fullPrompt));
-		} catch (IOException | IllegalArgumentException e) {
-			return ModelPixelExecutor.errorResponse(e instanceof IOException ? 500 : 400,
-					"Unable to restore Google Interactions history: " + e.getMessage());
-		}
+		dataMap.put(AbstractModelEngine.FULL_PROMPT, fullPrompt);
 		dataMap.put(AbstractModelEngine.APPEND_FULL_PROMPT, appendFullPrompt);
 
 		if (!isStreamingRequest) {
 			AskModelEngineResponse llmResponse;
 			try {
 				llmResponse = ModelPixelExecutor.askModelSync(engine, FINAL_INSIGHT, FINAL_ROOM, dataMap);
-				preserveInteractions(FINAL_ROOM, dataMap, llmResponse);
 			} catch (Exception e) {
 				ModelUsageLimitException refusal = ModelPixelExecutor.findUsageLimitRefusal(e);
 				if (refusal != null) {
@@ -277,14 +273,8 @@ public class OpenAIEndpoints {
 								// Execute model request but get job ID so can poll for partial responses
 								jobId = ModelPixelInvoker.startAsyncModelRequest(engine, FINAL_INSIGHT, FINAL_ROOM,
 										dataMap, SESSION_ID);
-								new OpenAIChatCompletionsStream(engineId, messageId, creationTimestamp, jobId) {
-									@Override
-									protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
-											throws IOException {
-										return preserveInteractionsChunk(FINAL_ROOM, dataMap, chunk) ? false
-												: super.writeChunk(chunk, sink);
-									}
-								}.streamToWriter(writer);
+								OpenAIChatCompletionsHelper.streamJobToWriter(engineId, messageId, creationTimestamp,
+										jobId, writer);
 							} catch (IOException ioe) {
 								final String capturedJobId = jobId;
 								if (!WebUtility.handleStreamingException(ioe, classLogger, engineId, capturedJobId,
@@ -305,6 +295,8 @@ public class OpenAIEndpoints {
 		}
 	}
 
+	// Hidden: JSON request body and a JSON or SSE stream response, and no client calls it
+	@Hidden
 	@POST
 	@Path("/v1/responses")
 	@Consumes({ "application/json" })
@@ -313,6 +305,8 @@ public class OpenAIEndpoints {
 		return runResponses(request);
 	}
 
+	// Hidden: JSON request body and a JSON or SSE stream response, and no client calls it
+	@Hidden
 	@POST
 	@Path("/responses")
 	@Consumes({ "application/json" })
@@ -383,8 +377,7 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			// the caller's open insight, from this session or any other
-			insight = ResourceUtility.getCallerInsight(insightId, user);
+			insight = InsightStore.getInstance().get(insightId);
 		}
 
 		if (insight == null) {
@@ -405,17 +398,11 @@ public class OpenAIEndpoints {
 
 		ModelPixelInvoker.initializeThreadStore(insight, SESSION_ID, JOB_ID);
 
-		try {
-			dataMap.put(AbstractModelEngine.FULL_PROMPT, restoreInteractions(engine, room, dataMap, messages));
-		} catch (IOException | IllegalArgumentException e) {
-			return ModelPixelExecutor.errorResponse(e instanceof IOException ? 500 : 400,
-					"Unable to restore Google Interactions history: " + e.getMessage());
-		}
+		dataMap.put(AbstractModelEngine.FULL_PROMPT, messages);
 
 		if (!isStreamingRequest) {
 			try {
 				AskModelEngineResponse llmResponse = ModelPixelExecutor.askModelSync(engine, insight, room, dataMap);
-				preserveInteractions(room, dataMap, llmResponse);
 
 				Map<String, Object> processedResponse = OpenAIResponsesHelper.processAskModelEngineResponse(engineId,
 						llmResponse);
@@ -435,77 +422,6 @@ public class OpenAIEndpoints {
 			}
 			return handleStreamingResponse(engine, insight, room, dataMap, SESSION_ID, JOB_ID, engineId);
 		}
-	}
-
-	@SuppressWarnings("unchecked")
-	private static List<Map<String, Object>> restoreInteractions(IModelEngine engine, Room room,
-			Map<String, Object> parameters, Object prompt) throws IOException {
-		if (!(prompt instanceof List<?> list)) {
-			throw new IllegalArgumentException("Conversation history must be a list of messages");
-		}
-		List<Map<String, Object>> messages = new ArrayList<>();
-		for (Object item : list) {
-			if (!(item instanceof Map<?, ?>)) {
-				throw new IllegalArgumentException("Each conversation message must be an object");
-			}
-			Map<String, Object> message = new HashMap<>((Map<String, Object>) item);
-			message.remove(GoogleInteractionsState.KEY);
-			messages.add(message);
-		}
-		// Google Interactions replay is a Vertex-only feature. Only set the flag and
-		// run the sidecar for Vertex engines; any other engine (OpenAI, Anthropic, ...)
-		// must not get the parameter, or it leaks to that provider's API through the
-		// OpenAI-compatibility endpoint and the request is rejected.
-		boolean isVertex = engine.getModelType() == ModelTypeEnum.VERTEX;
-		boolean replay = isVertex && engine.keepInputOutput() && engine.keepsConversationHistory()
-				&& !"false".equalsIgnoreCase(String.valueOf(parameters.get("use_history")));
-		if (isVertex) {
-			parameters.put("google_interactions_replay_available", replay);
-		}
-		if (replay) {
-			ThoughtSignatureSidecar.restoreInteractions(room.getRoomFolderPath(), messages);
-		}
-		return messages;
-	}
-
-	@SuppressWarnings("unchecked")
-	private static void preserveInteractions(Room room, Map<String, Object> parameters, AskModelEngineResponse response)
-			throws IOException {
-		Object state = response.getMetadata() == null ? null : response.getMetadata().get(GoogleInteractionsState.KEY);
-		if (state == null) {
-			return;
-		}
-		Map<String, Object> wire = OpenAIChatCompletionsHelper.processAskModelEngineResponse("", response);
-		Map<String, Object> choice = ((List<Map<String, Object>>) wire.get("choices")).getFirst();
-		preserveInteractions(room, parameters, (Map<String, Object>) choice.get("message"), state);
-	}
-
-	@SuppressWarnings("unchecked")
-	private static void preserveInteractions(Room room, Map<String, Object> parameters, Map<String, Object> assistant,
-			Object state) throws IOException {
-		// Non-Vertex engines never carry this flag (restoreInteractions only sets it
-		// for
-		// Vertex), so there is nothing to preserve: skip cleanly rather than error.
-		if (!parameters.containsKey("google_interactions_replay_available")) {
-			return;
-		}
-		if (!Boolean.TRUE.equals(parameters.get("google_interactions_replay_available"))) {
-			throw new IOException("Room retention settings prevent preserving Google Interactions history");
-		}
-		ThoughtSignatureSidecar.appendInteraction(room.getRoomFolderPath(),
-				(List<Map<String, Object>>) parameters.get(AbstractModelEngine.FULL_PROMPT), assistant, state);
-	}
-
-	@SuppressWarnings("unchecked")
-	private static boolean preserveInteractionsChunk(Room room, Map<String, Object> parameters,
-			Map<String, Object> chunk) throws IOException {
-		if (!GoogleInteractionsState.KEY.equals(chunk.get("stream_type"))) {
-			return false;
-		}
-		Map<String, Object> data = (Map<String, Object>) chunk.get("data");
-		preserveInteractions(room, parameters, (Map<String, Object>) data.get("assistant"),
-				data.get(GoogleInteractionsState.KEY));
-		return true;
 	}
 
 	private String resolveRoomIdFromCodexHeaders(HttpServletRequest request) {
@@ -546,31 +462,25 @@ public class OpenAIEndpoints {
 								new OutputStreamWriter(output, StandardCharsets.UTF_8))) {
 							jobId = ModelPixelInvoker.startAsyncModelRequest(engine, FINAL_INSIGHT, FINAL_ROOM,
 									FINAL_DATA_MAP, FINAL_SESSION_ID);
-							new OpenAIResponsesStream(FINAL_ENGINE_ID, responseId, creationTimestamp, jobId) {
-								@Override
-								protected boolean writeChunk(Map<String, Object> chunk, Writer sink)
-										throws IOException {
-									return preserveInteractionsChunk(FINAL_ROOM, FINAL_DATA_MAP, chunk) ? false
-											: super.writeChunk(chunk, sink);
-								}
-							}.streamToWriter(writer);
+							OpenAIResponsesHelper.streamJobToWriter(FINAL_ENGINE_ID, responseId, creationTimestamp,
+									jobId, writer);
 						} catch (IOException ioe) {
 							final String capturedJobId = jobId;
 							if (!WebUtility.handleStreamingException(ioe, classLogger, FINAL_ENGINE_ID, capturedJobId,
 									() -> PixelJobManager.getManager().interruptThread(capturedJobId))) {
 								classLogger.error("I/O error processing responses streaming for engine '{}'",
 										FINAL_ENGINE_ID, ioe);
-								throw new WebApplicationException(ioe, 500);
 							}
 						} catch (Exception e) {
 							classLogger.error("Error processing responses streaming for engine '{}'", FINAL_ENGINE_ID,
 									e);
-							throw new WebApplicationException(e, 500);
 						}
 					}
 				}).build();
 	}
 
+	// Hidden: JSON request body and a JSON or SSE stream response, and no client calls it
+	@Hidden
 	@POST
 	@Path("/v1/images/generations")
 	@Consumes({ "application/json" })
@@ -579,6 +489,8 @@ public class OpenAIEndpoints {
 		return runImagesGenerations(request);
 	}
 
+	// Hidden: JSON request body and a JSON or SSE stream response, and no client calls it
+	@Hidden
 	@POST
 	@Path("/images/generations")
 	@Consumes({ "application/json" })
@@ -652,11 +564,8 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			// the caller's open insight, from this session or any other
-			insight = ResourceUtility.getCallerInsight(insightId, user);
-			if (insight != null) {
-				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
-			}
+			insight = InsightStore.getInstance().get(insightId);
+			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
 		}
 
 		if (insight == null) {
@@ -749,6 +658,8 @@ public class OpenAIEndpoints {
 	// prerna.engine.impl.model.openai, next to the other format helpers, so the
 	// OpenAIPassthroughReactor can serve this path too
 
+	// Hidden: JSON request body and a JSON or SSE stream response, and no client calls it
+	@Hidden
 	@POST
 	@Path("/completions")
 	@Consumes({ "application/json" })
@@ -830,11 +741,9 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			// the caller's open insight, from this session or any other
-			insight = ResourceUtility.getCallerInsight(insightId, user);
-			if (insight != null) {
-				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
-			}
+			insight = InsightStore.getInstance().get(insightId);
+			// maybe its an insight id from another session
+			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
 		}
 
 		if (insight == null) {
@@ -993,6 +902,8 @@ public class OpenAIEndpoints {
 		}
 	}
 
+	// Hidden: JSON request body, and no client calls it
+	@Hidden
 	@POST
 	@Path("/v1/embeddings")
 	@Consumes({ "application/json" })
@@ -1001,6 +912,8 @@ public class OpenAIEndpoints {
 		return runModelEmbeddings(request);
 	}
 
+	// Hidden: JSON request body, and no client calls it
+	@Hidden
 	@POST
 	@Path("/embeddings")
 	@Consumes({ "application/json" })
@@ -1049,12 +962,8 @@ public class OpenAIEndpoints {
 					"Bad Request: The 'data' parameter is missing the required 'model' field.");
 		}
 
-		List<String> stringsToEncode = embeddingInputs(dataMap.remove("input"));
-		if (stringsToEncode == null) {
-			return ModelPixelExecutor.errorResponse(400,
-					"Bad Request: The 'input' field must be a string or a list of strings.");
-		}
-		if (stringsToEncode.isEmpty()) {
+		List<String> stringsToEncode = (List<String>) dataMap.remove("input");
+		if (stringsToEncode == null || stringsToEncode.isEmpty()) {
 			return ModelPixelExecutor.errorResponse(400,
 					"Bad Request: The 'data' parameter is missing the required 'input' field.");
 		}
@@ -1080,11 +989,9 @@ public class OpenAIEndpoints {
 				insight = InsightStore.getInstance().get(insightId);
 			}
 		} else {
-			// the caller's open insight, from this session or any other
-			insight = ResourceUtility.getCallerInsight(insightId, user);
-			if (insight != null) {
-				InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
-			}
+			insight = InsightStore.getInstance().get(insightId);
+			// maybe its an insight id from another session
+			InsightStore.getInstance().addToSessionHash(SESSION_ID, insightId);
 		}
 
 		if (insight == null) {
@@ -1120,6 +1027,9 @@ public class OpenAIEndpoints {
 	@Path("/v1/models")
 	@Consumes({ "application/json" })
 	@Produces("application/json;charset=utf-8")
+	@Operation(operationId = "models", summary = "List the models (OpenAI v1 path)", description = "Lists every model engine the signed-in user can view, in the OpenAI models list format (as OpenAI's GET /v1/models; only the fields Monolith writes are modeled). The same as /model/openai/models.")
+	@ApiResponse(responseCode = "200", description = "The models, in the OpenAI models list format", content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenAIModelList.class)))
+	@ApiResponse(responseCode = "401", description = "The session has no signed-in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response listV1Models(@Context HttpServletRequest request) {
 		return listModels(request);
 	}
@@ -1128,6 +1038,9 @@ public class OpenAIEndpoints {
 	@Path("/models")
 	@Consumes({ "application/json" })
 	@Produces("application/json;charset=utf-8")
+	@Operation(operationId = "models", summary = "List the models (OpenAI format)", description = "Lists every model engine the signed-in user can view, in the OpenAI models list format (as OpenAI's GET /v1/models; only the fields Monolith writes are modeled).")
+	@ApiResponse(responseCode = "200", description = "The models, in the OpenAI models list format", content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenAIModelList.class)))
+	@ApiResponse(responseCode = "401", description = "The session has no signed-in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response listModels(@Context HttpServletRequest request) {
 		// https://platform.openai.com/docs/api-reference/models/list
 		HttpSession session = request.getSession(false);
@@ -1139,6 +1052,8 @@ public class OpenAIEndpoints {
 		return WebUtility.getResponse(OpenAIModelsHelper.listModels(user), 200);
 	}
 
+	// Hidden: path parameter, and no client calls it
+	@Hidden
 	@GET
 	@Path("/v1/models/{modelId}")
 	@Consumes({ "application/json" })
@@ -1147,6 +1062,8 @@ public class OpenAIEndpoints {
 		return retrieveModel(request, modelId);
 	}
 
+	// Hidden: path parameter, and no client calls it
+	@Hidden
 	@GET
 	@Path("/models/{modelId}")
 	@Consumes({ "application/json" })
@@ -1186,30 +1103,4 @@ public class OpenAIEndpoints {
 		return ModelPixelExecutor.usageLimitResponse(refusal, body);
 	}
 
-	/**
-	 * Reads an embeddings {@code input}, which is one string or a list of strings.
-	 *
-	 * @param input the request's input value
-	 * @return the strings to embed, empty when there are none, or null for an input
-	 *         of any other type
-	 */
-	private static List<String> embeddingInputs(Object input) {
-		if (input == null) {
-			return List.of();
-		}
-		if (input instanceof String text) {
-			return new ArrayList<>(List.of(text));
-		}
-		if (!(input instanceof List<?> items)) {
-			return null;
-		}
-		List<String> strings = new ArrayList<>();
-		for (Object item : items) {
-			if (!(item instanceof String text)) {
-				return null;
-			}
-			strings.add(text);
-		}
-		return strings;
-	}
 }

@@ -32,8 +32,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.javatuples.Pair;
-
 import com.google.gson.Gson;
 
 import jakarta.annotation.security.PermitAll;
@@ -46,21 +44,39 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.semoss.web.openapi.CommonSchemas.ErrorMessage;
+import prerna.semoss.web.openapi.CommonSchemas.Success;
 import prerna.semoss.web.services.local.ResourceUtility;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightApproveRequestsRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightDenyRequestsRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightEditableInsightRow;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightGetInsightsRow;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightMembersPage;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightRemoveUserRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightRemoveUsersRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightSetFavoriteRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightSetGlobalRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightSetVisibilityRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightUserNoCredentialsRow;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightUserPermission;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightUserPermissionRequest;
+import prerna.semoss.web.services.local.auth.InsightAuthorizationResourceSchemas.AuthInsightUserPermissionsRequest;
 import prerna.web.services.util.WebUtility;
 
 @Path("/auth/insight")
 @PermitAll
 public class InsightAuthorizationResource {
-
-	private static final String ADMINS_ONLY = "This functionality is limited to only admins";
 
 	/**
 	 * Get the insights of user
@@ -72,15 +88,20 @@ public class InsightAuthorizationResource {
 	@GET
 	@Produces("application/json")
 	@Path("getInsights")
-	public Response getInsights(@Context HttpServletRequest request, @QueryParam("projectId") String projectId,
-			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") String limit,
-			@QueryParam("offset") String offset) {
+	@Operation(operationId = "getInsights", summary = "Search the insights the user can see", description = "Returns the insights the user can see, optionally only those of one project or whose name matches a search term, a page at a time.")
+	@ApiResponse(responseCode = "200", description = "The insights", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthInsightGetInsightsRow.class))))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getInsights(@Context HttpServletRequest request, @Parameter(description = "Only the insights of this project") @QueryParam("projectId") String projectId,
+			@Parameter(description = "Text to match against the insight name") @QueryParam("searchTerm") String searchTerm, @Parameter(description = "The page size; empty or 0 for all") @QueryParam("limit") String limit,
+			@Parameter(description = "How many rows to skip") @QueryParam("offset") String offset) {
 		String project = WebUtility.inputSanitizer(projectId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
 		String offsetValue = WebUtility.inputSanitizer(offset);
 		String limitValue = WebUtility.inputSanitizer(limit);
 		return ResourceUtility.respond(request, "search their insights", user -> {
-			// A blank project id searches the insights of every project
 			List<String> projectFilter = null;
 			if (project != null && !project.trim().isEmpty()) {
 				projectFilter = new ArrayList<>();
@@ -101,8 +122,14 @@ public class InsightAuthorizationResource {
 	@GET
 	@Produces("application/json")
 	@Path("getProjectInsights")
-	public Response getProjectInsights(@Context HttpServletRequest request, @QueryParam("projectId") String projectId,
-			@QueryParam("searchTerm") String searchTerm) {
+	@Operation(operationId = "getProjectInsights", summary = "List the insights the user can edit in a project", description = "Returns the insights of a project the user can edit: all of them for a project owner, the ones they own or edit for a project editor, and none otherwise.")
+	@ApiResponse(responseCode = "200", description = "The insights", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthInsightEditableInsightRow.class))))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getProjectInsights(@Context HttpServletRequest request, @Parameter(description = "The project id") @QueryParam("projectId") String projectId,
+			@Parameter(description = "Not used") @QueryParam("searchTerm") String searchTerm) {
 		String project = WebUtility.inputSanitizer(projectId);
 		return ResourceUtility.respond(request, "list the insights they can edit in project " + project,
 				user -> SecurityInsightUtils.getUserEditableInsights(user, project));
@@ -118,8 +145,14 @@ public class InsightAuthorizationResource {
 	@GET
 	@Produces("application/json")
 	@Path("getUserInsightPermission")
+	@Operation(operationId = "getUserInsightPermission", summary = "Read the user's permission on an insight", description = "Returns the permission level the signed in user has on an insight; 403 when they have none.")
+	@ApiResponse(responseCode = "200", description = "The user's permission", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthInsightUserPermission.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getUserInsightPermission(@Context HttpServletRequest request,
-			@QueryParam("projectId") String projectId, @QueryParam("insightId") String insightId) {
+			@Parameter(description = "The id of the project the insight belongs to") @QueryParam("projectId") String projectId, @Parameter(description = "The insight id") @QueryParam("insightId") String insightId) {
 		String project = WebUtility.inputSanitizer(projectId);
 		String insight = WebUtility.inputSanitizer(insightId);
 		return ResourceUtility.respond(request,
@@ -145,10 +178,16 @@ public class InsightAuthorizationResource {
 	@GET
 	@Produces("application/json")
 	@Path("getInsightUsers")
-	public Response getInsightUsers(@Context HttpServletRequest request, @QueryParam("projectId") String projectId,
-			@QueryParam("insightId") String insightId, @QueryParam("userId") String userId,
-			@QueryParam("permission") String permission, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
+	@Operation(operationId = "getInsightUsers", summary = "List the users of an insight", description = "Returns a page of the users who have access to an insight, optionally filtered by user id and permission, and how many match in total.")
+	@ApiResponse(responseCode = "200", description = "The users", content = @Content(mediaType = "application/json", schema = @Schema(implementation = AuthInsightMembersPage.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	public Response getInsightUsers(@Context HttpServletRequest request, @Parameter(description = "The id of the project the insight belongs to") @QueryParam("projectId") String projectId,
+			@Parameter(description = "The insight id") @QueryParam("insightId") String insightId, @Parameter(description = "Text to match against the user id") @QueryParam("userId") String userId,
+			@Parameter(description = "Only users with this permission level, such as OWNER, EDIT or READ_ONLY") @QueryParam("permission") String permission, @Parameter(description = "The page size; 0 or less for all") @QueryParam("limit") long limit,
+			@Parameter(description = "How many users to skip") @QueryParam("offset") long offset) {
 		String project = WebUtility.inputSanitizer(projectId);
 		String memberId = WebUtility.inputSQLSanitizer(userId);
 		String insight = WebUtility.inputSanitizer(insightId);
@@ -167,47 +206,36 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Gives a person access to an insight. A person with no access to its project
-	 * gets Read-Only access to the project too, with the same end date.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
-	 *                {@code type} (their login type; with none, the id's sole login
-	 *                is used), {@code permission} (OWNER, EDIT or READ_ONLY) and
-	 *                {@code endDate} (optional, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 when only admins may give it or the user may not give access
-	 *         to the project
+	 * Add a user to an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addInsightUserPermission")
+	@Operation(operationId = "addInsightUserPermission", summary = "Give a user access to an insight", description = "Gives a user a permission level on an insight, and read only access to its project when they have none.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The access was given", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response addInsightUserPermission(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String newUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String newUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String permission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respond(request,
 				"add user " + newUserId + " to insight " + insightId + " of project " + projectId, user -> {
-					boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-					// One admin-only add setting covers every insight; the user's own
-					// level on the insight is checked when the change is saved
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !isAdmin) {
-						throw new IllegalAccessException(ADMINS_ONLY);
+					// add the person with read only access if they do not have access to the app
+					if (SecurityProjectUtils.getUserProjectPermission(newUserId, projectId) == null) {
+						SecurityProjectUtils.addProjectUser(user, newUserId, projectId,
+								AccessPermissionEnum.READ_ONLY.getPermission(), endDate);
 					}
-					String level = AccessPermissionEnum.requireValidLevelName(permission);
-					// a person with no access to the project also gets Read-Only access to it,
-					// which the project's own admin-only add setting governs
-					if (!isAdmin && CatalogAdminSettings.adminOnlyForProject(projectId, Operation.ADD_ACCESS)
-							&& SecurityProjectUtils.getUserProjectPermission(newUserId, newUserType,
-									projectId) == null) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
-					SecurityInsightUtils.addInsightUserWithProjectAccess(user, newUserId, newUserType, projectId,
-							insightId, level, endDate);
+					SecurityInsightUtils.addInsightUser(user, newUserId, projectId, insightId, permission, endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -216,37 +244,33 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Changes a person's access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code id} (the person),
-	 *                {@code type} (their login type; with none, the id's sole login
-	 *                is used), {@code permission} (optional, OWNER, EDIT or
-	 *                READ_ONLY; missing or blank keeps the level the person has)
-	 *                and {@code endDate} (optional, an ISO date and time with a
-	 *                zone; missing keeps the end date the person has, and blank
-	 *                removes it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who may not change it
+	 * Edit user permission for an insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editInsightUserPermission")
+	@Operation(operationId = "editInsightUserPermission", summary = "Change a user's permission on an insight", description = "Changes the permission level a user has on an insight.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightUserPermissionRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The permission was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response editInsightUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		String newPermission = WebUtility.inputSanitizer(form.getFirst("permission"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respond(request, "edit the permission of user " + existingUserId + " on insight "
 				+ insightId + " of project " + projectId, user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
-					SecurityInsightUtils.editInsightUserPermission(user, existingUserId, existingUserType, projectId,
-							insightId, AccessPermissionEnum.requireValidLevelNameIfPresent(newPermission), endDate);
+					SecurityInsightUtils.editInsightUserPermission(user, existingUserId, projectId, insightId,
+							newPermission, endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -255,37 +279,35 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Changes many people's access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
-	 *                a JSON list of rows with {@code userid}, {@code type} (the
-	 *                person's login type) and {@code permission} (optional, OWNER,
-	 *                EDIT or READ_ONLY; a row without it keeps the person's level),
-	 *                and {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing keeps the end date each person has, and blank removes
-	 *                it, so the access never ends)
-	 * @return 200 when the access is changed, 400 with the reason when it cannot
-	 *         be, and 403 for a user who may not change access to the insight
+	 * Edit user permission for insight, in bulk
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("editInsightUserPermissions")
+	@Operation(operationId = "editInsightUserPermissions", summary = "Change users' permissions on an insight", description = "Changes the permission levels of several users on an insight at once. Limited to admins when only admins may add insight access.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The permissions were changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this, such as when only admins may change insight access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response editInsightUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respond(request,
 				"edit the permissions of users on insight " + insightId + " of project " + projectId, user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
+						throw new IllegalAccessException("This functionality is limited to only admins");
 					}
 
 					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRowIfPresent(requests);
 					SecurityInsightUtils.editInsightUserPermissions(user, projectId, insightId, requests, endDate);
 
 					Map<String, Object> ret = new HashMap<>();
@@ -297,9 +319,6 @@ public class InsightAuthorizationResource {
 	/**
 	 * Remove user permission for an insight
 	 * 
-	 * The person is {@code id}, with their login type as {@code type}; with no
-	 * type, the id's sole login is used.
-	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -307,19 +326,21 @@ public class InsightAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("removeInsightUserPermission")
+	@Operation(operationId = "removeInsightUserPermission", summary = "Take a user's access to an insight away", description = "Removes a user's access to an insight.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightRemoveUserRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The access was removed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response removeInsightUserPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String existingUserId = WebUtility.inputSQLSanitizer(form.getFirst("id"));
-		String existingUserType = ResourceUtility.readLoginType(form.getFirst("type"));
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		return ResourceUtility.respond(request,
 				"remove user " + existingUserId + " from insight " + insightId + " of project " + projectId, user -> {
-					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
-					}
-					SecurityInsightUtils.removeInsightUser(user, existingUserId, existingUserType, projectId,
-							insightId);
+					SecurityInsightUtils.removeInsightUser(user, existingUserId, projectId, insightId);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -337,6 +358,13 @@ public class InsightAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("setInsightGlobal")
+	@Operation(operationId = "setInsightGlobal", summary = "Make an insight public or private", description = "Sets whether an insight is public within its project. Only admins may make an insight public when the server limits that to admins.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightSetGlobalRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The insight was changed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this, such as when only admins may change insight access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setInsightGlobal(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
@@ -344,9 +372,6 @@ public class InsightAuthorizationResource {
 		String visibility = isPublic ? "public" : "private";
 		return ResourceUtility.respond(request,
 				"make insight " + insightId + " of project " + projectId + " " + visibility, user -> {
-					// The admin-only setting covers making an insight public only; for
-					// either change, setInsightGlobalWithinProject checks that the user
-					// owns the insight
 					if (isPublic && AbstractSecurityUtils.adminOnlyInsightSetPublic()
 							&& !SecurityAdminUtils.userIsAdmin(user)) {
 						throw new IllegalAccessException("Only an admin can set an insight as public");
@@ -384,6 +409,13 @@ public class InsightAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("setInsightFavorite")
+	@Operation(operationId = "setInsightFavorite", summary = "Mark an insight a favorite", description = "Marks or unmarks an insight as one of the user's favorites.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightSetFavoriteRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The favorite was saved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setInsightFavorite(@Context HttpServletRequest request, MultivaluedMap<String, String> form,
 			String appId) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
@@ -410,6 +442,13 @@ public class InsightAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("setInsightVisibility")
+	@Operation(operationId = "setInsightVisibility", summary = "Show or hide an insight", description = "Shows or hides an insight in the user's own lists.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightSetVisibilityRequest.class)))
+	@ApiResponse(responseCode = "200", description = "Always true", content = @Content(mediaType = "application/json", schema = @Schema(types = "boolean", description = "Always true")))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response setInsightVisibility(@Context HttpServletRequest request, MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
@@ -431,10 +470,16 @@ public class InsightAuthorizationResource {
 	@GET
 	@Produces("application/json")
 	@Path("getInsightUsersNoCredentials")
+	@Operation(operationId = "getInsightUsersNoCredentials", summary = "List the users without access to an insight", description = "Returns the users who do not have access to an insight yet, optionally matching a search term. The user must be able to view the insight.")
+	@ApiResponse(responseCode = "200", description = "The users", content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(implementation = AuthInsightUserNoCredentialsRow.class))))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response getInsightUsersNoCredentials(@Context HttpServletRequest request,
-			@QueryParam("projectId") String projectId, @QueryParam("insightId") String insightId,
-			@QueryParam("searchTerm") String searchTerm, @QueryParam("limit") long limit,
-			@QueryParam("offset") long offset) {
+			@Parameter(description = "The id of the project the insight belongs to") @QueryParam("projectId") String projectId, @Parameter(description = "The insight id") @QueryParam("insightId") String insightId,
+			@Parameter(description = "Text to match against the user's id, name, username or email") @QueryParam("searchTerm") String searchTerm, @Parameter(description = "The page size; 0 or less for all") @QueryParam("limit") long limit,
+			@Parameter(description = "How many users to skip") @QueryParam("offset") long offset) {
 		String project = WebUtility.inputSanitizer(projectId);
 		String insight = WebUtility.inputSanitizer(insightId);
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
@@ -444,36 +489,36 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Gives many people access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code userpermissions},
-	 *                a JSON list of rows with {@code userid}, {@code type} (the
-	 *                person's login type) and {@code permission} (OWNER, EDIT or
-	 *                READ_ONLY), and {@code endDate} (optional, for everyone in
-	 *                {@code userpermissions}, an ISO date and time with a zone;
-	 *                missing or blank, the access never ends)
-	 * @return 200 when the access is given, 400 with the reason when it cannot be,
-	 *         and 403 when only admins may give it
+	 * Add user permissions in bulk to insight
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("addInsightUserPermissions")
+	@Operation(operationId = "addInsightUserPermissions", summary = "Give users access to an insight", description = "Gives several users permission levels on an insight at once. Limited to admins when only admins may add insight access.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightUserPermissionsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The access was given", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this, such as when only admins may change insight access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response addInsightUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDate(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respond(request, "add users to insight " + insightId + " of project " + projectId,
 				user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
+						throw new IllegalAccessException("This functionality is limited to only admins");
 					}
 
 					// adding user permissions in bulk
 					List<Map<String, String>> permission = new Gson().fromJson(form.getFirst("userpermissions"),
 							List.class);
-					AccessPermissionEnum.requireValidLevelNameOnEachRow(permission);
 					SecurityInsightUtils.addInsightUserPermissions(user, projectId, insightId, permission, endDate);
 
 					Map<String, Object> ret = new HashMap<>();
@@ -485,10 +530,6 @@ public class InsightAuthorizationResource {
 	/**
 	 * Remove user permissions for insight, in bulk
 	 * 
-	 * {@code ids} lists the people, each a user id or an object with an {@code id}
-	 * and a {@code type}, their login type; with no type, the id's sole login is
-	 * used.
-	 *
 	 * @param request
 	 * @param form
 	 * @return
@@ -496,19 +537,27 @@ public class InsightAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("removeInsightUserPermissions")
+	@Operation(operationId = "removeInsightUserPermissions", summary = "Take users' access to an insight away", description = "Removes several users' access to an insight at once. Limited to admins when only admins may add insight access.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightRemoveUsersRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The access was removed", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this, such as when only admins may change insight access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response removeInsightUserPermissions(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
 		return ResourceUtility.respond(request, "remove users from insight " + insightId + " of project " + projectId,
 				user -> {
-					List<Pair<String, String>> logins = ResourceUtility.readLogins(form.getFirst("ids"));
+					List<String> ids = new Gson().fromJson(form.getFirst("ids"), List.class);
+					ids = WebUtility.inputSanitizer(ids);
 
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
+						throw new IllegalAccessException("This functionality is limited to only admins");
 					}
 
-					SecurityInsightUtils.removeInsightUsers(user, logins, projectId, insightId);
+					SecurityInsightUtils.removeInsightUsers(user, ids, projectId, insightId);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -517,38 +566,37 @@ public class InsightAuthorizationResource {
 	}
 
 	/**
-	 * Approves requests for access to an insight.
-	 *
-	 * @param request the request, whose session holds the user
-	 * @param form    {@code projectId}, {@code insightId}, {@code requests}, a JSON
-	 *                list of rows with {@code requestid}, {@code userid},
-	 *                {@code type} (the person's login type) and {@code permission}
-	 *                (OWNER, EDIT or READ_ONLY), and {@code endDate} (optional, for
-	 *                everyone in {@code requests}, an ISO date and time with a
-	 *                zone; missing, the people with access keep the end date they
-	 *                have and the others get access that never ends; blank gives
-	 *                everyone access that never ends)
-	 * @return 200 when the requests are approved, 400 with the reason when they
-	 *         cannot be, and 403 for a user who may not approve them
+	 * approval of user access requests
+	 * 
+	 * @param request
+	 * @param form
+	 * @return
 	 */
 	@POST
 	@Produces("application/json")
 	@Path("approveInsightUserAccessRequest")
+	@Operation(operationId = "approveInsightUserAccessRequest", summary = "Approve requests for access to an insight", description = "Approves requests for access to an insight, giving each requester the level named. Limited to admins when only admins may add insight access.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightApproveRequestsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The requests were approved", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this, such as when only admins may change insight access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response approveInsightUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String insightId = WebUtility.inputSanitizer(form.getFirst("insightId"));
-		String endDate = ResourceUtility.readEndDateOrRemoval(form.getFirst("endDate"));
+		String endDate = null; // form.getFirst("endDate");
 		return ResourceUtility.respond(request,
 				"approve requests for access to insight " + insightId + " of project " + projectId, user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
+						throw new IllegalAccessException("This functionality is limited to only admins");
 					}
 
 					// adding user permissions and updating user access requests in bulk
 					List<Map<String, String>> requests = new Gson().fromJson(form.getFirst("requests"), List.class);
-					SecurityInsightUtils.approveInsightUserAccessRequests(user, projectId, insightId,
-							AccessPermissionEnum.requireValidLevelNameOnEachRow(requests), endDate);
+					SecurityInsightUtils.approveInsightUserAccessRequests(user, projectId, insightId, requests,
+							endDate);
 
 					Map<String, Object> ret = new HashMap<>();
 					ret.put("success", true);
@@ -566,6 +614,13 @@ public class InsightAuthorizationResource {
 	@POST
 	@Produces("application/json")
 	@Path("denyInsightUserAccessRequest")
+	@Operation(operationId = "denyInsightUserAccessRequest", summary = "Deny requests for access to an insight", description = "Denies requests for access to an insight. Limited to admins when only admins may add insight access.")
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = AuthInsightDenyRequestsRequest.class)))
+	@ApiResponse(responseCode = "200", description = "The requests were denied", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Success.class)))
+	@ApiResponse(responseCode = "400", description = "A required input is missing or not valid", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "401", description = "There is no signed in user", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "403", description = "The user may not do this, such as when only admins may change insight access", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
+	@ApiResponse(responseCode = "500", description = "An unexpected error happened", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorMessage.class)))
 	public Response denyInsightUserAccessRequest(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
@@ -573,7 +628,7 @@ public class InsightAuthorizationResource {
 		return ResourceUtility.respond(request,
 				"deny requests for access to insight " + insightId + " of project " + projectId, user -> {
 					if (AbstractSecurityUtils.adminOnlyInsightAddAccess() && !SecurityAdminUtils.userIsAdmin(user)) {
-						throw new IllegalAccessException(ADMINS_ONLY);
+						throw new IllegalAccessException("This functionality is limited to only admins");
 					}
 
 					// updating user access requests in bulk

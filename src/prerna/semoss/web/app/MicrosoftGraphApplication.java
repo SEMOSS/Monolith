@@ -57,16 +57,16 @@ import prerna.semoss.web.ms.MicrosoftGraphSubscriptionService;
 @ApplicationPath("/msgraph")
 public class MicrosoftGraphApplication extends Application {
 
-	private Set<Class<?>> classes = new HashSet<>();
+	private Set<Object> singletons = new HashSet<Object>();
 
 	public MicrosoftGraphApplication() {
-		classes.add(MicrosoftGraphSubscriptionService.class);
-		classes.add(MicrosoftGraphNotificationService.class);
-		classes.add(MicrosoftGraphPhotoService.class);
+		singletons.add(new MicrosoftGraphSubscriptionService());
+		singletons.add(new MicrosoftGraphNotificationService());
+		singletons.add(new MicrosoftGraphPhotoService());
 	}
 
 	@Override
-	public Set<Class<?>> getClasses() {
-		return classes;
+	public Set<Object> getSingletons() {
+		return singletons;
 	}
 }
