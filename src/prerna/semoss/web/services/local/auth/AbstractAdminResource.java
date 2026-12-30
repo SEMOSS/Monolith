@@ -27,24 +27,18 @@
  *******************************************************************************/
 package prerna.semoss.web.services.local.auth;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.ws.rs.core.Context;
+import javax.servlet.http.HttpServletRequest;
+import javax.ws.rs.core.Context;
+
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 
 public class AbstractAdminResource {
 
-	/**
-	 * @param request the request
-	 * @param user    the signed in user
-	 * @return the admin utilities
-	 * @throws IllegalAccessException when the user is not an admin, which callers
-	 *                                answer with 401
-	 */
 	SecurityAdminUtils performAdminCheck(@Context HttpServletRequest request, User user) throws IllegalAccessException {
 		SecurityAdminUtils adminUtils = SecurityAdminUtils.getInstance(user);
 		if (adminUtils == null) {
-			throw new IllegalAccessException("User is not an admin");
+			throw new IllegalArgumentException("User is not an admin");
 		}
 		return adminUtils;
 	}

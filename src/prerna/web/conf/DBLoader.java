@@ -35,6 +35,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.StringTokenizer;
 
+import javax.servlet.ServletContext;
+import javax.servlet.ServletContextEvent;
+import javax.servlet.ServletContextListener;
+import javax.servlet.SessionCookieConfig;
+
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -42,34 +47,23 @@ import org.apache.logging.log4j.ThreadContext;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 
-import jakarta.servlet.ServletContext;
-import jakarta.servlet.ServletContextEvent;
-import jakarta.servlet.ServletContextListener;
-import jakarta.servlet.SessionCookieConfig;
-import jakarta.servlet.SessionTrackingMode;
-import prerna.auth.utils.ExpiredAccessRemoval;
 import prerna.cluster.util.ClusterUtil;
-import prerna.ds.node.NodeUtils;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
-import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.engine.impl.r.RserveUtil;
 import prerna.logging.SemossLogUtils;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
-import prerna.reactor.ReactorFactory;
 import prerna.reactor.frame.r.util.RJavaTranslatorFactory;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.reactor.scheduler.SchedulerFactorySingleton;
-import prerna.remoteviewer.service.RemoteBrowserSessionManager;
 import prerna.util.AbstractFileWatcher;
 import prerna.util.ChromeDriverUtility;
 import prerna.util.ChrootTemplate;
 import prerna.util.Constants;
-import prerna.util.InternalUtility;
-import prerna.util.PoiLimits;
+import prerna.util.DIHelper;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
@@ -90,8 +84,6 @@ public class DBLoader implements ServletContextListener {
 
 	private static final Logger classLogger = LogManager.getLogger(DBLoader.class);
 	private static final String RDFMAP = "RDF-MAP";
-	private static final String START_UP_OPERATION = "start up";
-	private static final String SHUT_DOWN_OPERATION = "shut down";
 	private static String SESSION_ID_KEY = "JSESSIONID";
 	private static boolean useLogoutPage = false;
 	private static String customLogoutUrl = null;
@@ -99,38 +91,8 @@ public class DBLoader implements ServletContextListener {
 	// keep track of all the watcher threads to kill
 	private static List<Thread> watcherList = new ArrayList<>();
 
-	/**
-	 * Flipped to true only once {@link #contextInitialized} has run all the way
-	 * through a successful startup. The readiness health probe (see
-	 * {@link prerna.semoss.web.services.config.HealthResource}) reads this to
-	 * report whether the application has finished booting.
-	 */
-	private static volatile boolean startupComplete = false;
-
-	/**
-	 * Flipped to false only when a required-resource check fails during startup.
-	 * {@link StartUpSuccessFilter} reads this to redirect users to the failure
-	 * page, and the health probe surfaces it. Note this stays true while still
-	 * booting, so it is distinct from {@link #startupComplete} (booting = false,
-	 * success = true).
-	 */
-	private static volatile boolean startupSuccess = true;
-
 	@Override
 	public void contextInitialized(ServletContextEvent arg0) {
-		try (PlatformOperation operation = PlatformOperation.begin(START_UP_OPERATION)) {
-			startUp(arg0);
-		}
-	}
-
-	/**
-	 * Starts the application: loads the system databases and the settings, then the
-	 * engines and projects on disk. It runs as a platform operation, since it is
-	 * the platform's own work for no user.
-	 *
-	 * @param arg0 the event of the servlet context starting
-	 */
-	private void startUp(ServletContextEvent arg0) {
 		ThreadContext.put(SemossLogUtils.REQUEST_ID, GUID.v7().toUUID().toString());
 		ThreadContext.put(SemossLogUtils.USER_ID, "STARTUP");
 		ThreadContext.put(SemossLogUtils.USER_TYPE, "SYSTEM");
@@ -166,6 +128,19 @@ public class DBLoader implements ServletContextListener {
 		}
 		context.setInitParameter(Constants.ADMIN_SET_EXPORTER, adminSetExporter);
 
+		// see if we allow anonymous users
+		String anonymousUsersEnabled = context.getInitParameter(Constants.ANONYMOUS_USER_ALLOWED);
+		if (anonymousUsersEnabled == null) {
+			anonymousUsersEnabled = "false";
+		}
+		context.setInitParameter(Constants.ANONYMOUS_USER_ALLOWED, anonymousUsersEnabled);
+		// see if anonymous users can upload data
+		String anonymousUsersUploadData = context.getInitParameter(Constants.ANONYMOUS_USER_UPLOAD_DATA);
+		if (anonymousUsersUploadData == null) {
+			anonymousUsersUploadData = "false";
+		}
+		context.setInitParameter(Constants.ANONYMOUS_USER_UPLOAD_DATA, anonymousUsersUploadData);
+
 		// see if we redirect to logout page or back to login screen
 		String useLogoutPage = context.getInitParameter(Constants.USE_LOGOUT_PAGE);
 		if (useLogoutPage == null) {
@@ -181,10 +156,6 @@ public class DBLoader implements ServletContextListener {
 			context.setInitParameter(Constants.CUSTOM_LOGOUT_URL, trimmedUrl);
 			DBLoader.customLogoutUrl = trimmedUrl;
 		}
-
-		// the session id only travels in its cookie. Tomcat can also add it to an
-		// address, which the access log and the browser history keep
-		context.setSessionTrackingModes(Set.of(SessionTrackingMode.COOKIE));
 
 		// get the session id key
 		if (context.getSessionCookieConfig() != null) {
@@ -203,8 +174,7 @@ public class DBLoader implements ServletContextListener {
 
 		// Load RDF_Map.prop file
 		classLogger.log(STARTUP, "Loading RDF_Map.prop: {}", Utility.cleanLogString(rdfPropFile));
-		InternalUtility.loadCoreProp(rdfPropFile);
-		PoiLimits.apply();
+		DIHelper.getInstance().loadCoreProp(rdfPropFile);
 
 		if (RserveUtil.R_KILL_ON_STARTUP) {
 			classLogger.log(STARTUP, "Killing existing RServes running on the machine");
@@ -218,23 +188,26 @@ public class DBLoader implements ServletContextListener {
 		// set security enabled within DIHelper first
 		// this is because security database, on init, will
 		// load it as a boolean instead of us searching within DIHelper
-		InternalUtility.setLocalProperty(Constants.ADMIN_SET_PUBLISHER, adminSetPublisher);
-		InternalUtility.setLocalProperty(Constants.ADMIN_SET_EXPORTER, adminSetExporter);
-		InternalUtility.setLocalProperty(Constants.USE_LOGOUT_PAGE, useLogoutPage);
-		InternalUtility.setLocalProperty(Constants.SESSION_ID_KEY, SESSION_ID_KEY);
-		InternalUtility.setLocalProperty(Constants.CONTEXT_PATH_KEY, contextPath);
+		DIHelper.getInstance().setLocalProperty(Constants.ADMIN_SET_PUBLISHER, adminSetPublisher);
+		DIHelper.getInstance().setLocalProperty(Constants.ADMIN_SET_EXPORTER, adminSetExporter);
+		DIHelper.getInstance().setLocalProperty(Constants.ANONYMOUS_USER_ALLOWED, anonymousUsersEnabled);
+		DIHelper.getInstance().setLocalProperty(Constants.ANONYMOUS_USER_UPLOAD_DATA, anonymousUsersUploadData);
+		DIHelper.getInstance().setLocalProperty(Constants.USE_LOGOUT_PAGE, useLogoutPage);
+		DIHelper.getInstance().setLocalProperty(Constants.SESSION_ID_KEY, SESSION_ID_KEY);
+		DIHelper.getInstance().setLocalProperty(Constants.CONTEXT_PATH_KEY, contextPath);
 
 		// Load empty engine list into DIHelper, then load engines from db folder
 		classLogger.log(STARTUP, "Loading engines...");
-		InternalUtility.setEngineIds("");
+		DIHelper.getInstance().setEngineProperty(Constants.ENGINES, "");
 		loadSmss(Constants.ENGINE_WEB_WATCHER);
 		// if there was an issue starting up the server
 		// we should do it here so that we can redirect the user
 		{
+			boolean startupFailed = false;
 			// Check localmaster
 			if (!SystemEngineRegistry.isLocalMasterDbLoaded()) {
 				classLogger.error("STARTUP CHECK FAILED: localmaster is not loaded");
-				startupSuccess = false;
+				startupFailed = true;
 			} else {
 				classLogger.info("STARTUP CHECK PASSED: localmaster is connected");
 			}
@@ -242,7 +215,7 @@ public class DBLoader implements ServletContextListener {
 			// Check security
 			if (!SystemEngineRegistry.isSecurityDbLoaded()) {
 				classLogger.error("STARTUP CHECK FAILED: security is not loaded");
-				startupSuccess = false;
+				startupFailed = true;
 			} else {
 				classLogger.info("STARTUP CHECK PASSED: security is connected");
 			}
@@ -251,7 +224,7 @@ public class DBLoader implements ServletContextListener {
 			if (!Utility.schedulerForceDisable()) {
 				if (!SystemEngineRegistry.isSchedulerDbLoaded()) {
 					classLogger.error("STARTUP CHECK FAILED: scheduler is not loaded (SCHEDULER_FORCE_DISABLE=false)");
-					startupSuccess = false;
+					startupFailed = true;
 				} else {
 					classLogger.info("STARTUP CHECK PASSED: scheduler is connected");
 				}
@@ -263,7 +236,7 @@ public class DBLoader implements ServletContextListener {
 			if (Utility.isUserTrackingEnabled()) {
 				if (!SystemEngineRegistry.isUserTrackingDbLoaded()) {
 					classLogger.error("STARTUP CHECK FAILED: userTracking is not loaded (USER_TRACKING_ENABLED=true)");
-					startupSuccess = false;
+					startupFailed = true;
 				} else {
 					classLogger.info("STARTUP CHECK PASSED: userTracking is connected");
 				}
@@ -275,7 +248,7 @@ public class DBLoader implements ServletContextListener {
 			if (Utility.isAuditLogsDatabaseEnabled()) {
 				if (!SystemEngineRegistry.isAuditLogsDbLoaded()) {
 					classLogger.error("STARTUP CHECK FAILED: auditDb is not loaded (AUDIT_LOGS_DATABASE_ENABLED=true)");
-					startupSuccess = false;
+					startupFailed = true;
 				} else {
 					classLogger.info("STARTUP CHECK PASSED: auditDb is connected");
 				}
@@ -288,7 +261,7 @@ public class DBLoader implements ServletContextListener {
 				if (!SystemEngineRegistry.isModelInferenceLogsDbLoaded()) {
 					classLogger.error(
 							"STARTUP CHECK FAILED: modelInferenceLogsDb is not loaded (MODEL_INFERENCE_LOGS_ENABLED=true)");
-					startupSuccess = false;
+					startupFailed = true;
 				} else {
 					classLogger.info("STARTUP CHECK PASSED: modelInferenceLogsDb is connected");
 				}
@@ -301,7 +274,7 @@ public class DBLoader implements ServletContextListener {
 				if (!SystemEngineRegistry.isNotificationDbLoaded()) {
 					classLogger.error(
 							"STARTUP CHECK FAILED: notificationDb is not loaded (NOTIFICATION_DATABASE_ENABLED=true)");
-					startupSuccess = false;
+					startupFailed = true;
 				} else {
 					classLogger.info("STARTUP CHECK PASSED: notificationDb is connected");
 				}
@@ -309,8 +282,9 @@ public class DBLoader implements ServletContextListener {
 				classLogger.info("STARTUP CHECK SKIPPED: notificationDb (NOTIFICATION_DATABASE_ENABLED=false)");
 			}
 
-			if (!startupSuccess) {
+			if (startupFailed) {
 				classLogger.error("STARTUP FAILED - See detailed errors above");
+				StartUpSuccessFilter.setStartUpSuccess(false);
 				// dont continue trying to load / init
 				return;
 			}
@@ -319,7 +293,7 @@ public class DBLoader implements ServletContextListener {
 		}
 
 		classLogger.log(STARTUP, "Loading projects...");
-		InternalUtility.setProjectIds("");
+		DIHelper.getInstance().setProjectProperty(Constants.PROJECTS, "");
 		loadSmss(Constants.PROJECT_WATCHER);
 
 		// Load and run triggerOnLoad jobs
@@ -331,12 +305,9 @@ public class DBLoader implements ServletContextListener {
 			}
 		}
 
-		if (SystemEngineRegistry.isSecurityDbLoaded()) {
-			ExpiredAccessRemoval.startSchedule();
-		}
-
 		// this will likely need to be broken out into another service in the future
-		// but for now start one time thread to pull all the images for the engines
+		// but for now
+		// start one time thread to pull all the images for the engines
 		CATALOG_TYPE[] types = IEngine.CATALOG_TYPE.values();
 		for (CATALOG_TYPE eType : types) {
 			new Thread() {
@@ -352,26 +323,12 @@ public class DBLoader implements ServletContextListener {
 			ChrootTemplate.warmAsync();
 			ChrootTemplate.awaitReady();
 		}
-
-		if (NodeUtils.isNodeToolEnabled()) {
-			Thread nodeEnvInstaller = new Thread(NodeUtils::ensureNodeEnvInstalled, "node-env-npm-ci");
-			nodeEnvInstaller.setDaemon(true);
-			nodeEnvInstaller.start();
-		}
-
-		// warm up the reactors
-		ReactorFactory.load();
-
-		// startup ran all the way through - the app is booted and ready to serve.
-		// note: a required-resource failure returns early above without setting this,
-		// so readiness stays false until (and unless) a full successful startup.
-		startupComplete = true;
 	}
 
 	private void loadSmss(String pathKey) {
 		Map<String, String> parentMDC = ThreadContext.getImmutableContext();
 
-		String pathValue = Utility.getDIHelperProperty(pathKey);
+		String pathValue = DIHelper.getInstance().getProperty(pathKey);
 		if (pathValue == null || pathValue.trim().isEmpty()) {
 			throw new NullPointerException("Error occurred - could not find " + pathKey
 					+ " in RDF_Map.prop which is required for starting the application");
@@ -410,17 +367,6 @@ public class DBLoader implements ServletContextListener {
 
 	@Override
 	public void contextDestroyed(ServletContextEvent arg0) {
-		try (PlatformOperation operation = PlatformOperation.begin(SHUT_DOWN_OPERATION)) {
-			shutDown();
-		}
-	}
-
-	/**
-	 * Stops the application: drops the insights, stops the watchers and closes the
-	 * engines. It runs as a platform operation, since it is the platform's own work
-	 * for no user.
-	 */
-	private void shutDown() {
 		ThreadContext.put(SemossLogUtils.REQUEST_ID, GUID.v7().toUUID().toString());
 		ThreadContext.put(SemossLogUtils.USER_ID, "SHUTDOWN");
 		ThreadContext.put(SemossLogUtils.USER_TYPE, "SYSTEM");
@@ -453,7 +399,7 @@ public class DBLoader implements ServletContextListener {
 		List<String> eIds = MasterDatabaseUtility.getAllDatabaseIds();
 		for (String id : eIds) {
 			// grab only loaded engines
-			IEngine engine = InternalUtility.getLoadedEngine(id);
+			IEngine engine = (IEngine) DIHelper.getInstance().getEngineProperty(id);
 			if (engine != null) {
 				// if it is loaded, close it
 				classLogger.log(SHUTDOWN, "Closing engine {}", id);
@@ -465,21 +411,15 @@ public class DBLoader implements ServletContextListener {
 			}
 		}
 
-		// Close every loaded system database except two: the
-		// scheduler database closes once the scheduler stops, below,
-		// and the audit logs database stays open, since the audit and
-		// server log appenders keep writing to it while logging runs
-		for (String systemEngineId : SystemEngineRegistry.getSystemEngineIds()) {
-			if (Constants.SCHEDULER_DB.equals(systemEngineId) || Constants.AUDIT_LOGS_DB.equals(systemEngineId)) {
-				continue;
-			}
-			IDatabaseEngine engine = SystemEngineRegistry.getSystemEngine(systemEngineId);
+		IDatabaseEngine[] autoLoadedDbs = new IDatabaseEngine[] { SystemEngineRegistry.getSecurityDb(),
+				SystemEngineRegistry.getLocalMasterDb(), SystemEngineRegistry.getLocalMasterDb() };
+		for (IDatabaseEngine engine : autoLoadedDbs) {
 			if (engine != null) {
-				classLogger.log(SHUTDOWN, "Closing database {}", systemEngineId);
+				classLogger.log(SHUTDOWN, "Closing database {}", engine.getEngineId());
 				try {
 					engine.close();
 				} catch (IOException e) {
-					classLogger.error("Unable to close engine {}", systemEngineId, e);
+					classLogger.error("Unable to close engine {}", engine.getEngineId(), e);
 				}
 			}
 		}
@@ -499,9 +439,6 @@ public class DBLoader implements ServletContextListener {
 				classLogger.warn("Couldn't find database {} during shutdown", Constants.SCHEDULER_DB);
 			}
 		}
-
-		// closing playwright sessions
-		RemoteBrowserSessionManager.getInstance().shutdownAll();
 
 		// close r
 		try {
@@ -534,34 +471,10 @@ public class DBLoader implements ServletContextListener {
 
 	/**
 	 * Get a custom logout url
-	 *
+	 * 
 	 * @return
 	 */
 	public static String getCustomLogoutUrl() {
 		return DBLoader.customLogoutUrl;
-	}
-
-	/**
-	 * Whether the startup routine ({@link #contextInitialized}) has run all the way
-	 * through a successful boot. Used by the readiness health probe. Returns false
-	 * while the application is still starting up, or if startup failed and returned
-	 * early on a required-resource error.
-	 *
-	 * @return true once the application has finished booting successfully
-	 */
-	public static boolean isStartupComplete() {
-		return DBLoader.startupComplete;
-	}
-
-	/**
-	 * Whether startup completed without a required-resource failure. Read by
-	 * {@link StartUpSuccessFilter} to gate the failure redirect, and surfaced by
-	 * the health probe. Stays true while the application is still starting up; it
-	 * only flips to false once a required-resource check has failed.
-	 *
-	 * @return false once startup has been marked as failed
-	 */
-	public static boolean isStartupSuccess() {
-		return DBLoader.startupSuccess;
 	}
 }

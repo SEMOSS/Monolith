@@ -30,21 +30,22 @@ package prerna.semoss.web.app;
 import java.util.HashSet;
 import java.util.Set;
 
-import jakarta.ws.rs.ApplicationPath;
-import jakarta.ws.rs.core.Application;
+import javax.ws.rs.ApplicationPath;
+import javax.ws.rs.core.Application;
+
 import prerna.semoss.web.services.config.AdminConfigService;
 
 @ApplicationPath("/adminconfig")
 public class AdminApplication extends Application {
 
-	private Set<Class<?>> classes = new HashSet<>();
+	private Set<Object> singletons = new HashSet<Object>();
 
 	public AdminApplication() {
-		classes.add(AdminConfigService.class);
+		singletons.add(new AdminConfigService());
 	}
 
 	@Override
-	public Set<Class<?>> getClasses() {
-		return classes;
+	public Set<Object> getSingletons() {
+		return singletons;
 	}
 }

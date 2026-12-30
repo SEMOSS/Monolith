@@ -33,15 +33,28 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
-import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+
+import javax.annotation.security.PermitAll;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import javax.servlet.http.HttpSession;
+import javax.ws.rs.GET;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
+import javax.ws.rs.PathParam;
+import javax.ws.rs.Produces;
+import javax.ws.rs.QueryParam;
+import javax.ws.rs.core.Context;
+import javax.ws.rs.core.MultivaluedMap;
+import javax.ws.rs.core.NewCookie;
+import javax.ws.rs.core.Response;
 
 import org.apache.http.client.ClientProtocolException;
 import org.apache.logging.log4j.LogManager;
@@ -53,25 +66,12 @@ import org.owasp.encoder.Encode;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
-import jakarta.annotation.security.PermitAll;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpSession;
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.POST;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.PathParam;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.NewCookie;
-import jakarta.ws.rs.core.Response;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.SyncUserAssetsThread;
 import prerna.auth.User;
 import prerna.auth.external.ExternalAuthorizationHelper;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAPIUserUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityExternalConnectorsUtils;
@@ -85,11 +85,6 @@ import prerna.io.connector.salesforce.SalesforceTokenFiller;
 import prerna.io.connector.servicenow.ServiceNowTokenFiller;
 import prerna.security.HttpHelperUtility;
 import prerna.security.PKCEUtil;
-import prerna.semoss.web.services.saml.SamlSingleLogout;
-import prerna.usertracking.AuditErrorCode;
-import prerna.usertracking.AuditEventType;
-import prerna.usertracking.AuditTargetType;
-import prerna.usertracking.UserAuditTrailUtils;
 import prerna.usertracking.UserTrackingUtils;
 import prerna.util.Constants;
 import prerna.util.SocialPropertiesUtil;
@@ -99,8 +94,7 @@ import prerna.util.ldap.LDAPPasswordChangeRequiredException;
 import prerna.util.linotp.LinOTPResponse;
 import prerna.util.linotp.LinOTPUtil;
 import prerna.web.conf.DBLoader;
-import prerna.web.services.util.LogoutUtility;
-import prerna.web.services.util.RedirectUtility;
+import prerna.web.conf.UserSessionLoader;
 import prerna.web.services.util.WebUtility;
 import waffle.servlet.WindowsPrincipal;
 
@@ -111,28 +105,6 @@ public class UserResource {
 	private static final Logger classLogger = LogManager.getLogger(UserResource.class);
 
 	private static final String CUSTOM_REDIRECT_SESSION_KEY = "custom_redirect";
-	private static final String OAUTH_DISABLE_REDIRECT_SESSION_KEY = "oauth_disable_redirect";
-
-	private static final SecureRandom NONCE_RANDOM = new SecureRandom();
-
-	/**
-	 * What a login started with {@code disableRedirect=true} ends on instead of a
-	 * redirect: the window the sign in ran in closes itself. The FE that opened it
-	 * also closes it once it sees the login, so the page works without its script.
-	 */
-	private static final String LOGIN_COMPLETE_PAGE = """
-			<!DOCTYPE html>
-			<html lang="en">
-				<head>
-					<meta charset="utf-8">
-					<title>Signed in</title>
-				</head>
-				<body>
-					<p>You are signed in. You can close this window.</p>
-					<script nonce="%s">window.close();</script>
-				</body>
-			</html>
-			""";
 
 	private static SocialPropertiesUtil socialData = null;
 	static {
@@ -144,12 +116,6 @@ public class UserResource {
 	 * callback.
 	 */
 	private static final String PKCE_VERIFIER_ATTR = "pkce_code_verifier";
-
-	/**
-	 * Session attribute holding the OAuth state between authorize and callback, so
-	 * a callback is accepted only for a login this session started.
-	 */
-	private static final String OAUTH_STATE_ATTR = "oauth_state";
 
 	/**
 	 * Returns the active login providers for the current session user.
@@ -168,7 +134,13 @@ public class UserResource {
 		}
 
 		if (semossUser == null) {
-			WebUtility.dropSessionWithoutUser(request, newCookies);
+			// not authenticated
+			// remove any cookies we shouldn't have
+			WebUtility.expireSessionCookies(request, newCookies);
+
+			if (session != null && (session.isNew() || request.isRequestedSessionIdValid())) {
+				session.invalidate();
+			}
 		}
 
 		Map<String, String> retMap = User.getLoginNames(semossUser);
@@ -177,12 +149,6 @@ public class UserResource {
 
 	/**
 	 * Logs a user out of one provider or all providers in the current session.
-	 *
-	 * <p>
-	 * A user who is out of all of them can have a page to go to other than the
-	 * login page, such as the identity provider of a SAML login, which signs them
-	 * out there. The browser is sent to it, or finds it as {@code redirectUrl} in
-	 * the payload when {@code disableRedirect} is true.
 	 *
 	 * @param provider        provider name or {@code ALL}
 	 * @param disableRedirect when true, do not send a redirect response
@@ -214,72 +180,70 @@ public class UserResource {
 		// log the user logout
 		classLogger.info("User is logging out of provider {}", provider);
 		provider = WebUtility.inputSanitizer(provider);
-		// ALL ends the whole session. A single provider drops only that login,
-		// and the session ends with it only when it was the last one
 		if (provider.equalsIgnoreCase("ALL")) {
 			removed = true;
 			noUser = true;
 		} else {
 			AuthProvider token = AuthProvider.valueOf(provider.toUpperCase());
-			// the asset project this login used in this session, if it used one
-			String assetProjectId = thisUser.getAssetEngineMap().get(token);
+			String assetEngineId = null;
+
+			// TODO: what does this part do?
+			// TODO: feel like when logout need to adjust the asset id
+			if (thisUser.getLogins().size() == 1) {
+				thisUser.getAssetProjectId(token);
+			}
 			removed = thisUser.dropAccessToken(token);
 			if (thisUser.getLogins().isEmpty()) {
-				// ending the session backs up every asset
-				// project (UserSessionLoader.sessionDestroyed)
 				noUser = true;
 			} else {
-				WebUtility.setSessionUser(request.getSession(), thisUser);
-				// the session goes on with the other logins,
-				// so back up this login's project now
-				if (assetProjectId != null) {
-					Thread.ofVirtual().start(new SyncUserAssetsThread(assetProjectId));
-				}
+				request.getSession().setAttribute(Constants.SESSION_USER, thisUser);
+				Thread.ofVirtual().start(new SyncUserAssetsThread(assetEngineId));
 				// put the new map for the user space
 				session.setAttribute(Constants.USER_ASSET_IDS, thisUser.getAssetEngineMap());
 			}
 		}
 
 		List<NewCookie> nullCookies = null;
-		// the page the browser ends on once the session is gone, where that is
-		// not the login page
-		String redirectUrl = null;
 		if (noUser) {
+			// when we call session.invalidate() the UserSessionLoader will properly log is
+			// user logout or tomcat ending
+			session.setAttribute(UserSessionLoader.IS_USER_LOGOUT, true);
 			classLogger.info("User has logged out from all providers in the session");
-			// every sign out a user starts in SEMOSS comes through here, so this
-			// is also where a SAML user is signed out at the identity provider.
-			// Otherwise the identity provider keeps them signed in, and signs
-			// them straight back in the next time they pick SAML.
-			// For a session that began with a SAML login (the SamlLogin that
-			// SamlVerifierServlet keeps in the session) this is the identity
-			// provider's logout address, which carries a logout request for
-			// this session. It is null for any other login, and when either
-			// side's metadata takes no part in single logout.
-			// The identity provider signs the user out, then sends the browser
-			// back to /saml/logout (SamlLogoutServlet), which takes it on to
-			// the logout or login page. It reads the SAML login from the
-			// session, so it runs before the session ends below
-			redirectUrl = SamlSingleLogout.getIdentityProviderLogoutUrl(session, request, response);
-			// without an identity provider to visit, the page is the
-			// custom-logout-url, or the logout page when use-logout-page is on
-			// or a SAML filter is in use, where the login page would send the
-			// user to SAML again. Null leaves them on the login page
-			if (redirectUrl == null) {
-				redirectUrl = LogoutUtility.getLogoutPageUrl(request);
-			}
 			// well, you have logged out and we always require a login
 			// so i will redirect you by default unless you specifically say not to
 			if (!disableRedirect) {
-				String target = redirectUrl;
-				// no page to end on, so back to the login page of the app the
-				// call came from
-				if (target == null) {
-					target = Encode.forHtml(WebUtility.inputSanitizer(request.getHeader("referer"))
-							+ WebUtility.determineLoginExtension(request));
-				}
 				response.setStatus(302);
-				response.setHeader("redirect", WebUtility.responseHeaderValue(target));
-				response.sendError(302, "Need to redirect to " + target);
+
+				String customUrl = DBLoader.getCustomLogoutUrl();
+				if (customUrl != null && !customUrl.isEmpty()) {
+					response.setHeader("redirect", customUrl);
+					response.sendError(302, "Need to redirect to " + customUrl);
+				} else {
+					String redirectUrl = WebUtility.inputSanitizer(request.getHeader("referer"));
+					if (DBLoader.useLogoutPage()) {
+						String scheme = WebUtility.inputSanitizer(request.getScheme());
+						if (!scheme.trim().equalsIgnoreCase("https") && !scheme.trim().equalsIgnoreCase("http")) {
+							throw new IllegalArgumentException("scheme is invalid, please input proper scheme");
+						}
+						String serverName = WebUtility.inputSanitizer(request.getServerName()); // hostname.com
+						int serverPort = request.getServerPort(); // 8080
+						String contextPath = WebUtility.inputSanitizer(request.getContextPath()); // /Monolith
+
+						redirectUrl = "";
+						redirectUrl += scheme + "://" + serverName;
+						if (serverPort != 80 && serverPort != 443) {
+							redirectUrl += ":" + serverPort;
+						}
+						redirectUrl += contextPath + "/logout/";
+						response.setHeader("redirect", redirectUrl);
+						response.sendError(302, "Need to redirect to " + redirectUrl);
+					} else {
+						redirectUrl = redirectUrl + WebUtility.determineLoginExtension(request);
+						String encodedRedirectUrl = Encode.forHtml(redirectUrl);
+						response.setHeader("redirect", encodedRedirectUrl);
+						response.sendError(302, "Need to redirect to " + encodedRedirectUrl);
+					}
+				}
 			}
 
 			// remove the cookie from the browser
@@ -287,17 +251,12 @@ public class UserResource {
 			classLogger.info("Removing session token");
 			nullCookies = new ArrayList<>();
 			WebUtility.expireSessionCookies(request, nullCookies);
-			// user tracking records the session as ended by a sign out
-			LogoutUtility.endSession(session, request);
+			// invalidate the session
+			session.invalidate();
 		}
 
-		Map<String, Object> ret = new HashMap<>();
+		Map<String, Boolean> ret = new HashMap<>();
 		ret.put("success", removed);
-		// the UI calls with disableRedirect and sends the browser to this
-		// page itself (Session.logout in the SDK)
-		if (redirectUrl != null) {
-			ret.put("redirectUrl", redirectUrl);
-		}
 		if (nullCookies == null) {
 			return WebUtility.getResponse(ret, 200);
 		}
@@ -316,7 +275,7 @@ public class UserResource {
 		HttpSession session = request.getSession(true);
 		User semossUser = (User) session.getAttribute(Constants.SESSION_USER);
 		// all of this is now in the user
-		boolean firstLogin = (semossUser == null);
+		boolean firstLogin = semossUser == null;
 		if (firstLogin) {
 			semossUser = new User();
 			session.setAttribute(Constants.SESSION_USER_ID_LOG, token.getId());
@@ -341,7 +300,10 @@ public class UserResource {
 		SecurityUserUtils.loadUserMetadata(token);
 
 		semossUser.setAccessToken(token);
-		WebUtility.setSessionUser(session, semossUser);
+		semossUser.setAnonymous(false);
+
+		session.setAttribute(Constants.SESSION_USER, semossUser);
+		WebUtility.loggingContextLoginEvent(session);
 
 		UserResource.userTrackingLogin(request, semossUser, token.getProvider());
 
@@ -370,14 +332,11 @@ public class UserResource {
 	 */
 	public static void userTrackingLogin(HttpServletRequest request, User semossUser, AuthProvider ap) {
 		String ip = WebUtility.getClientIp(request);
-		String sessionId = "NO_SESSION_ID";
 		if (request.getSession() != null && request.getSession().getId() != null) {
-			sessionId = request.getSession().getId();
-			UserTrackingUtils.registerLogin(sessionId, ip, semossUser, ap);
+			UserTrackingUtils.registerLogin(request.getSession().getId(), ip, semossUser, ap);
 		} else {
-			UserTrackingUtils.registerLogin(sessionId, ip, semossUser, ap);
+			UserTrackingUtils.registerLogin("NO_SESSION_ID", ip, semossUser, ap);
 		}
-		UserAuditTrailUtils.recordLogin(semossUser, ap, sessionId, ip);
 	}
 
 	/**
@@ -403,7 +362,7 @@ public class UserResource {
 		provider = WebUtility.inputSanitizer(provider);
 		AuthProvider providerEnum = AuthProvider.getSocialPropKeysToEnum().getOrDefault(provider.toLowerCase(),
 				AuthProvider.GENERIC);
-		String providerKey = AuthProvider.getSocialPrefixForPath(provider);
+		String prefix = AuthProvider.getSocialPrefixForPath(provider) + "_";
 
 		Map<String, Object> ret = new HashMap<>();
 		HttpSession session = request.getSession(false);
@@ -411,7 +370,11 @@ public class UserResource {
 
 		if (semossUser == null) {
 			List<NewCookie> newCookies = new ArrayList<>();
-			WebUtility.dropSessionWithoutUser(request, newCookies);
+			// not authenticated - remove any cookies we shouldn't have
+			WebUtility.expireSessionCookies(request, newCookies);
+			if (session != null && (session.isNew() || request.isRequestedSessionIdValid())) {
+				session.invalidate();
+			}
 			ret.put(Constants.ERROR_MESSAGE, "Log into your " + providerEnum.getDisplayName() + " account");
 			return WebUtility.getResponseNoCache(ret, 200, newCookies.toArray(new NewCookie[] {}));
 		}
@@ -426,7 +389,7 @@ public class UserResource {
 			// GET/POST, id_token decode, etc. are all encapsulated in the filler)
 			AccessToken newToken = new AccessToken();
 			newToken.setAccess_token(loggedInToken.getAccess_token());
-			providerEnum.newTokenFiller().fillAccessToken(newToken, providerKey);
+			providerEnum.newTokenFiller().fillAccessToken(newToken, prefix);
 			ret.putAll(newToken.toProviderMap(false, null, false));
 			return WebUtility.getResponse(ret, 200);
 		} catch (Exception e) {
@@ -438,86 +401,21 @@ public class UserResource {
 
 	/**
 	 * Initializes an OAuth login flow session and stores a custom redirect value
-	 * when present, and whether the login should end without a redirect
-	 * ({@code disableRedirect=true}).
+	 * when present.
 	 *
 	 * @param request inbound HTTP request
 	 * @return existing or newly-created session
 	 */
 	private HttpSession initializeOAuthLoginSession(HttpServletRequest request) {
 		HttpSession session = request.getSession(false);
-		// checked raw: html-encoding first would corrupt valid urls, and the check
-		// refuses control characters
-		String customRedirect = RedirectUtility.allowedReturnUrl(request, request.getParameter("redirect"));
+		String customRedirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 		if (customRedirect != null && !customRedirect.isEmpty()) {
 			if (session == null) {
 				session = request.getSession();
 			}
 			session.setAttribute(CUSTOM_REDIRECT_SESSION_KEY, customRedirect);
 		}
-
-		// the provider's callback does not carry the parameters the login started
-		// with, so disableRedirect is kept in the session until the login ends. A
-		// login that starts without it drops one an abandoned login left behind.
-		if (!isOAuthCallback(request)) {
-			if (Boolean.parseBoolean(request.getParameter("disableRedirect"))) {
-				if (session == null) {
-					session = request.getSession();
-				}
-				session.setAttribute(OAUTH_DISABLE_REDIRECT_SESSION_KEY, Boolean.TRUE);
-			} else if (session != null) {
-				session.removeAttribute(OAUTH_DISABLE_REDIRECT_SESSION_KEY);
-			}
-		}
 		return session;
-	}
-
-	/**
-	 * Whether a request to an OAuth login endpoint is the provider sending the user
-	 * back, rather than the FE starting a login.
-	 *
-	 * @param request inbound HTTP request
-	 * @return true for a provider callback
-	 */
-	private boolean isOAuthCallback(HttpServletRequest request) {
-		return request.getParameter("code") != null || request.getParameter("state") != null
-				|| request.getParameter("error") != null;
-	}
-
-	/**
-	 * Ends a successful OAuth login. A login started with
-	 * {@code disableRedirect=true}, such as one the FE opened in a popup, ends on a
-	 * page that closes its window; every other login is redirected to the main page
-	 * or its custom redirect.
-	 *
-	 * @param request  inbound HTTP request
-	 * @param response outbound HTTP response
-	 * @throws IOException when the response cannot be written
-	 */
-	private void finishOAuthLogin(HttpServletRequest request, HttpServletResponse response) throws IOException {
-		HttpSession session = request.getSession();
-		if (!Boolean.TRUE.equals(session.getAttribute(OAUTH_DISABLE_REDIRECT_SESSION_KEY))) {
-			setMainPageRedirect(request, response);
-			return;
-		}
-
-		session.removeAttribute(OAUTH_DISABLE_REDIRECT_SESSION_KEY);
-		session.removeAttribute(CUSTOM_REDIRECT_SESSION_KEY);
-		addSessionCookieHeader(request, response, session);
-
-		byte[] nonceBytes = new byte[16];
-		NONCE_RANDOM.nextBytes(nonceBytes);
-		String nonce = Base64.getEncoder().encodeToString(nonceBytes);
-
-		response.setStatus(HttpServletResponse.SC_OK);
-		response.setContentType("text/html;charset=UTF-8");
-		response.setHeader("Cache-Control", "no-store");
-		// its own policy: only this page's one script may run
-		response.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'nonce-" + nonce
-				+ "'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-		response.getWriter().write(LOGIN_COMPLETE_PAGE.formatted(nonce));
-		// commit it here, since the resource method returns null
-		response.flushBuffer();
 	}
 
 	/**
@@ -569,14 +467,13 @@ public class UserResource {
 	}
 
 	/**
-	 * Checks whether the callback request carries an OAuth authorization code in a
-	 * {@code code} parameter.
+	 * Checks whether the callback query contains an OAuth authorization code.
 	 *
-	 * @param request the callback request
-	 * @return {@code true} when a {@code code} parameter is present
+	 * @param queryString encoded callback query string
+	 * @return {@code true} when a code parameter is present
 	 */
-	private boolean hasOAuthCode(HttpServletRequest request) {
-		return request.getParameter("code") != null;
+	private boolean hasOAuthCode(String queryString) {
+		return queryString != null && queryString.contains("code");
 	}
 
 	/**
@@ -661,7 +558,7 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, AuthProvider.JIRA)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 				String code = URLDecoder.decode(outputs[0], StandardCharsets.UTF_8);
@@ -684,14 +581,8 @@ public class UserResource {
 					String userInfoUrl = (String) details.get("userInfoUrl");
 
 					if (clientId == null || clientSecret == null || redirectUri == null) {
-						classLogger.warn(
-								"Jira credentials unavailable for connectionId='{}'; missing clientId={}, clientSecret={}, redirectUri={}",
-								Utility.cleanLogString(connectionId), clientId == null, clientSecret == null,
-								redirectUri == null);
-						response.setContentType("text/plain; charset=UTF-8");
-						response.setHeader("X-Content-Type-Options", "nosniff");
 						response.setStatus(400);
-						response.getWriter().write("Jira credentials not found for the requested connection");
+						response.getWriter().write("Jira credentials not found for connection id = " + connectionId);
 						return null;
 					}
 
@@ -740,7 +631,7 @@ public class UserResource {
 			return null;
 		}
 
-		finishOAuthLogin(request, response);
+		setMainPageRedirect(request, response);
 		return null;
 	}
 
@@ -775,13 +666,8 @@ public class UserResource {
 		String scope = (String) details.get("scope");
 
 		if (clientId == null || scope == null || redirectUri == null) {
-			classLogger.warn(
-					"Jira credentials unavailable for connectionId='{}'; missing clientId={}, scope={}, redirectUri={}",
-					Utility.cleanLogString(connectionId), clientId == null, scope == null, redirectUri == null);
-			response.setContentType("text/plain; charset=UTF-8");
-			response.setHeader("X-Content-Type-Options", "nosniff");
 			response.setStatus(400);
-			response.getWriter().write("Jira credentials not found for the requested connection");
+			response.getWriter().write("Jira credentials not found for connection id = " + connectionId);
 			return null;
 		}
 
@@ -803,8 +689,8 @@ public class UserResource {
 	private String fetchJiraCloudId(String bearerToken) {
 		try {
 			String url = "https://api.atlassian.com/oauth/token/accessible-resources";
-			String output = HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(), url,
-					HttpHelperUtility.bearerJsonHeaders(bearerToken));
+			Map<String, Object> params = new HashMap<>();
+			String output = HttpHelperUtility.makeGetCall(url, bearerToken, params, true);
 			JSONArray resources = new JSONArray(output);
 			if (resources.length() > 0) {
 				return resources.getJSONObject(0).getString("id");
@@ -854,7 +740,7 @@ public class UserResource {
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + MicrosoftTokenFiller
 		// (tenant-templated endpoints + login_external enforcement live in the filler)
-		return loginGeneric("microsoft", request, response);
+		return loginGeneric("ms", request, response);
 	}
 
 	/**
@@ -867,6 +753,21 @@ public class UserResource {
 			throws IOException {
 		// unified OAuth2 flow - see loginGeneric + OktaTokenFiller
 		return loginGeneric("okta", request, response);
+	}
+
+	@Path("/login/producthunt")
+	/**
+	 * Handles Product Hunt OAuth login callback flow.
+	 *
+	 * @param request  inbound HTTP request
+	 * @param response outbound HTTP response
+	 * @return redirect response
+	 * @throws IOException when redirect writing fails
+	 */
+	public Response loginProducthunt(@Context HttpServletRequest request, @Context HttpServletResponse response)
+			throws IOException {
+		// unified OAuth2 flow - see loginGeneric + ProductHuntTokenFiller
+		return loginGeneric("producthunt", request, response);
 	}
 
 	/**
@@ -892,7 +793,7 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, AuthProvider.SALESFORCE)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
@@ -919,14 +820,9 @@ public class UserResource {
 					String clientSecret = details.getValue1();
 
 					if (clientId == null || clientSecret == null || redirectUri == null) {
-						classLogger.warn(
-								"Salesforce credentials unavailable for connectionId='{}'; missing clientId={}, clientSecret={}, redirectUri={}",
-								Utility.cleanLogString(connectionId), clientId == null, clientSecret == null,
-								redirectUri == null);
-						response.setContentType("text/plain; charset=UTF-8");
-						response.setHeader("X-Content-Type-Options", "nosniff");
 						response.setStatus(400);
-						response.getWriter().write("Salesforce credentials not found for the requested connection");
+						response.getWriter()
+								.write("Salesforce credentials not found for connection id = " + connectionId);
 						return null;
 					}
 
@@ -969,7 +865,7 @@ public class UserResource {
 			return null;
 		}
 
-		finishOAuthLogin(request, response);
+		setMainPageRedirect(request, response);
 		return null;
 	}
 
@@ -1034,7 +930,7 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, AuthProvider.SERVICENOW)) {
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
@@ -1063,14 +959,9 @@ public class UserResource {
 					String userInfoUrl = details.get("userProfileUrl"); // to pass to fillAccessToken method
 
 					if (instanceUrl == null || clientId == null || clientSecret == null || redirectUri == null) {
-						classLogger.warn(
-								"ServiceNow credentials unavailable for connectionId='{}'; missing instanceUrl={}, clientId={}, clientSecret={}, redirectUri={}",
-								Utility.cleanLogString(connectionId), instanceUrl == null, clientId == null,
-								clientSecret == null, redirectUri == null);
-						response.setContentType("text/plain; charset=UTF-8");
-						response.setHeader("X-Content-Type-Options", "nosniff");
 						response.setStatus(400);
-						response.getWriter().write("ServiceNow credentials not found for the requested connection");
+						response.getWriter()
+								.write("ServiceNow credentials not found for connection id =" + connectionId);
 						return null;
 					}
 
@@ -1114,7 +1005,7 @@ public class UserResource {
 			return null;
 		}
 
-		finishOAuthLogin(request, response);
+		setMainPageRedirect(request, response);
 		return null;
 	}
 
@@ -1213,13 +1104,14 @@ public class UserResource {
 			return WebUtility.getResponse(ret, 400);
 		}
 
-		// resolve the provider (handles aliases such as microsoft/ms), its
-		// social.properties key (microsoft for both) and the token filler strategy.
-		// Unknown providers fall back to GENERIC + the raw path key so a fully
-		// config-driven OAuth2 provider still works without any code change here.
+		// resolve the provider (handles aliases such as microsoft/ms and producthunt),
+		// its canonical social.properties prefix, and the token filler strategy.
+		// Unknown
+		// providers fall back to GENERIC + the raw path prefix so a fully config-driven
+		// OAuth2 provider still works without any code change here.
 		AuthProvider providerEnum = AuthProvider.getSocialPropKeysToEnum().getOrDefault(provider.toLowerCase(),
 				AuthProvider.GENERIC);
-		String providerKey = AuthProvider.getSocialPrefixForPath(provider);
+		String prefix = AuthProvider.getSocialPrefixForPath(provider) + "_";
 		IAccessTokenFiller filler = providerEnum.newTokenFiller();
 		// we dont need to ever set redirect_uri so we will set a correct default
 		filler.setDefaultRedirectUri(WebUtility.getCurrentCallbackUrl(request));
@@ -1227,49 +1119,36 @@ public class UserResource {
 		HttpSession session = initializeOAuthLoginSession(request);
 		User userObj = getSessionUser(session);
 		String queryString = getEncodedQueryString(request);
-		if (hasOAuthCode(request)) {
+		if (hasOAuthCode(queryString)) {
 			if (!hasAccessToken(userObj, providerEnum)) {
-				if (!consumeOAuthState(request, providerKey)) {
-					classLogger.warn("Refused a {} login callback that does not carry the state this session issued",
-							provider);
-					UserAuditTrailUtils.recordLoginFailed(null, providerEnum.getLabel(),
-							AuditErrorCode.VALIDATION_FAILED, "The login state did not match",
-							WebUtility.getClientIp(request), 400);
-					Map<String, Object> ret = new HashMap<>();
-					ret.put(Constants.ERROR_MESSAGE, "The login could not be verified. Please start the login again.");
-					return WebUtility.getResponse(ret, 400);
-				}
-
 				String[] outputs = HttpHelperUtility.getCodes(queryString);
 
 				// oauth code should match [ -~]+ (1 or more ascii)
 				// https://www.rfc-editor.org/rfc/rfc6749#appendix-A.11
 				String code = URLDecoder.decode(outputs[0], StandardCharsets.UTF_8);
 				if (code.matches("[ -~]+")) {
-					boolean autoAdd = Boolean
-							.parseBoolean(socialData.getProviderProperty(providerKey, "auto_add", "true"));
+					boolean autoAdd = Boolean.parseBoolean(socialData.getProperty(prefix + "auto_add", "true"));
 
 					classLogger.debug(">> {}", Utility.cleanLogString(request.getQueryString()));
 
 					// PKCE: replay the code_verifier stashed at authorize time (null otherwise)
-					String codeVerifier = filler.usesPKCE()
-							? (String) session.getAttribute(providerKey + "_" + PKCE_VERIFIER_ATTR)
+					String codeVerifier = filler.usesPKCE() ? (String) session.getAttribute(prefix + PKCE_VERIFIER_ATTR)
 							: null;
 
-					AccessToken accessToken = filler.exchangeCodeForToken(providerKey, code, codeVerifier);
+					AccessToken accessToken = filler.exchangeCodeForToken(prefix, code, codeVerifier);
 					if (accessToken == null) {
 						// not authenticated
 						response.setStatus(302);
-						response.sendRedirect(buildProviderAuthorizeRedirect(filler, providerKey, request));
+						response.sendRedirect(buildProviderAuthorizeRedirect(filler, prefix, session));
 						return null;
 					}
 
 					accessToken.setProvider(providerEnum);
 					// fills the user profile (reads userinfo_url/jsonPattern/beanProps +
 					// provider defaults internally); no-op for providers that fetch lazily
-					filler.fillAccessToken(accessToken, providerKey);
+					filler.fillAccessToken(accessToken, prefix);
 					// fill user groups
-					filler.fillUserGroups(accessToken, providerKey);
+					filler.fillUserGroups(accessToken, prefix);
 
 					addAccessToken(accessToken, request, autoAdd);
 
@@ -1282,59 +1161,34 @@ public class UserResource {
 		if (!hasAccessToken(userObj, providerEnum)) {
 			// not authenticated
 			response.setStatus(302);
-			response.sendRedirect(buildProviderAuthorizeRedirect(filler, providerKey, request));
+			response.sendRedirect(buildProviderAuthorizeRedirect(filler, prefix, session));
 			return null;
 		}
 
-		finishOAuthLogin(request, response);
+		setMainPageRedirect(request, response);
 		return null;
 	}
 
 	/**
-	 * Takes the state this session issued for the provider and checks that the
-	 * callback returned it. Each state is good for one callback.
+	 * Builds a provider's authorize redirect URL, generating and stashing a PKCE
+	 * code verifier (and passing the derived challenge) when the provider uses
+	 * PKCE.
 	 *
-	 * @param request     the provider's callback request
-	 * @param providerKey the provider's key in social.properties
-	 * @return true when the callback carries the state this session issued
-	 */
-	private boolean consumeOAuthState(HttpServletRequest request, String providerKey) {
-		HttpSession session = request.getSession(false);
-		if (session == null) {
-			return false;
-		}
-		Object issued = session.getAttribute(providerKey + "_" + OAUTH_STATE_ATTR);
-		session.removeAttribute(providerKey + "_" + OAUTH_STATE_ATTR);
-		String returned = request.getParameter("state");
-		return issued != null && issued.equals(returned);
-	}
-
-	/**
-	 * Builds a provider's authorize redirect URL. The state it sends is kept in the
-	 * session for the callback to match, and so is a PKCE code verifier (whose
-	 * derived challenge is sent) when the provider uses PKCE. The session is marked
-	 * as waiting on the sign in, so the endpoints that drop a session without a
-	 * user keep it for the callback.
-	 *
-	 * @param filler      the provider's token filler strategy
-	 * @param providerKey the provider's key in social.properties
-	 * @param request     the request starting the login, whose session carries the
-	 *                    state and verifier to the callback
+	 * @param filler  the provider's token filler strategy
+	 * @param prefix  social.properties prefix for the provider
+	 * @param session the login session used to carry the PKCE verifier to the
+	 *                callback
 	 * @return the authorize redirect URL
 	 */
-	private String buildProviderAuthorizeRedirect(IAccessTokenFiller filler, String providerKey,
-			HttpServletRequest request) {
-		HttpSession session = request.getSession();
+	private String buildProviderAuthorizeRedirect(IAccessTokenFiller filler, String prefix, HttpSession session) {
 		String state = UUID.randomUUID().toString();
-		session.setAttribute(providerKey + "_" + OAUTH_STATE_ATTR, state);
-		WebUtility.markOAuthLoginStarted(session);
 		String codeChallenge = null;
 		if (filler.usesPKCE()) {
 			String codeVerifier = PKCEUtil.generateCodeVerifier();
-			session.setAttribute(providerKey + "_" + PKCE_VERIFIER_ATTR, codeVerifier);
+			session.setAttribute(prefix + PKCE_VERIFIER_ATTR, codeVerifier);
 			codeChallenge = PKCEUtil.codeChallenge(codeVerifier);
 		}
-		return filler.buildAuthorizeRedirect(providerKey, state, codeChallenge);
+		return filler.buildAuthorizeRedirect(prefix, state, codeChallenge);
 	}
 
 	/////////////////////////////////////////////////////////////////
@@ -1357,17 +1211,13 @@ public class UserResource {
 
 		if (socialData.getLoginsAllowed().get("native") == null || !socialData.getLoginsAllowed().get("native")) {
 			ret.put(Constants.ERROR_MESSAGE, "Native login is not allowed");
-			UserAuditTrailUtils.recordLoginFailed(request.getParameter("username"), AuthProvider.NATIVE.getLabel(),
-					AuditErrorCode.LOGIN_METHOD_DISABLED, "Native login is not allowed",
-					WebUtility.getClientIp(request), 400);
 			return WebUtility.getResponse(ret, 400);
 		}
 
 		try {
 			String username = WebUtility.inputSQLSanitizer(request.getParameter("username"));
 			String password = WebUtility.inputSQLSanitizer(request.getParameter("password"));
-			// validated raw in setMainPageRedirect
-			String redirect = request.getParameter("redirect");
+			String redirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 			// so that the default is to redirect
 			Boolean disableRedirect = Boolean.parseBoolean(request.getParameter("disableRedirect") + "");
 
@@ -1375,9 +1225,6 @@ public class UserResource {
 				classLogger.warn("User is trying to login using username='{}' but user name or password are empty",
 						username);
 				ret.put(Constants.ERROR_MESSAGE, "The user name or password are empty");
-				UserAuditTrailUtils.recordLoginFailed(username, AuthProvider.NATIVE.getLabel(),
-						AuditErrorCode.MISSING_CREDENTIALS, "The user name or password are empty",
-						WebUtility.getClientIp(request), 401);
 				return WebUtility.getResponse(ret, 401);
 			}
 
@@ -1411,29 +1258,24 @@ public class UserResource {
 				User user = null;
 				if (session != null) {
 					user = (User) session.getAttribute(Constants.SESSION_USER);
-					if (user != null && user.getLogins().isEmpty()) {
+					if (!AbstractSecurityUtils.anonymousUsersEnabled() && user != null && user.getLogins().isEmpty()) {
 						session.invalidate();
 					}
 				}
 				classLogger.warn("User is trying to login using username='{}' but user name or password are empty",
 						username);
 				ret.put(Constants.ERROR_MESSAGE, "The user name or password are invalid.");
-				UserAuditTrailUtils.recordLoginFailed(username, AuthProvider.NATIVE.getLabel(),
-						AuditErrorCode.INVALID_CREDENTIALS, "The user name or password are invalid.",
-						WebUtility.getClientIp(request), 401);
 				return WebUtility.getResponse(ret, 401);
 			}
 		} catch (Exception e) {
 			HttpSession session = request.getSession(false);
 			if (session != null) {
 				User user = (User) session.getAttribute(Constants.SESSION_USER);
-				if (user != null && user.getLogins().isEmpty()) {
+				if (!AbstractSecurityUtils.anonymousUsersEnabled() && user != null && user.getLogins().isEmpty()) {
 					session.invalidate();
 				}
 			}
 			classLogger.error("Unexpected error in loginNative", e);
-			UserAuditTrailUtils.recordLoginFailed(request.getParameter("username"), AuthProvider.NATIVE.getLabel(),
-					AuditErrorCode.INTERNAL_ERROR, e.getMessage(), WebUtility.getClientIp(request), 500);
 			ret.put(Constants.ERROR_MESSAGE, "An unexpected error happened. Please try again.");
 			return WebUtility.getResponse(ret, 500);
 		}
@@ -1454,9 +1296,6 @@ public class UserResource {
 		Map<String, Object> ret = new HashMap<>();
 		if (socialData.getLoginsAllowed().get("ldap") == null || !socialData.getLoginsAllowed().get("ldap")) {
 			ret.put(Constants.ERROR_MESSAGE, "LDAP login is not allowed");
-			UserAuditTrailUtils.recordLoginFailed(request.getParameter("username"), "LDAP",
-					AuditErrorCode.LOGIN_METHOD_DISABLED, "LDAP login is not allowed", WebUtility.getClientIp(request),
-					400);
 			return WebUtility.getResponse(ret, 400);
 		}
 
@@ -1469,8 +1308,6 @@ public class UserResource {
 
 			if (username == null || password == null || username.isEmpty() || password.isEmpty()) {
 				ret.put(Constants.ERROR_MESSAGE, "The user name or password are empty");
-				UserAuditTrailUtils.recordLoginFailed(username, "LDAP", AuditErrorCode.MISSING_CREDENTIALS,
-						"The user name or password are empty", WebUtility.getClientIp(request), 401);
 				return WebUtility.getResponse(ret, 401);
 			}
 
@@ -1492,29 +1329,24 @@ public class UserResource {
 			HttpSession session = request.getSession(false);
 			if (session != null) {
 				User user = (User) session.getAttribute(Constants.SESSION_USER);
-				if (user != null && user.getLogins().isEmpty()) {
+				if (!AbstractSecurityUtils.anonymousUsersEnabled() && user != null && user.getLogins().isEmpty()) {
 					session.invalidate();
 				}
 			}
 			classLogger.error("Unexpected error in loginLDAP", e);
 			ret.put(Constants.ERROR_MESSAGE, "User must change their password before login");
 			ret.put(ILdapAuthenticator.LDAP_PASSWORD_CHANGE_RETURN_KEY, true);
-			UserAuditTrailUtils.recordLoginFailed(request.getParameter("username"), "LDAP",
-					AuditErrorCode.PASSWORD_CHANGE_REQUIRED, "User must change their password before login",
-					WebUtility.getClientIp(request), 401);
 			return WebUtility.getResponse(ret, 401);
 		} catch (Exception e) {
 			HttpSession session = request.getSession(false);
 			if (session != null) {
 				User user = (User) session.getAttribute(Constants.SESSION_USER);
-				if (user != null && user.getLogins().isEmpty()) {
+				if (!AbstractSecurityUtils.anonymousUsersEnabled() && user != null && user.getLogins().isEmpty()) {
 					session.invalidate();
 				}
 			}
 			classLogger.error("Unexpected error in loginLDAP", e);
 			ret.put(Constants.ERROR_MESSAGE, e.getMessage());
-			UserAuditTrailUtils.recordLoginFailed(request.getParameter("username"), "LDAP",
-					AuditErrorCode.INVALID_CREDENTIALS, e.getMessage(), WebUtility.getClientIp(request), 500);
 			return WebUtility.getResponse(ret, 500);
 		} finally {
 			if (authenticator != null) {
@@ -1567,7 +1399,7 @@ public class UserResource {
 			HttpSession session = request.getSession(false);
 			if (session != null) {
 				User user = (User) session.getAttribute(Constants.SESSION_USER);
-				if (user != null && user.getLogins().isEmpty()) {
+				if (!AbstractSecurityUtils.anonymousUsersEnabled() && user != null && user.getLogins().isEmpty()) {
 					session.invalidate();
 				}
 			}
@@ -1604,8 +1436,7 @@ public class UserResource {
 			return WebUtility.getResponse(returnMap, 400);
 		}
 
-		// validated raw in setMainPageRedirect
-		String redirect = request.getParameter("redirect");
+		String redirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 		// so that the default is to redirect
 		Boolean disableRedirect = Boolean.parseBoolean(request.getParameter("disableRedirect") + "");
 		boolean autoAdd = Boolean.parseBoolean(socialData.getProperty("linotp_auto_add", "true"));
@@ -1700,6 +1531,39 @@ public class UserResource {
 			String phoneExtension = WebUtility.inputSanitizer(request.getParameter("phoneextension"));
 			String countryCode = WebUtility.inputSanitizer(request.getParameter("countrycode"));
 
+			String modelUsageRestriction = WebUtility.inputSanitizer(request.getParameter("modelUsageRestriction"));
+			if (modelUsageRestriction != null) {
+				modelUsageRestriction = modelUsageRestriction.trim();
+			}
+			String modelUsageFrequency = WebUtility.inputSanitizer(request.getParameter("modelUsageFrequency"));
+			if (modelUsageFrequency != null) {
+				modelUsageFrequency = modelUsageFrequency.trim();
+			}
+			int modelMaxTokens = 0;
+			String modelMaxTokensStr = WebUtility.inputSanitizer(request.getParameter("modelMaxTokens"));
+			if (modelMaxTokensStr != null && !(modelMaxTokensStr = modelMaxTokensStr.trim()).isEmpty()) {
+				// must be a valid integer
+				try {
+					modelMaxTokens = Integer.parseInt(modelMaxTokensStr);
+				} catch (NumberFormatException e) {
+					classLogger.error("Unexpected error in createNativeUser", e);
+					ret.put(Constants.ERROR_MESSAGE, "modelMaxTokens must be a valid integer value");
+					return WebUtility.getResponse(ret, 400);
+				}
+			}
+			double modelMaxResponseTime = 0.0;
+			String modelMaxResponseTimeStr = WebUtility.inputSanitizer(request.getParameter("modelMaxResponseTime"));
+			if (modelMaxResponseTimeStr != null
+					&& !(modelMaxResponseTimeStr = modelMaxResponseTimeStr.trim()).isEmpty()) {
+				// must be a valid double
+				try {
+					modelMaxResponseTime = Double.parseDouble(modelMaxResponseTimeStr);
+				} catch (NumberFormatException e) {
+					classLogger.error("Unexpected error in createNativeUser", e);
+					ret.put(Constants.ERROR_MESSAGE, "modelMaxResponseTime must be a valid double value");
+					return WebUtility.getResponse(ret, 400);
+				}
+			}
 			AccessToken newUser = new AccessToken();
 
 			newUser.setProvider(AuthProvider.NATIVE);
@@ -1710,9 +1574,12 @@ public class UserResource {
 			newUser.setPhone(phone);
 			newUser.setPhoneExtension(phoneExtension);
 			newUser.setCountryCode(countryCode);
+			// model restriction values
+			newUser.setModelUsageRestriction(modelUsageRestriction);
+			newUser.setModelUsageFrequency(modelUsageFrequency);
+			newUser.setModelMaxTokens(modelMaxTokens);
+			newUser.setModelMaxResponseTime(modelMaxResponseTime);
 
-			// only admins set all-models defaults, so a registrant's limit fields are not
-			// read and the user is saved with no default
 			boolean userCreated = SecurityNativeUserUtils.addNativeUser(newUser, password);
 			if (userCreated) {
 				ret.put("success", "true");
@@ -1734,8 +1601,7 @@ public class UserResource {
 	}
 
 	/**
-	 * Creates an API user credential, with the signed in user, when there is one,
-	 * recorded as its creator.
+	 * Creates an API user credential. email)
 	 * 
 	 * @param request
 	 * @return true if the user is created otherwise error.
@@ -1765,10 +1631,8 @@ public class UserResource {
 			}
 		}
 
-		HttpSession session = request.getSession(false);
-		User creator = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
 		String name = WebUtility.inputSQLSanitizer(request.getParameter("name"));
-		Map<String, String> oneTimeDetails = SecurityAPIUserUtils.createAPIUser(creator, name);
+		Map<String, String> oneTimeDetails = SecurityAPIUserUtils.createAPIUser(name);
 		return WebUtility.getResponse(oneTimeDetails, 200);
 	}
 
@@ -1810,7 +1674,6 @@ public class UserResource {
 		// you have access - lets send all the info
 
 		Map<String, Map<String, String>> loginApps = new TreeMap<>();
-		Map<String, AuthProvider> providersByKey = AuthProvider.getSocialPropKeysToEnum();
 
 		Set<String> propSet = socialData.stringPropertyNames();
 		for (String prop : propSet) {
@@ -1822,16 +1685,6 @@ public class UserResource {
 			String[] split = prop.toString().split("_", 2);
 			String type = split[0];
 			String type_key = split[1];
-
-			// a known provider's settings are grouped under its own key, such as
-			// microsoft for both microsoft_ and ms_ keys, with the value the platform
-			// reads
-			AuthProvider provider = providersByKey.get(type);
-			if (provider != null) {
-				loginApps.computeIfAbsent(provider.getSocialPrefix(), k -> new TreeMap<>()).put(type_key,
-						socialData.getProviderProperty(provider, type_key, ""));
-				continue;
-			}
 
 			if (!loginApps.containsKey(type)) {
 				loginApps.put(type, new TreeMap<String, String>());
@@ -1885,10 +1738,6 @@ public class UserResource {
 			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
 			return WebUtility.getResponse(errorRet, 500);
 		}
-		// only the changed keys are audited; the values can be client secrets
-		UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.CONFIG_UPDATE, AuditTargetType.PLATFORM_CONFIG,
-				"social.properties", provider, null, null, null,
-				Map.of("provider", provider, "changedKeys", new ArrayList<>(sanitizedMods.keySet())));
 
 		return WebUtility.getResponse(true, 200);
 	}
@@ -1921,8 +1770,6 @@ public class UserResource {
 			errorRet.put(Constants.ERROR_MESSAGE, e.getMessage());
 			return WebUtility.getResponse(errorRet, 500);
 		}
-		UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.CONFIG_UPDATE, AuditTargetType.PLATFORM_CONFIG,
-				"social.properties", "All login properties", null, null, null, Map.of("scope", "ALL"));
 
 		return WebUtility.getResponse(true, 200);
 	}
@@ -1967,8 +1814,7 @@ public class UserResource {
 	 * @param response outbound HTTP response
 	 */
 	private void setMainPageRedirect(@Context HttpServletRequest request, @Context HttpServletResponse response) {
-		// validated raw in setMainPageRedirect(request, response, customRedirect)
-		String customRedirect = request.getParameter("redirect");
+		String customRedirect = WebUtility.cleanHttpResponse(request.getParameter("redirect"));
 		if (customRedirect == null || customRedirect.isEmpty()) {
 			customRedirect = (String) request.getSession().getAttribute(CUSTOM_REDIRECT_SESSION_KEY);
 			// also remove the attribute so additional logins dont do the redirect as well
@@ -1990,22 +1836,28 @@ public class UserResource {
 		// if so, we will send them back to that URL
 		// otherwise, we send them back to the FE
 		HttpSession session = request.getSession();
+		String contextPath = request.getContextPath();
 
-		// the redirect can come from the request or the
-		// session, only return to an allowed destination
-		customRedirect = RedirectUtility.allowedReturnUrl(request, customRedirect);
 		boolean useCustom = customRedirect != null && !customRedirect.isEmpty();
 		boolean endpoint = session.getAttribute(Constants.ENDPOINT_REDIRECT_KEY) != null;
 		response.setStatus(302);
 		try {
-			addSessionCookieHeader(request, response, session);
+			boolean secureRequest = "https".equalsIgnoreCase(WebUtility.getProtocol(request));
+			// add the cookie to the header directly
+			// to allow for cross site login when embedded as iframe
+			String setCookieString = DBLoader.getSessionIdKey() + "=" + session.getId() + "; Path=" + contextPath
+					+ "; HttpOnly"
+					+ ((ClusterUtil.IS_CLUSTER || secureRequest)
+							? ("; Secure; SameSite=" + Utility.getSameSiteCookieValue())
+							: "");
+			response.addHeader("Set-Cookie", setCookieString);
 			if (useCustom) {
-				response.addHeader("redirect", WebUtility.responseHeaderValue(customRedirect));
+				response.addHeader("redirect", customRedirect);
 				String encodedCustomRedirect = Encode.forHtml(customRedirect);
 				response.sendError(302, "Need to redirect to " + encodedCustomRedirect);
 			} else if (endpoint) {
 				String redirectUrl = session.getAttribute(Constants.ENDPOINT_REDIRECT_KEY) + "";
-				response.addHeader("redirect", WebUtility.responseHeaderValue(redirectUrl));
+				response.addHeader("redirect", redirectUrl);
 				response.sendError(302, "Need to redirect to " + redirectUrl);
 			} else {
 				response.sendRedirect(socialData.getProperty("redirect"));
@@ -2013,24 +1865,6 @@ public class UserResource {
 		} catch (IOException e) {
 			classLogger.error("Unexpected error in setMainPageRedirect", e);
 		}
-	}
-
-	/**
-	 * Adds the session cookie to the response directly, to allow for cross site
-	 * login when the app is embedded as an iframe.
-	 *
-	 * @param request  inbound HTTP request
-	 * @param response outbound HTTP response
-	 * @param session  the logged in session
-	 */
-	private void addSessionCookieHeader(HttpServletRequest request, HttpServletResponse response, HttpSession session) {
-		boolean secureRequest = "https".equalsIgnoreCase(WebUtility.getProtocol(request));
-		String setCookieString = DBLoader.getSessionIdKey() + "=" + session.getId() + "; Path="
-				+ request.getContextPath() + "; HttpOnly"
-				+ ((ClusterUtil.IS_CLUSTER || secureRequest)
-						? ("; Secure; SameSite=" + Utility.getSameSiteCookieValue())
-						: "");
-		response.addHeader("Set-Cookie", WebUtility.responseHeaderValue(setCookieString));
 	}
 
 	//////////////////////////////////////////////////////////////////////

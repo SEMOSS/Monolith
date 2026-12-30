@@ -29,18 +29,19 @@ package prerna.web.conf;
 
 import java.io.IOException;
 
+import javax.servlet.Filter;
+import javax.servlet.FilterChain;
+import javax.servlet.FilterConfig;
+import javax.servlet.ServletException;
+import javax.servlet.ServletRequest;
+import javax.servlet.ServletResponse;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletRequestWrapper;
+import javax.servlet.http.HttpSession;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.FilterConfig;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletRequestWrapper;
-import jakarta.servlet.http.HttpSession;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityUserAccessKeyUtils;
 import prerna.om.LocalUserStore;
@@ -135,8 +136,9 @@ public class CodeAssistantFilter implements Filter {
 		if (user != null) {
 			SecurityUserAccessKeyUtils.updateAccessTokenLastUsed(accessKey);
 			HttpSession session = request.getSession(true);
-			WebUtility.setSessionUser(session, user);
+			session.setAttribute(Constants.SESSION_USER, user);
 			session.setAttribute(Constants.SESSION_USER_ID_LOG, user.getPrimaryLoginToken().getId());
+			WebUtility.loggingContextLoginEvent(session);
 
 			classLogger.info("User is logging in for code assistance using provider {} with user access key",
 					user.getPrimaryLoginToken().getProvider());

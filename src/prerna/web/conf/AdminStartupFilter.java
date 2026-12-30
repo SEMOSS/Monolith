@@ -29,22 +29,22 @@ package prerna.web.conf;
 
 import java.io.IOException;
 
+import javax.servlet.Filter;
+import javax.servlet.FilterChain;
+import javax.servlet.FilterConfig;
+import javax.servlet.ServletException;
+import javax.servlet.ServletRequest;
+import javax.servlet.ServletResponse;
+import javax.servlet.http.HttpServletResponse;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.owasp.encoder.Encode;
 
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.FilterConfig;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.http.HttpServletResponse;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.SystemEngineRegistry;
-import prerna.web.services.util.WebUtility;
 
 public class AdminStartupFilter implements Filter {
 
@@ -57,26 +57,21 @@ public class AdminStartupFilter implements Filter {
 			throws IOException, ServletException {
 		IRDBMSEngine engine = SystemEngineRegistry.getSecurityDb();
 		String q = "SELECT * FROM SMSS_USER LIMIT 1";
-		boolean hasUser;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(engine, q)) {
-			hasUser = wrapper.hasNext();
+			boolean hasUser = wrapper.hasNext();
+			// if there are users, redirect to the main semoss page
+			// we do not want to allow the person to make any admin requests
+			if (hasUser) {
+				if (initialRedirect != null) {
+					String encodedRedirectUrl = Encode.forHtml(initialRedirect);
+					((HttpServletResponse) arg1).setHeader("redirect", encodedRedirectUrl);
+					((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + encodedRedirectUrl);
+				} else {
+					((HttpServletResponse) arg1).sendError(404, "Page Not Found");
+				}
+			}
 		} catch (Exception e) {
 			classLogger.error("Error checking whether an initial admin user exists during startup filtering", e);
-			((HttpServletResponse) arg1).sendError(503, "Unable to verify the initial admin setup");
-			return;
-		}
-
-		// if there are users, redirect to the main semoss page
-		// we do not want to allow the person to make any admin requests
-		if (hasUser) {
-			if (initialRedirect != null) {
-				// The header carries the URL as it is; the message goes into an HTML error page
-				((HttpServletResponse) arg1).setHeader("redirect", WebUtility.responseHeaderValue(initialRedirect));
-				((HttpServletResponse) arg1).sendError(302, "Need to redirect to " + Encode.forHtml(initialRedirect));
-			} else {
-				((HttpServletResponse) arg1).sendError(404, "Page Not Found");
-			}
-			return;
 		}
 
 		arg2.doFilter(arg0, arg1);
@@ -92,14 +87,6 @@ public class AdminStartupFilter implements Filter {
 		// initialize
 	}
 
-	/**
-	 * Keeps the URL a successful login sent its user to, where this filter sends
-	 * requests once a user exists. Pass the URL unencoded: {@link #doFilter}
-	 * encodes it where it writes it, with line breaks stripped from the
-	 * {@code redirect} header and HTML encoding in the error message.
-	 *
-	 * @param initialRedirect the post-login URL, not encoded
-	 */
 	public static void setSuccessfulRedirectUrl(String initialRedirect) {
 		AdminStartupFilter.initialRedirect = initialRedirect;
 	}

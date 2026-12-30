@@ -28,7 +28,6 @@
 package prerna.semoss.web.services.local;
 
 import java.io.BufferedReader;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.sql.Timestamp;
@@ -42,10 +41,27 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import javax.annotation.security.PermitAll;
+import javax.inject.Singleton;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpSession;
+import javax.ws.rs.Consumes;
+import javax.ws.rs.GET;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
+import javax.ws.rs.PathParam;
+import javax.ws.rs.Produces;
+import javax.ws.rs.core.Context;
+import javax.ws.rs.core.MediaType;
+import javax.ws.rs.core.Response;
+import javax.ws.rs.sse.Sse;
+import javax.ws.rs.sse.SseEventSink;
 
 import org.a2aproject.sdk.spec.AgentCapabilities;
 import org.a2aproject.sdk.spec.AgentCard;
@@ -75,35 +91,19 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSerializer;
 
-import jakarta.annotation.security.PermitAll;
-import jakarta.inject.Singleton;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpSession;
-import jakarta.ws.rs.Consumes;
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.POST;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.PathParam;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.MediaType;
-import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.sse.Sse;
-import jakarta.ws.rs.sse.SseEventSink;
 import prerna.auth.User;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.reactor.agent.AgentRunContext;
-import prerna.reactor.agent.run.AgentRunHandle;
-import prerna.reactor.agent.run.AgentRunRequest;
-import prerna.reactor.agent.run.AgentRunService;
-import prerna.security.SecretRedactor;
+import prerna.reactor.agent.run.AgentRunEventBus;
+import prerna.reactor.agent.run.AgentRunEventBus.AgentRunEvent;
+import prerna.reactor.agent.run.AgentRuntimeManager;
+import prerna.reactor.agent.run.RunAgentRequest;
+import prerna.reactor.agent.run.RunAgentResult;
 import prerna.util.Constants;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 import prerna.web.services.util.WebUtility;
 
 @Singleton
@@ -112,17 +112,25 @@ import prerna.web.services.util.WebUtility;
 public class A2AResource {
 
 	private static final Logger logger = LogManager.getLogger(A2AResource.class);
-
 	private static final Gson GSON = new GsonBuilder()
-			.registerTypeAdapter(OffsetDateTime.class, (JsonSerializer<OffsetDateTime>) (src, typeOfSrc,
-					context) -> new JsonPrimitive(src.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)))
+			.registerTypeAdapter(OffsetDateTime.class, (JsonSerializer<OffsetDateTime>) (src, typeOfSrc, context) ->
+					new JsonPrimitive(src.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)))
 			.create();
 	private static final Map<String, Insight> INSIGHT_MAP = new java.util.concurrent.ConcurrentHashMap<>();
 	private static final String A2A_PROTOCOL_VERSION = "1.0";
 	private static final String A2A_TRANSPORT_JSONRPC = "JSONRPC";
 
-	private static final ExecutorService SSE_EXECUTOR = Executors
-			.newThreadPerTaskExecutor(Thread.ofVirtual().name("a2a-sse-", 0).factory());
+	private static final ExecutorService SSE_EXECUTOR;
+	static {
+		ThreadPoolExecutor executor = new ThreadPoolExecutor(10, 100, 60L, TimeUnit.SECONDS,
+				new LinkedBlockingQueue<>(), r -> {
+					Thread t = new Thread(r, "a2a-sse-worker");
+					t.setDaemon(true);
+					return t;
+				});
+		executor.allowCoreThreadTimeOut(true);
+		SSE_EXECUTOR = executor;
+	}
 
 	@GET
 	@Path("/.well-known/agent-card.json")
@@ -132,16 +140,11 @@ public class A2AResource {
 			return jsonResponse(Response.Status.NOT_FOUND, errorBody("A2A is disabled"));
 		}
 		Map<String, Object> row = ModelInferenceLogsUtils.getWorkspaceEntry(workspaceId);
-		HttpSession session = request.getSession(false);
-		User user = session == null ? null : (User) session.getAttribute(Constants.SESSION_USER);
-		if (!canUseWorkspace(user, workspaceId, row)) {
-			return jsonResponse(Response.Status.NOT_FOUND, errorBody("Workspace not found"));
-		}
 		String name = stringValue(row, "name", "SEMOSS Workspace Agent");
 		String description = stringValue(row, "description", "SEMOSS workspace-backed agent");
 
-		return jsonResponse(buildAgentCard(name, description, endpointUrl(request, workspaceId), workspaceSkills(row),
-				securitySchemes(), securityRequirements()));
+		return jsonResponse(buildAgentCard(name, description, endpointUrl(request, workspaceId),
+				workspaceSkills(row), securitySchemes(), securityRequirements()));
 	}
 
 	@POST
@@ -157,10 +160,6 @@ public class A2AResource {
 			A2ARequestContext requestContext = initRequestContext(request);
 			JsonObject rpc = parseRpc(is);
 			Object id = idValue(rpc);
-			if (!canUseWorkspace(requestContext, workspaceId)) {
-				return jsonResponse(Response.Status.FORBIDDEN,
-						jsonRpcError(id, -32000, workspaceDeniedMessage(workspaceId)));
-			}
 			String method = text(rpc, "method");
 			Object result;
 			if (isSendMessageMethod(method)) {
@@ -193,8 +192,8 @@ public class A2AResource {
 	@Path("/rpc")
 	@Consumes(MediaType.APPLICATION_JSON)
 	@Produces(MediaType.SERVER_SENT_EVENTS)
-	public void rpcSse(@PathParam("workspaceId") String workspaceId, InputStream is, @Context SseEventSink eventSink,
-			@Context Sse sse, @Context HttpServletRequest request) {
+	public void rpcSse(@PathParam("workspaceId") String workspaceId, InputStream is,
+			@Context SseEventSink eventSink, @Context Sse sse, @Context HttpServletRequest request) {
 		A2ARequestContext requestContext = initRequestContext(request);
 		ThreadStore.remove();
 		SSE_EXECUTOR.submit(() -> {
@@ -205,11 +204,6 @@ public class A2AResource {
 				}
 				JsonObject rpc = parseRpc(is);
 				Object responseId = idValue(rpc);
-				if (!canUseWorkspace(requestContext, workspaceId)) {
-					sendSse(eventSink, sse, "error",
-							jsonRpcError(responseId, -32000, workspaceDeniedMessage(workspaceId)));
-					return;
-				}
 				String method = text(rpc, "method");
 				String runId;
 				if (isStreamingMessageMethod(method)) {
@@ -223,7 +217,7 @@ public class A2AResource {
 					}
 					Task task = handleGet(rpc, requestContext);
 					sendSse(eventSink, sse, "task", jsonRpcResult(responseId, streamTask(task)));
-					if (endsTheStream(task)) {
+					if (isTerminalTask(task)) {
 						return;
 					}
 				} else {
@@ -237,11 +231,7 @@ public class A2AResource {
 			} finally {
 				ThreadStore.remove();
 				if (eventSink != null && !eventSink.isClosed()) {
-					try {
-						eventSink.close();
-					} catch (IOException e) {
-						logger.error("Unable to close SSE event sink", e);
-					}
+					eventSink.close();
 				}
 			}
 		});
@@ -269,19 +259,19 @@ public class A2AResource {
 					+ "set WORKSPACE.CONFIG_JSON.modelId, or configure A2A_DEFAULT_MODEL_ID.");
 		}
 		if (Utility.getModel(engineId) == null) {
-			throw new IllegalArgumentException(
-					"Could not load model engine '" + engineId + "' for A2A workspace '" + workspaceId + "'");
+			throw new IllegalArgumentException("Could not load model engine '" + engineId + "' for A2A workspace '"
+					+ workspaceId + "'");
 		}
 
 		Map<String, Object> paramMap = new HashMap<>();
-		AgentRunRequest runRequest = new AgentRunRequest(roomId, input, engineId, "semoss", workspaceId,
-				AgentRunContext.DEFAULT_MAX_TURNS, AgentRunContext.DEFAULT_MAX_REFLECTIONS, paramMap, new HashMap<>(),
-				insight);
-		AgentRunHandle handle = AgentRunService.get().run(runRequest);
+		RunAgentRequest runRequest = new RunAgentRequest(roomId, input, engineId, "semoss", workspaceId,
+					AgentRunContext.DEFAULT_MAX_TURNS, AgentRunContext.DEFAULT_MAX_REFLECTIONS, paramMap,
+					new HashMap<>(), insight);
+		RunAgentResult result = AgentRuntimeManager.get().run(runRequest);
 		if (honorReturnImmediately && !returnImmediately(params)) {
-			return taskFromRun(AgentRunService.get().waitForRun(handle.runId(), insight, 0L));
+			return taskFromRun(AgentRuntimeManager.get().waitForRun(result.getRunId(), insight, 0L));
 		}
-		return taskFromRun(AgentRunService.get().getRun(handle.runId(), insight));
+		return taskFromRun(AgentRuntimeManager.get().getRun(result.getRunId(), insight));
 	}
 
 	private Task handleGet(JsonObject rpc, A2ARequestContext requestContext) {
@@ -291,7 +281,7 @@ public class A2AResource {
 		if (runId == null) {
 			throw new IllegalArgumentException("task id is required");
 		}
-		return taskFromRun(AgentRunService.get().getRun(runId, insight));
+		return taskFromRun(AgentRuntimeManager.get().getRun(runId, insight));
 	}
 
 	private Task handleCancel(JsonObject rpc, A2ARequestContext requestContext) {
@@ -301,11 +291,11 @@ public class A2AResource {
 		if (runId == null) {
 			throw new IllegalArgumentException("task id is required");
 		}
-		return taskFromRun(AgentRunService.get().stop(runId, insight));
+		return taskFromRun(AgentRuntimeManager.get().stop(runId, insight));
 	}
 
-	private Map<String, Object> handleStreamAsJson(String workspaceId, JsonObject rpc, A2ARequestContext requestContext)
-			throws InterruptedException {
+	private Map<String, Object> handleStreamAsJson(String workspaceId, JsonObject rpc,
+			A2ARequestContext requestContext) throws InterruptedException {
 		if (isStreamingMessageMethod(text(rpc, "method"))) {
 			return streamTask(handleSend(workspaceId, rpc, requestContext, false));
 		}
@@ -314,28 +304,37 @@ public class A2AResource {
 
 	private void streamRun(String runId, SseEventSink eventSink, Sse sse, A2ARequestContext requestContext,
 			Object responseId) throws Exception {
-		// Poll durable AGENT_RUN state and emit an SSE status update whenever the task
-		// state changes, until the run reaches a terminal state or the client
-		// disconnects.
-		// Replaces the removed in-memory AgentRunEventBus subscribe/replay path.
+		LinkedBlockingQueue<AgentRunEvent> queue = new LinkedBlockingQueue<>();
+		AutoCloseable subscription = AgentRunEventBus.get().subscribe(runId, queue::offer);
+		try {
+			for (AgentRunEvent event : AgentRunEventBus.get().replay(runId)) {
+				sendRunEvent(eventSink, sse, requestContext, event, responseId);
+				if (event.isTerminal()) {
+					return;
+				}
+			}
+			while (eventSink != null && !eventSink.isClosed()) {
+				AgentRunEvent event = queue.poll(30, TimeUnit.SECONDS);
+				if (event == null) {
+					continue;
+				}
+				sendRunEvent(eventSink, sse, requestContext, event, responseId);
+				if (event.isTerminal()) {
+					return;
+				}
+			}
+		} finally {
+			subscription.close();
+		}
+	}
+
+	private void sendRunEvent(SseEventSink eventSink, Sse sse, A2ARequestContext requestContext, AgentRunEvent event,
+			Object responseId) {
 		seedThreadStore(requestContext);
 		Insight insight = requestContext.insight;
-		String lastState = null;
-		while (eventSink != null && !eventSink.isClosed()) {
-			Task task = taskFromRun(AgentRunService.get().getRun(runId, insight));
-			String state = task != null && task.status() != null && task.status().state() != null
-					? task.status().state().name()
-					: null;
-			if (!Objects.equals(state, lastState)) {
-				lastState = state;
-				Map<String, Object> payload = statusUpdateFromTask(task, null);
-				sendSse(eventSink, sse, "status", jsonRpcResult(responseId, streamStatusUpdate(payload)));
-			}
-			if (endsTheStream(task)) {
-				return;
-			}
-			Thread.sleep(1000L);
-		}
+		Task task = taskFromRun(AgentRuntimeManager.get().getRun(event.getRunId(), insight));
+		Map<String, Object> payload = statusUpdateFromTask(task, event.toMap());
+		sendSse(eventSink, sse, event.getEvent(), jsonRpcResult(responseId, streamStatusUpdate(payload)));
 	}
 
 	private static void sendSse(SseEventSink eventSink, Sse sse, String event, Object data) {
@@ -357,11 +356,16 @@ public class A2AResource {
 	private A2ARequestContext initRequestContext(HttpServletRequest request) {
 		WebUtility.loggingContext(request);
 		HttpSession session = request.getSession();
-		String cacheKey = MCPResource.insightCacheKey(session, request.getHeader("Authorization"));
-		addAuthKeyToSession(session, cacheKey);
-		Insight insight = getInsight(session, cacheKey);
-		return new A2ARequestContext(insight, session.getId(), ThreadStore.getRouteId(), ThreadStore.getLocalHostname(),
-				ThreadStore.getLocalProtocol(), ThreadStore.getLocalPort());
+		String authorization = request.getHeader("Authorization");
+		addAuthKeyToSession(session, authorization);
+		Insight insight = getInsight(session, authorization);
+		return new A2ARequestContext(
+				insight,
+				session.getId(),
+				ThreadStore.getRouteId(),
+				ThreadStore.getLocalHostname(),
+				ThreadStore.getLocalProtocol(),
+				ThreadStore.getLocalPort());
 	}
 
 	private static void seedThreadStore(A2ARequestContext requestContext) {
@@ -380,8 +384,8 @@ public class A2AResource {
 		ThreadStore.setLocalPort(requestContext.localPort);
 	}
 
-	private static void addAuthKeyToSession(HttpSession session, String cacheKey) {
-		if (cacheKey != null && !cacheKey.equals(session.getId())) {
+	private static void addAuthKeyToSession(HttpSession session, String authorization) {
+		if (authorization != null) {
 			synchronized (session) {
 				@SuppressWarnings("unchecked")
 				Set<String> mcpKeys = (Set<String>) session.getAttribute(MCPResource.MCP_AUTH_KEY);
@@ -389,55 +393,13 @@ public class A2AResource {
 					mcpKeys = new HashSet<>();
 					session.setAttribute(MCPResource.MCP_AUTH_KEY, mcpKeys);
 				}
-				mcpKeys.add(cacheKey);
+				mcpKeys.add(authorization);
 			}
 		}
 	}
 
-	/**
-	 * Removes a cached insight, as when the session that opened it ends.
-	 *
-	 * @param key the cache key from {@link MCPResource#insightCacheKey}, or a
-	 *            session id
-	 */
-	public static void clearInsight(String key) {
-		if (key != null) {
-			INSIGHT_MAP.remove(key);
-		}
-	}
-
-	/**
-	 * Returns whether the request's user can use the workspace.
-	 *
-	 * @param requestContext the request's context
-	 * @param workspaceId    the workspace id
-	 * @return true when the workspace is open to the user
-	 */
-	private static boolean canUseWorkspace(A2ARequestContext requestContext, String workspaceId) {
-		User user = requestContext.insight == null ? null : requestContext.insight.getUser();
-		return canUseWorkspace(user, workspaceId, ModelInferenceLogsUtils.getWorkspaceEntry(workspaceId));
-	}
-
-	/**
-	 * Returns whether a user can use a workspace: it exists, is active, and the
-	 * user can view it.
-	 *
-	 * @param user        the user, or null
-	 * @param workspaceId the workspace id
-	 * @param row         the workspace's entry, or null when there is none
-	 * @return true when the workspace is open to the user
-	 */
-	private static boolean canUseWorkspace(User user, String workspaceId, Map<String, Object> row) {
-		return user != null && workspaceId != null && row != null && !Boolean.FALSE.equals(row.get("is_active"))
-				&& SecurityProjectUtils.userCanViewProject(user, workspaceId);
-	}
-
-	private static String workspaceDeniedMessage(String workspaceId) {
-		return "Workspace " + workspaceId + " does not exist or user does not have access to it";
-	}
-
-	private Insight getInsight(HttpSession session, String cacheKey) {
-		String key = cacheKey;
+	private Insight getInsight(HttpSession session, String authorization) {
+		String key = authorization != null ? authorization : session.getId();
 		Insight existing = INSIGHT_MAP.get(key);
 		if (existing != null && InsightStore.getInstance().get(existing.getInsightId()) != null) {
 			return existing;
@@ -452,6 +414,9 @@ public class A2AResource {
 
 	private Insight initSession(HttpSession session) {
 		User user = (User) session.getAttribute(Constants.SESSION_USER);
+		if (user == null) {
+			user = ThreadStore.getUser();
+		}
 		if (user == null) {
 			throw new SecurityException("A2A requires an authenticated SEMOSS user");
 		}
@@ -575,32 +540,42 @@ public class A2AResource {
 	}
 
 	private static Task taskFromRun(Map<String, Object> run) {
-		String runId = ValueUtils.trimToNull(run.get("runId"));
+		String runId = stringValue(run.get("runId"));
 		if (runId == null) {
-			runId = ValueUtils.trimToNull(run.get("id"));
+			runId = stringValue(run.get("id"));
 		}
-		String roomId = ValueUtils.trimToNull(run.get("roomId"));
+		String roomId = stringValue(run.get("roomId"));
 		if (roomId == null) {
 			roomId = runId;
 		}
-		String finalText = ValueUtils.trimToNull(run.get("finalText"));
+		String finalText = stringValue(run.get("finalText"));
 
 		Message statusMessage = null;
 		if (finalText != null) {
 			statusMessage = Message.builder()
-					.messageId(firstNonBlank(ValueUtils.trimToNull(run.get("finalOutputMessageId")), runId + "-final"))
-					.contextId(roomId).taskId(runId).role(Message.Role.ROLE_AGENT).parts(new TextPart(finalText, null))
+					.messageId(firstNonBlank(stringValue(run.get("finalOutputMessageId")), runId + "-final"))
+					.contextId(roomId)
+					.taskId(runId)
+					.role(Message.Role.ROLE_AGENT)
+					.parts(new TextPart(finalText, null))
 					.build();
 		}
 
-		TaskStatus status = new TaskStatus(toTaskState(ValueUtils.trimToNull(run.get("status"))), statusMessage,
+		TaskStatus status = new TaskStatus(toTaskState(stringValue(run.get("status"))), statusMessage,
 				toOffsetDateTime(firstNonNull(run.get("completedAt"), run.get("startedAt"), run.get("dateCreated"))));
 
-		return Task.builder().id(runId).contextId(roomId).status(status)
-				.artifacts(finalText == null ? List.of()
-						: List.of(Artifact.builder().artifactId(runId + "-final-output").name("final-output")
-								.description("Final agent response").parts(new TextPart(finalText, null)).build()))
-				.metadata(metadataFromRun(run)).build();
+		return Task.builder()
+				.id(runId)
+				.contextId(roomId)
+				.status(status)
+				.artifacts(finalText == null ? List.of() : List.of(Artifact.builder()
+						.artifactId(runId + "-final-output")
+						.name("final-output")
+						.description("Final agent response")
+						.parts(new TextPart(finalText, null))
+						.build()))
+				.metadata(metadataFromRun(run))
+				.build();
 	}
 
 	private static Map<String, Object> statusUpdateFromTask(Task task, Map<String, Object> event) {
@@ -737,7 +712,7 @@ public class A2AResource {
 		}
 		try {
 			Object value = object.getClass().getMethod(accessor).invoke(object);
-			return ValueUtils.trimToNull(value);
+			return stringValue(value);
 		} catch (Exception e) {
 			return null;
 		}
@@ -753,20 +728,8 @@ public class A2AResource {
 		return task == null ? null : task.id();
 	}
 
-	/**
-	 * Returns whether a task's stream is over: the task has finished, or it is
-	 * waiting on the client, such as for more input, which a new message or
-	 * subscription resumes.
-	 *
-	 * @param task the task
-	 * @return true when the stream should end
-	 */
-	static boolean endsTheStream(Task task) {
-		if (task == null || task.status() == null || task.status().state() == null) {
-			return false;
-		}
-		TaskState state = task.status().state();
-		return state.isFinal() || state.isInterrupted();
+	private static boolean isTerminalTask(Task task) {
+		return task != null && task.status() != null && task.status().state() != null && task.status().state().isFinal();
 	}
 
 	private static Map<String, Object> metadataFromRun(Map<String, Object> run) {
@@ -800,7 +763,7 @@ public class A2AResource {
 		if ("FAILED".equals(status)) {
 			return TaskState.TASK_STATE_FAILED;
 		}
-		return TaskState.TASK_STATE_UNSPECIFIED;
+		return TaskState.UNRECOGNIZED;
 	}
 
 	private static OffsetDateTime toOffsetDateTime(Object value) {
@@ -842,7 +805,7 @@ public class A2AResource {
 	private static Map<String, Object> jsonRpcError(Object id, int code, String message) {
 		Map<String, Object> error = new HashMap<>();
 		error.put("code", code);
-		error.put("message", SecretRedactor.redactError(message));
+		error.put("message", message);
 		Map<String, Object> response = new HashMap<>();
 		response.put("jsonrpc", "2.0");
 		response.put("id", id);
@@ -875,15 +838,30 @@ public class A2AResource {
 			List<AgentSkill> skills, Map<String, SecurityScheme> securitySchemes,
 			List<SecurityRequirement> securityRequirements) {
 		AgentInterface jsonRpcInterface = new AgentInterface(A2A_TRANSPORT_JSONRPC, endpointUrl);
-		return AgentCard.builder().name(name).description(description).version(A2A_PROTOCOL_VERSION).url(endpointUrl)
-				.preferredTransport(A2A_TRANSPORT_JSONRPC).supportedInterfaces(List.of(jsonRpcInterface))
-				.defaultInputModes(List.of("text/plain")).defaultOutputModes(List.of("text/plain"))
-				.capabilities(AgentCapabilities.builder().streaming(true).pushNotifications(false).build())
-				.skills(skills).securitySchemes(securitySchemes).securityRequirements(securityRequirements).build();
+		return AgentCard.builder()
+				.name(name)
+				.description(description)
+				.version(A2A_PROTOCOL_VERSION)
+				.url(endpointUrl)
+				.preferredTransport(A2A_TRANSPORT_JSONRPC)
+				.supportedInterfaces(List.of(jsonRpcInterface))
+				.defaultInputModes(List.of("text/plain"))
+				.defaultOutputModes(List.of("text/plain"))
+				.capabilities(AgentCapabilities.builder()
+						.streaming(true)
+						.pushNotifications(false)
+						.build())
+				.skills(skills)
+				.securitySchemes(securitySchemes)
+				.securityRequirements(securityRequirements)
+				.build();
 	}
 
 	private static AgentSkill agentSkill(String id, String name, String description, List<Object> tags) {
-		AgentSkill.Builder builder = AgentSkill.builder().id(id).name(name).description(description);
+		AgentSkill.Builder builder = AgentSkill.builder()
+				.id(id)
+				.name(name)
+				.description(description);
 		if (tags != null && !tags.isEmpty()) {
 			List<String> stringTags = new ArrayList<>();
 			for (Object tag : tags) {
@@ -933,13 +911,17 @@ public class A2AResource {
 
 	private static Map<String, SecurityScheme> securitySchemes() {
 		Map<String, SecurityScheme> schemes = new HashMap<>();
-		schemes.put("semossBearer", HTTPAuthSecurityScheme.builder().scheme("Bearer")
-				.description("SEMOSS access key or session bearer token.").build());
+		schemes.put("semossBearer", HTTPAuthSecurityScheme.builder()
+				.scheme("Bearer")
+				.description("SEMOSS access key or session bearer token.")
+				.build());
 		return schemes;
 	}
 
 	private static List<SecurityRequirement> securityRequirements() {
-		return List.of(SecurityRequirement.builder().scheme("semossBearer", List.of()).build());
+		return List.of(SecurityRequirement.builder()
+				.scheme("semossBearer", List.of())
+				.build());
 	}
 
 	private static AgentSkill defaultSkill() {
@@ -1035,6 +1017,13 @@ public class A2AResource {
 			return defaultValue;
 		}
 		return firstNonBlank(String.valueOf(map.get(key)), defaultValue);
+	}
+
+	private static String stringValue(Object value) {
+		if (value == null) {
+			return null;
+		}
+		return StringUtils.trimToNull(String.valueOf(value));
 	}
 
 	private static String firstNonBlank(String... values) {

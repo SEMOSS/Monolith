@@ -31,40 +31,37 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
+import java.io.OutputStream;
 import java.time.ZoneId;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Pattern;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import javax.annotation.security.PermitAll;
+import javax.inject.Singleton;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import javax.servlet.http.HttpSession;
+import javax.ws.rs.Consumes;
+import javax.ws.rs.POST;
+import javax.ws.rs.Path;
+import javax.ws.rs.PathParam;
+import javax.ws.rs.Produces;
+import javax.ws.rs.QueryParam;
+import javax.ws.rs.core.Context;
+import javax.ws.rs.core.MediaType;
+import javax.ws.rs.sse.Sse;
+import javax.ws.rs.sse.SseEventSink;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 
-import jakarta.annotation.security.PermitAll;
-import jakarta.inject.Singleton;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpSession;
-import jakarta.ws.rs.Consumes;
-import jakarta.ws.rs.POST;
-import jakarta.ws.rs.Path;
-import jakarta.ws.rs.PathParam;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.MediaType;
-import jakarta.ws.rs.sse.Sse;
-import jakarta.ws.rs.sse.SseEventSink;
-import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.mcp.MCPReaper;
 import prerna.om.Insight;
@@ -84,14 +81,18 @@ public class MCPResource {
 
 	public static final String MCP_AUTH_KEY = "MCP_AUTH_KEY";
 	private static final Map<String, Insight> INSIGHT_MAP = new ConcurrentHashMap<>();
-	private static final Map<String, ReentrantLock> SESSION_LOCKS = new ConcurrentHashMap<>();
-	// the toolbox id is placed inside every pixel the toolbox runs; engine and
-	// project ids use only these characters, while the path segment check alone
-	// would still allow quotes
-	private static final Pattern TOOLBOX_ID_PATTERN = Pattern.compile("[A-Za-z0-9_-]{1,128}");
 
-	private static final ExecutorService SSE_EXECUTOR = Executors
-			.newThreadPerTaskExecutor(Thread.ofVirtual().name("mcp-sse-", 0).factory());
+	private static final ExecutorService SSE_EXECUTOR;
+	static {
+		ThreadPoolExecutor executor = new ThreadPoolExecutor(25, 150, 60L, TimeUnit.SECONDS,
+				new LinkedBlockingQueue<>(), r -> {
+					Thread t = new Thread(r, "mcp-sse-worker");
+					t.setDaemon(true);
+					return t;
+				});
+		executor.allowCoreThreadTimeOut(true);
+		SSE_EXECUTOR = executor;
+	}
 
 	/**
 	 * Handle streamable HTTP connection
@@ -107,29 +108,33 @@ public class MCPResource {
 	@Produces(MediaType.APPLICATION_JSON)
 	public void commsHttp(@PathParam("toolbox_id") String toolbox_id, @QueryParam("access_key") String access,
 			@Context HttpServletRequest request, @Context HttpServletResponse response) {
-		if (!isValidToolboxId(toolbox_id)) {
-			rejectToolboxId(response);
-			return;
-		}
 		classLogger.info("Running tool via streamable http... {}", toolbox_id);
 
-		// Get the input stream from the async context
+		// Get the input and output streams from the async context
 		try {
 			final InputStream is = request.getInputStream();
+			final OutputStream os = response.getOutputStream();
+
+			// set response headers
+			response.setContentType(MediaType.APPLICATION_JSON);
+			response.setHeader("Cache-Control", "no-cache");
+			response.setHeader("Connection", "keep-alive");
+			response.setCharacterEncoding("UTF-8");
+			response.flushBuffer();
 
 			// Initialize session
+			String authorization = request.getHeader("Authorization");
 			HttpSession session = request.getSession();
-			String cacheKey = insightCacheKey(session, request.getHeader("Authorization"));
-			addAuthKeyToSession(session, cacheKey);
+			addAuthKeyToSession(session, authorization);
 			String sessionId = session.getId();
-			Insight insight = getInsight(session, cacheKey);
+			Insight insight = getInsight(session, authorization);
 
 			int sessionTimeoutSeconds = session.getMaxInactiveInterval();
 			long idleTimeoutMinutes = (sessionTimeoutSeconds <= 0) ? MAX_IDLE_TIMEOUT_MINUTES
 					: Math.min(MAX_IDLE_TIMEOUT_MINUTES, sessionTimeoutSeconds / 60L);
 
-			MCPReaper reaper = new MCPReaper(insight, sessionId, is, response, toolbox_id,
-					request.getRequestURL().toString(), ThreadContext.getImmutableContext(), idleTimeoutMinutes);
+			MCPReaper reaper = new MCPReaper(insight, sessionId, is, os, toolbox_id, request.getRequestURL().toString(),
+					ThreadContext.getImmutableContext(), idleTimeoutMinutes);
 			reaper.run();
 		} catch (IOException e) {
 			if (!WebUtility.handleStreamingException(e, classLogger, toolbox_id, null, null)) {
@@ -155,27 +160,17 @@ public class MCPResource {
 	public void commsSse(@PathParam("toolbox_id") String toolbox_id, @QueryParam("access_key") String access,
 			@Context SseEventSink eventSink, @Context Sse sse, InputStream is, @Context HttpServletRequest request,
 			@Context HttpServletResponse response) {
-		if (!isValidToolboxId(toolbox_id)) {
-			rejectToolboxId(response);
-			try {
-				eventSink.close();
-			} catch (IOException e) {
-				classLogger.warn("Unable to close the SSE stream of a refused MCP request", e);
-			}
-			return;
-		}
 		classLogger.info("Running tool via SSE... {}", toolbox_id);
 
 		// Initialize session
+		String authorization = request.getHeader("Authorization");
 		HttpSession session = request.getSession();
-		String cacheKey = insightCacheKey(session, request.getHeader("Authorization"));
-		addAuthKeyToSession(session, cacheKey);
+		addAuthKeyToSession(session, authorization);
 		String sessionId = session.getId();
-		Insight insight = getInsight(session, cacheKey);
+		Insight insight = getInsight(session, authorization);
 
 		try {
 			response.setContentType(MediaType.SERVER_SENT_EVENTS);
-			response.setHeader("X-Content-Type-Options", "nosniff");
 			response.setHeader("Cache-Control", "no-cache");
 			response.setHeader("Connection", "keep-alive");
 			response.setCharacterEncoding("UTF-8");
@@ -193,79 +188,20 @@ public class MCPResource {
 	}
 
 	/**
-	 * Returns the insight cache key for a caller: the signed in user's login plus a
-	 * digest of the Authorization header, or the session id when there is no
-	 * header. The same header sent by two people never shares an insight, and the
-	 * header itself, a bearer secret, is never kept.
-	 *
-	 * @param session       the caller's session
-	 * @param authorization the Authorization header, or null
-	 * @return the cache key
-	 */
-	public static String insightCacheKey(HttpSession session, String authorization) {
-		if (authorization == null) {
-			return session.getId();
-		}
-		User user = (User) session.getAttribute(Constants.SESSION_USER);
-		AccessToken login = user == null ? null : user.getPrimaryLoginToken();
-		String owner = login == null || login.getId() == null || login.getProvider() == null
-				? "session " + session.getId()
-				: login.getProvider().getLabel() + " " + login.getId();
-		try {
-			byte[] digest = MessageDigest.getInstance("SHA-256")
-					.digest(authorization.getBytes(StandardCharsets.UTF_8));
-			return owner + " " + HexFormat.of().formatHex(digest);
-		} catch (NoSuchAlgorithmException e) {
-			throw new IllegalStateException("SHA-256 is not available", e);
-		}
-	}
-
-	/**
-	 * Returns whether a toolbox id is safe to place in the toolbox's pixels.
-	 *
-	 * @param toolboxId the toolbox id from the request path
-	 * @return true when the id has only the characters engine and project ids use
-	 */
-	private static boolean isValidToolboxId(String toolboxId) {
-		return toolboxId != null && TOOLBOX_ID_PATTERN.matcher(toolboxId).matches();
-	}
-
-	/**
-	 * Answers 400 for a toolbox id that is not safe to use, before any stream
-	 * starts.
-	 *
-	 * @param response the response to answer on
-	 */
-	private static void rejectToolboxId(HttpServletResponse response) {
-		classLogger.warn("Refused an MCP request for an invalid toolbox id");
-		try {
-			response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid toolbox id");
-		} catch (IOException e) {
-			classLogger.warn("Unable to answer an MCP request for an invalid toolbox id", e);
-		}
-	}
-
-	/**
-	 * Adds an insight cache key to a set in the session in a thread-safe manner, so
-	 * the cached insight is cleared when the session ends.
+	 * Adds the authorization key to a set in the session in a thread-safe manner.
 	 * 
-	 * @param session  The user's HttpSession
-	 * @param cacheKey The cache key from {@link #insightCacheKey}
+	 * @param session       The user's HttpSession
+	 * @param authorization The authorization key to add
 	 */
-	private static void addAuthKeyToSession(HttpSession session, String cacheKey) {
-		if (cacheKey != null && !cacheKey.equals(session.getId())) {
-			String sessionId = session.getId();
-			ReentrantLock sessionLock = SESSION_LOCKS.computeIfAbsent(sessionId, ignored -> new ReentrantLock());
-			sessionLock.lock();
-			try {
+	private static void addAuthKeyToSession(HttpSession session, String authorization) {
+		if (authorization != null) {
+			synchronized (session) {
 				Set<String> mcpKeys = (Set<String>) session.getAttribute(MCP_AUTH_KEY);
 				if (mcpKeys == null) {
 					mcpKeys = new HashSet<>();
 					session.setAttribute(MCP_AUTH_KEY, mcpKeys);
 				}
-				mcpKeys.add(cacheKey);
-			} finally {
-				sessionLock.unlock();
+				mcpKeys.add(authorization);
 			}
 		}
 	}
@@ -279,52 +215,20 @@ public class MCPResource {
 		if (key != null) {
 			Insight removedInsight = INSIGHT_MAP.remove(key);
 			if (removedInsight != null) {
-				MCPReaper.clearInsightLock(removedInsight);
 				classLogger.info("Removed cached insight from MCP thread");
 			}
 		}
 	}
 
 	/**
-	 * Remove the session lock entry created for MCP auth-key writes.
 	 *
-	 * @param sessionId http session id
+	 * @param session
+	 * @param authorization
+	 * @return
 	 */
-	public static void clearSessionLock(String sessionId) {
-		if (sessionId != null) {
-			SESSION_LOCKS.remove(sessionId);
-		}
-	}
-
-	/**
-	 * Remove an insight lock entry from MCP reaper lock cache.
-	 *
-	 * @param insightId insight identifier
-	 */
-	public static void clearInsightLock(String insightId) {
-		MCPReaper.clearInsightLock(insightId);
-	}
-
-	/**
-	 * Clears MCP session-scoped cache and lock state.
-	 *
-	 * @param sessionId http session id
-	 */
-	public static void clearSessionState(String sessionId) {
-		clearInsight(sessionId);
-		clearSessionLock(sessionId);
-	}
-
-	/**
-	 * Returns the cached insight for a cache key, opening one for the session when
-	 * there is none or the cached one has closed.
-	 *
-	 * @param session  the caller's session
-	 * @param cacheKey the key from {@link #insightCacheKey}
-	 * @return the insight to run in
-	 */
-	private Insight getInsight(HttpSession session, String cacheKey) {
-		String key = cacheKey;
+	private Insight getInsight(HttpSession session, String authorization) {
+		// no authorization key - default to session id
+		String key = authorization != null ? authorization : session.getId();
 		// fast path: avoid compute lock on cache hit
 		Insight existing = INSIGHT_MAP.get(key);
 		if (existing != null && InsightStore.getInstance().get(existing.getInsightId()) != null) {

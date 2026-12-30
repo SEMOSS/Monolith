@@ -31,22 +31,22 @@ import java.io.IOException;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+
+import javax.servlet.Filter;
+import javax.servlet.FilterChain;
+import javax.servlet.FilterConfig;
+import javax.servlet.ServletException;
+import javax.servlet.ServletRequest;
+import javax.servlet.ServletResponse;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletRequestWrapper;
+import javax.servlet.http.HttpSession;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.FilterConfig;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletRequestWrapper;
-import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -127,11 +127,10 @@ public class UserAccessKeyFilter implements Filter {
 			}
 
 			if (provider != null) {
-				// the header takes any name of the provider, such as MICROSOFT, microsoft or
-				// ms, as the UserResource login paths do
-				AuthProvider thisProvider = AuthProvider.getSocialPropKeysToEnum()
-						.get(provider.toLowerCase(Locale.ROOT));
-				if (thisProvider == null) {
+				AuthProvider providerAuthObject = null;
+				try {
+					providerAuthObject = AuthProvider.valueOf(provider);
+				} catch (Exception e) {
 					classLogger.warn(
 							"User is attempting to login using bearer token for provider '{}' but provider does not exist",
 							provider);
@@ -143,7 +142,7 @@ public class UserAccessKeyFilter implements Filter {
 				boolean loginAllowed = false;
 				List<Map<String, Object>> loginsMap = socialData.getAvailableProviders();
 				for (Map<String, Object> login : loginsMap) {
-					if (login.get("label").equals(thisProvider.getLabel())) {
+					if (login.get("label").equals(providerAuthObject.getLabel())) {
 						loginAllowed = true;
 						break;
 					}
@@ -156,6 +155,7 @@ public class UserAccessKeyFilter implements Filter {
 					return;
 				}
 
+				AuthProvider thisProvider = AuthProvider.valueOf(provider.toUpperCase());
 				String tokenFillerClass = thisProvider.getTokenFillerClass();
 				if (tokenFillerClass == null) {
 					classLogger.warn(
@@ -168,25 +168,23 @@ public class UserAccessKeyFilter implements Filter {
 				try {
 					IAccessTokenFiller thisTokenFiller = (IAccessTokenFiller) Class.forName(tokenFillerClass)
 							.getConstructor().newInstance();
-					// each setting is read under the provider's key, then under its alias,
-					// such as microsoft_userinfo_url, then ms_userinfo_url
-					String userInfoURL = socialData.getProviderProperty(thisProvider, "userinfo_url");
+					String prefix = thisProvider.getLabel().toLowerCase() + "_";
+					String userInfoURL = socialData.getProperty(prefix + "userinfo_url");
 					// "name","id","email"
-					String beanProps = socialData.getProviderProperty(thisProvider, "beanProps");
+					String beanProps = socialData.getProperty(prefix + "beanProps");
 					String[] beanPropsArr = null;
 					if (beanProps != null) {
-						beanPropsArr = beanProps.split(",", -1);
+						beanProps.split(",", -1);
 					}
-					String jsonPattern = socialData.getProviderProperty(thisProvider, "jsonPattern");
-					boolean autoAdd = Boolean
-							.parseBoolean(socialData.getProviderProperty(thisProvider, "auto_add", "true"));
+					String jsonPattern = socialData.getProperty(prefix + "jsonPattern");
+					boolean autoAdd = Boolean.parseBoolean(socialData.getProperty(prefix + "auto_add", "true"));
 					// this is a check for sanitizing a response back from an IAM provider - not
 					// common and should be false
 					// examples would be unescaped special chars in the response that then can't be
 					// parsed into a json.
 					// this is not very common.
 					boolean sanitizeResponse = Boolean
-							.parseBoolean(socialData.getProviderProperty(thisProvider, "sanitizeUserResponse"));
+							.parseBoolean(socialData.getProperty(prefix + "sanitizeUserResponse"));
 
 					AccessToken accessToken = new AccessToken();
 					accessToken.setProvider(thisProvider);
@@ -203,14 +201,9 @@ public class UserAccessKeyFilter implements Filter {
 		} else if (authValue.startsWith("Basic") || authValue.startsWith("basic")) {
 			String basicAuth = authValue.substring("basic".length()).trim();
 
-			// this is a base64 encoded username:password; a value that is not base64
-			// leaves the request without a user, like a wrong key pair does
-			String userpass = null;
-			try {
-				userpass = new String(Base64.getDecoder().decode(basicAuth));
-			} catch (IllegalArgumentException e) {
-				classLogger.warn("Basic authorization header is not valid base64");
-			}
+			// this is a base64 encoded username:password
+			byte[] decodedBytes = Base64.getDecoder().decode(basicAuth);
+			String userpass = new String(decodedBytes);
 			if (userpass != null && !userpass.isEmpty()) {
 				String[] split = userpass.split(":");
 				if (split != null && split.length == 2) {
