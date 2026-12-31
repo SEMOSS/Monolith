@@ -34,8 +34,9 @@
 		<!-- Monolith's version and the Semoss version it builds against and imports as a BOM.
 		     Keep equal to vars.VERSION-SNAPSHOT: dependency scanners read this committed value,
 		     and the dev workflow fails when the two differ. CI passes -Dci.version on every
-		     Maven call; the local-semoss profile sets 0.0.1-SNAPSHOT on machines with a local
-		     Semoss install. -->
+		     Maven call, except for a pull request from a fork, which builds with this value.
+		     The local-semoss profile sets 0.0.1-SNAPSHOT on machines with a local Semoss
+		     install. -->
 		<ci.version>6.1.0-SNAPSHOT</ci.version>
 		<project.build.sourceEncoding>cp1252</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>cp1252</project.reporting.outputEncoding>
