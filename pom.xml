@@ -72,7 +72,7 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-project-info-reports-plugin</artifactId>
-				<version>3.4.5</version>
+				<version>3.9.0</version>
 				<reportSets>
 					<reportSet>
 						<reports>
@@ -179,7 +179,7 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-enforcer-plugin</artifactId>
-				<version>3.7.0</version>
+				<version>3.8.0</version>
 				<executions>
 					<execution>
 						<id>no-duplicate-declared-dependencies</id>
@@ -263,9 +263,8 @@
 	</build>
 	<profiles>
 		<!-- Active on machines where Semoss was built with mvn install, so local builds use
-		     that install and produce monolith-0.0.1-SNAPSHOT for the Semoss script_dev tools.
-		     A file outside the repository activates it, so dependency scanners and CI runners
-		     never do. -->
+		     that install and produce monolith-0.0.1-SNAPSHOT. A file outside the repository
+		     activates it, so dependency scanners and CI runners never do. -->
 		<profile>
 			<id>local-semoss</id>
 			<activation>
@@ -408,7 +407,7 @@
 					<plugin>
 						<groupId>org.sonatype.central</groupId>
 						<artifactId>central-publishing-maven-plugin</artifactId>
-						<version>0.8.0</version>
+						<version>0.12.0</version>
 						<extensions>true</extensions>
 						<configuration>
 							<publishingServerId>central</publishingServerId>
@@ -516,15 +515,6 @@
 			<groupId>org.semoss</groupId>
 			<artifactId>semoss</artifactId>
 			<version>${ci.version}</version>
-			<exclusions>
-				<!-- maven-core brings Guice 5 as its "classes" jar, which holds the same
-				     classes as the Guice 7 the SAML library needs. Semoss runs Maven only
-				     through maven-invoker, as a separate process. -->
-				<exclusion>
-					<groupId>com.google.inject</groupId>
-					<artifactId>guice</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<!-- https://mvnrepository.com/artifact/org.apache.tomcat/tomcat-catalina -->
 		<!-- this is the primary tomcat specific jar -->
@@ -547,7 +537,7 @@
 		<dependency>
 		    <groupId>org.a2aproject.sdk</groupId>
 		    <artifactId>a2a-java-sdk-spec</artifactId>
-		    <version>1.5.1.Final</version>
+		    <version>1.6.0.Final</version>
 		    <exclusions>
 		    	<exclusion>
 		    		<groupId>org.slf4j</groupId>
