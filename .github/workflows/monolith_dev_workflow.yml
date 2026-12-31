@@ -21,9 +21,13 @@ env:
   RELEASE: ${{ vars.RELEASE }}
   
 jobs:
+  # Publishes a Semoss snapshot from the dev branch for the jobs below to build against.
+  # GitHub gives a pull request from a fork no secrets and no repository variables, so
+  # there is no token to start the Semoss build with. Such a pull request skips this job
+  # and builds against the Semoss snapshot that is already published.
   build_semoss:
     runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
-    if: ${{ vars.RELEASE != 'TRUE' }}
+    if: ${{ vars.RELEASE != 'TRUE' && !github.event.pull_request.head.repo.fork }}
     container:
       image: public.ecr.aws/docker/library/maven:3.10.3-amazoncorretto-21-debian
     steps:
@@ -46,10 +50,13 @@ jobs:
           wait-for-completion: true
           wait-for-completion-interval: 15s
 
+  # GitHub skips a job when the job it needs was skipped, unless the condition calls a
+  # status function. !cancelled() is that call, and the result check still stops this job
+  # when the Semoss build failed.
   build_monolith_dev:
     needs: build_semoss
     runs-on: codebuild-semoss-github-runner-${{ github.run_id }}-${{ github.run_attempt }}
-    if: ${{ vars.RELEASE != 'TRUE'  && (github.event_name =='push' || github.event_name =='pull_request')  }}
+    if: ${{ !cancelled() && (needs.build_semoss.result == 'success' || needs.build_semoss.result == 'skipped') && vars.RELEASE != 'TRUE' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
     container:
       image: public.ecr.aws/docker/library/maven:3.10.3-amazoncorretto-21-debian
     steps:
@@ -57,8 +64,10 @@ jobs:
         uses: actions/checkout@v4
 
       # Dependency scanners read the committed ci.version without running this workflow,
-      # so the pom names the version CI builds
+      # so the pom names the version CI builds. A pull request from a fork has no
+      # vars.VERSION to compare with.
       - name: Check the committed ci.version
+        if: ${{ !github.event.pull_request.head.repo.fork }}
         run: |
           expected="<ci.version>${{ vars.VERSION }}-SNAPSHOT</ci.version>"
           if ! grep -qF "$expected" pom.xml; then
@@ -81,8 +90,9 @@ jobs:
       - name: Clear Maven repository
         run: rm -rf .m2/repository/org/semoss
 
+      # A pull request from a fork has no vars.VERSION, so it builds the version in the pom
       - name: Build with Maven
-        run: /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS clean install -Dci.version=${{ vars.VERSION }}-SNAPSHOT
+        run: /usr/share/maven/bin/mvn $MAVEN_CLI_OPTS clean install ${{ !github.event.pull_request.head.repo.fork && format('-Dci.version={0}-SNAPSHOT', vars.VERSION) || '' }}
 
       - name: Clear Maven repository after build
         run: rm -rf .m2/repository/org/semoss
