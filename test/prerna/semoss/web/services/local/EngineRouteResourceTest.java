@@ -354,7 +354,7 @@ class EngineRouteResourceTest {
 			s.utilityValues.put("getEngine", engine);
 
 			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(CURRENT_SMSS), "db1"), 400,
-					"Could not find current engie smss file");
+					"Could not find current engine smss file");
 		}
 	}
 
@@ -547,6 +547,30 @@ class EngineRouteResourceTest {
 			verify(engine).open(smss.toString());
 			s.cluster.verify(() -> ClusterUtil.publishEngineClose("db1"));
 			s.cluster.verify(() -> ClusterUtil.pushEngineSmss(anyString(), any()), never());
+		}
+	}
+
+	@Test
+	void rejectsASettingThatOpensAFileOutsideTheEngineFolder() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			s.engines.when(() -> EngineUtility.getSpecificEngineBaseFolder(any(), any(), any()))
+					.thenReturn(this.tempDir.resolve("Sales__db1").toString());
+			Path smss = this.tempDir.resolve("db1.smss");
+			IEngine engine = engineWithSmss(smss);
+			s.utilityValues.put("getEngine", engine);
+			String updated = CURRENT_SMSS + "RDF_FILE_PATH\t/data/other.rdf\n";
+
+			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1"), 400,
+					"Only an admin can have an engine open a file outside its own folder");
+			assertEquals(CURRENT_SMSS, Files.readString(smss));
+
+			ISecrets store = mock(ISecrets.class);
+			s.secrets.when(SecretsFactory::getSecretConnector).thenReturn(store);
+			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1"), 400,
+					"Only an admin can have an engine open a file outside its own folder");
+			verify(store, never()).writeEngineSecrets(any(), any(), any(), any());
+			verify(engine, never()).close();
 		}
 	}
 

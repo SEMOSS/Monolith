@@ -386,6 +386,26 @@ class ProjectResourceTest {
 	}
 
 	@Test
+	void rejectsAnInsightsDatabaseOutsideTheProjectFolder() throws Exception {
+		try (Statics s = new Statics()) {
+			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
+			s.engines.when(() -> EngineUtility.getSpecificEngineBaseFolder(any(), any(), any()))
+					.thenReturn(this.tempDir.resolve("project/Portal__p1").toString());
+			Path smss = this.tempDir.resolve("p1.smss");
+			IProject project = projectWithSmss(smss);
+			s.utilityValues.put("getProject", project);
+			s.utilityValues.put("getBaseFolder", this.tempDir.toString());
+
+			assertBody(
+					new ProjectResource()
+							.updateSmssFile(smssRequest(CURRENT_SMSS + "RDBMS_INSIGHTS\tdb/security/database\n"), "p1"),
+					400, "Only an admin can have a project open a file outside its own folder");
+			assertEquals(CURRENT_SMSS, Files.readString(smss));
+			verify(project, never()).close();
+		}
+	}
+
+	@Test
 	void rewritesTheProjectSmssAndNotifies() throws Exception {
 		try (Statics s = new Statics()) {
 			s.projects.when(() -> SecurityProjectUtils.userIsOwner(this.user, "p1")).thenReturn(true);
@@ -818,7 +838,7 @@ class ProjectResourceTest {
 					"app.js");
 
 			assertEquals(200, response.getStatus());
-			assertEquals("console.log(1);", response.getEntity());
+			assertEquals("console.log(1);", new String((byte[]) response.getEntity(), StandardCharsets.UTF_8));
 			assertBody(
 					new ProjectResource().downloadProjectAsset(freshRequest(), signedInRequest(), "p1", "missing.js"),
 					404, "No file found");
@@ -857,7 +877,7 @@ class ProjectResourceTest {
 			s.utilityValues.put("getDIHelperProperty", "NONE");
 
 			assertBody(new ProjectResource().getEmbedUrl(freshRequest(), signedInRequest(), "p1", null), 404,
-					"no defualt logo");
+					"no default logo");
 		}
 	}
 
@@ -873,7 +893,7 @@ class ProjectResourceTest {
 			Response response = new ProjectResource().getEmbedUrl(freshRequest(), signedInRequest(), "p1", "i1");
 
 			assertEquals(200, response.getStatus());
-			assertEquals("<svg/>", response.getEntity());
+			assertEquals("<svg/>", new String((byte[]) response.getEntity(), StandardCharsets.UTF_8));
 			assertEquals("image/svg+xml", response.getMediaType().toString());
 		}
 	}
