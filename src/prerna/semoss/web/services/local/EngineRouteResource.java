@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
@@ -74,6 +75,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssEditCopy;
 import prerna.engine.impl.SmssFile;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -94,6 +96,11 @@ import prerna.util.ValueUtils;
 import prerna.web.services.util.CatalogImageResponse;
 import prerna.web.services.util.WebUtility;
 
+/**
+ * Endpoints of one engine, whose id is part of the path: its catalog type, its
+ * smss and its catalog image. The save of an engine's smss is shared with the
+ * admin endpoint.
+ */
 @Path("/e-{engineId}")
 @PermitAll
 public class EngineRouteResource {
@@ -197,8 +204,9 @@ public class EngineRouteResource {
 	 * with the new file fails.
 	 * <p>
 	 * On success this also saves a changed {@code ENGINE_DISPLAY_NAME} to the
-	 * security database, pushes the updated smss to cloud storage (when in a
-	 * cluster), records a notification, and emails the user.
+	 * security database. When the smss file is the one that was written, it is
+	 * pushed to cloud storage (when in a cluster), and with the notification
+	 * database enabled a notification is recorded and emailed.
 	 *
 	 * @param request  the incoming HTTP request (provides the user session and the
 	 *                 {@code smss} parameter)
@@ -213,9 +221,8 @@ public class EngineRouteResource {
 	@Path("/updateSmssFile")
 	@Produces("application/json;charset=utf-8")
 	public Response updateSmssFile(@Context HttpServletRequest request, @PathParam("engineId") String engineId) {
-		// not required for containment. userIsOwner below resolves engineId against
-		// the ENGINE table, so a traversal value is rejected before it reaches the
-		// smss file path
+		// userIsOwner below also looks the id up in the ENGINE table, so only the id
+		// of a known engine reaches the smss file path
 		engineId = WebUtility.safePathSegment(WebUtility.inputSanitizer(engineId));
 		if (!WebUtility.isSafePathSegment(engineId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -252,20 +259,19 @@ public class EngineRouteResource {
 	/**
 	 * Saves changes to some of this engine's smss values, sent in the
 	 * {@code changes} form parameter as a JSON array in the order they are applied:
-	 * each a {@code key} with its new {@code value}, or with {@code "remove": true}.
-	 * A changed key keeps its place in the smss, a new key goes at the end, and every
-	 * other line stays as it is; the save then goes as {@link #updateSmssFile} goes.
-	 * Only the engine owner may call this; an admin saves through the admin
-	 * endpoint.
+	 * each a {@code key} with its new {@code value}, or with
+	 * {@code "remove": true}. A changed key keeps its place in the smss, a new key
+	 * goes at the end, and every other line stays as it is; the save then goes as
+	 * {@link #updateSmssFile} goes. Only the engine owner may call this; an admin
+	 * saves through the admin endpoint.
 	 *
 	 * @param request  the incoming HTTP request, with the user session and the
 	 *                 {@code changes} and {@code smssHash} parameters
 	 * @param engineId the engine to update
 	 * @return 200 with {@code {"success": true}} and the new {@code smssHash}; 400
 	 *         with the reason when the changes cannot be saved; 401 if the user is
-	 *         not the engine owner; 409 with {@code errorCode}
-	 *         {@code SMSS_CHANGED} when the smss changed since the
-	 *         {@code smssHash} was read
+	 *         not the engine owner; 409 with {@code errorCode} {@code SMSS_CHANGED}
+	 *         when the smss changed since the {@code smssHash} was read
 	 */
 	@POST
 	@Path("/updateSmssValues")
@@ -313,9 +319,9 @@ public class EngineRouteResource {
 	 * open with them and the steps after can fail. A changed
 	 * {@code ENGINE_DISPLAY_NAME} is also saved to the security database, which
 	 * catalog listings, page headers and search read the name from, and a model's
-	 * changed {@code MODEL} is saved as its stored model id. The caller has
-	 * checked that the user may update the engine: its owner, or an admin through
-	 * the admin endpoint.
+	 * changed {@code MODEL} is saved as its stored model id. The caller has checked
+	 * that the user may update the engine: its owner, or an admin through the admin
+	 * endpoint.
 	 *
 	 * @param user           the user saving the smss, for the notification
 	 * @param adminUtils     the admin utilities when an admin saves through the
@@ -388,7 +394,8 @@ public class EngineRouteResource {
 	 *
 	 * @param changesJson the JSON array
 	 * @return the changes, in order
-	 * @throws IllegalArgumentException when the JSON is missing or not such an array
+	 * @throws IllegalArgumentException when the JSON is missing or not such an
+	 *                                  array
 	 */
 	private static List<SmssEditCopy.Change> readSmssChanges(String changesJson) {
 		if (changesJson == null || changesJson.isBlank()) {
@@ -417,6 +424,14 @@ public class EngineRouteResource {
 		return changes;
 	}
 
+	/**
+	 * Returns the text of a member of a JSON object, or null when the member is
+	 * missing or is not a string.
+	 *
+	 * @param object the JSON object
+	 * @param name   the name of the member
+	 * @return the text, or null
+	 */
 	private static String readJsonString(JsonObject object, String name) {
 		JsonElement element = object.get(name);
 		return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()
@@ -424,13 +439,38 @@ public class EngineRouteResource {
 				: null;
 	}
 
+	/**
+	 * Saves the new settings of an engine and opens the engine with them. The
+	 * caller of this method holds the lock of the engine. With a secret store the
+	 * new values go in there and the file stays as it is. When the engine cannot be
+	 * opened with the new file, the old one is put back.
+	 *
+	 * @param user           the user who saves. Only an admin can have the engine
+	 *                       open another file outside its folder
+	 * @param adminUtils     the admin access of the user, or null for a call that
+	 *                       is not one of an admin
+	 * @param engineId       the engine
+	 * @param newSmssContent the new settings, where a secret that was not changed
+	 *                       is still hidden
+	 * @param smssHash       the hash of the settings the user edited, to notice a
+	 *                       save by someone else
+	 * @return the result, with the hash for the next save
+	 * @throws IllegalArgumentException when no settings are sent, they are not
+	 *                                  allowed, or the engine cannot be opened
+	 */
 	private static Map<String, Object> saveSmssFileWhileLocked(User user, SecurityAdminUtils adminUtils,
 			String engineId, String newSmssContent, String smssHash) {
+		if (newSmssContent == null) {
+			throw new IllegalArgumentException("Send the new content of the smss file as smss");
+		}
 		IEngine engine = Utility.getEngine(engineId);
+		if (engine == null) {
+			throw new IllegalArgumentException("Engine " + engineId + " could not be opened to save its smss");
+		}
 		String currentSmssFileLocation = engine.getSmssFilePath();
 		File currentSmssFile = new File(currentSmssFileLocation);
 		if (!currentSmssFile.exists() || !currentSmssFile.isFile()) {
-			throw new IllegalArgumentException("Could not find current engie smss file");
+			throw new IllegalArgumentException("Could not find current engine smss file");
 		}
 		SmssEditCopy.requireCurrent(engine, smssHash);
 
@@ -445,9 +485,11 @@ public class EngineRouteResource {
 		// like update the engine id / alias
 		{
 			Properties newProp = new CaseInsensitiveProperties(Utility.loadPropertiesString(newSmssContent));
-			if (!newProp.get(Constants.ENGINE).equals(currentSmssProperties.get(Constants.ENGINE))
-					|| !newProp.get(Constants.ENGINE_ALIAS).equals(currentSmssProperties.get(Constants.ENGINE_ALIAS))
-					|| !newProp.get(Constants.ENGINE_TYPE).equals(currentSmssProperties.get(Constants.ENGINE_TYPE))) {
+			if (!Objects.equals(newProp.get(Constants.ENGINE), currentSmssProperties.get(Constants.ENGINE))
+					|| !Objects.equals(newProp.get(Constants.ENGINE_ALIAS),
+							currentSmssProperties.get(Constants.ENGINE_ALIAS))
+					|| !Objects.equals(newProp.get(Constants.ENGINE_TYPE),
+							currentSmssProperties.get(Constants.ENGINE_TYPE))) {
 				throw new IllegalArgumentException("The engine id, engine name, and engine type cannot be changed");
 			}
 			newDisplayName = newProp.getProperty(Constants.ENGINE_DISPLAY_NAME);
@@ -465,10 +507,14 @@ public class EngineRouteResource {
 						currentSmssProperties, currentSecrets);
 				Properties newProp = new CaseInsensitiveProperties(
 						Utility.loadPropertiesString(unconcealedNewSmssContent));
+				SmssFileSettingsGuard.requireUserCanSave(user, engine, newProp);
 
 				secretStore.writeEngineSecrets(engine.getCatalogType(), engine.getEngineId(), engine.getEngineName(),
 						newProp.stringPropertyNames().stream().collect(Collectors.toMap(key -> key, newProp::get)));
 
+			} catch (IllegalArgumentException e) {
+				// says which setting the user cannot save
+				throw e;
 			} catch (Exception e) {
 				classLogger.error("An error occurred saving the engine details in the secret store", e);
 				throw new IllegalArgumentException(
@@ -504,14 +550,15 @@ public class EngineRouteResource {
 		// unconceal any hidden values that have not been altered
 		String unconcealedNewSmssContent = SmssUtilities.unconcealSmssSensitiveInfo(newSmssContent,
 				currentSmssProperties);
+		SmssFileSettingsGuard.requireUserCanSave(user, engine, Utility.loadPropertiesString(unconcealedNewSmssContent));
 
 		// read the bytes of the current smss, to put them back in case of an error
 		byte[] currentSmssContent = null;
 		try {
 			currentSmssContent = Files.readAllBytes(currentSmssFile.toPath());
 		} catch (IOException e) {
-			throw new IllegalArgumentException(
-					"An error occurred reading the current engine smss details. Detailed message = " + e.getMessage());
+			classLogger.error("Failed to read the current smss file of engine '{}'", engineId, e);
+			throw new IllegalArgumentException("An error occurred reading the current engine smss details", e);
 		}
 
 		try {
@@ -651,12 +698,12 @@ public class EngineRouteResource {
 	}
 
 	/**
-	 * Download the image associated with this engine. The lookup falls through
-	 * three sources in order: CouchDB (if enabled), cloud storage (if running in
-	 * cluster mode), and finally the engine's local version folder. If no image
-	 * exists locally the shared stock image is served without copying it. The
-	 * optional {@code theme=light|dark} query parameter selects the stock artwork
-	 * theme.
+	 * Download the image associated with this engine. It comes from CouchDB when
+	 * that is enabled. Without CouchDB, or when CouchDB fails, it comes from cloud
+	 * storage when running in cluster mode, else from the engine's local version
+	 * folder. If no image exists locally the shared stock image is served without
+	 * copying it. The optional {@code theme=light|dark} query parameter selects the
+	 * stock artwork theme.
 	 * <p>
 	 * Honors HTTP {@code If-None-Match} via an entity tag built from the file's
 	 * path, last-modified timestamp, and size, so an unchanged image returns 304.
@@ -674,10 +721,9 @@ public class EngineRouteResource {
 			MediaType.APPLICATION_OCTET_STREAM })
 	public Response imageDownload(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("engineId") String engineId) {
-		// not required for containment. getEngineTypeAndSubtype and
-		// canAccessOrDiscoverableEngine below resolve engineId against the ENGINE
-		// table,
-		// so a traversal value is rejected before it reaches the image path
+		// getEngineTypeAndSubtype and canAccessOrDiscoverableEngine below also look
+		// the id up in the ENGINE table, so only the id of a known engine reaches the
+		// image path
 		engineId = WebUtility.safePathSegment(WebUtility.inputSanitizer(engineId));
 		if (!WebUtility.isSafePathSegment(engineId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -733,7 +779,8 @@ public class EngineRouteResource {
 
 		String imageTheme = request.getParameter("theme");
 		File exportFile = null;
-		// is the image in couch db
+		// is the image in couch db. A failure is logged and the image is looked for in
+		// cloud storage or on disk instead
 		if (CouchUtil.COUCH_ENABLED) {
 			try {
 				Map<String, String> selectors = new HashMap<>();
@@ -741,13 +788,12 @@ public class EngineRouteResource {
 				return CatalogImageResponse.withBrowserCache(coreRequest,
 						CouchUtil.download(couchSelector, selectors, imageTheme));
 			} catch (CouchException e) {
-				classLogger.error(
-						"Failed to download engine image from CouchDB for engine '{}' using selector '{}'; falling through to other sources",
+				classLogger.error("Failed to download engine image from CouchDB for engine '{}' using selector '{}'",
 						engineId, couchSelector, e);
 			}
 		}
 		// is the image in cloud storage
-		else if (ClusterUtil.IS_CLUSTER) {
+		if (ClusterUtil.IS_CLUSTER) {
 			try {
 				exportFile = ClusterUtil.getEngineAndProjectImage(engineId, engineType, imageTheme);
 			} catch (Exception e) {
@@ -781,10 +827,11 @@ public class EngineRouteResource {
 	}
 
 	/**
-	 * Find an image in the directory
-	 * 
-	 * @param folderDirectory
-	 * @return
+	 * Finds the catalog image in a folder: a file named image with the extension
+	 * png, jpeg, jpg, gif or svg.
+	 *
+	 * @param folderDirectory the folder to look in
+	 * @return the image file, or null when the folder has none or does not exist
 	 */
 	private File findImageFile(String folderDirectory) {
 		List<String> extensions = new ArrayList<>();
