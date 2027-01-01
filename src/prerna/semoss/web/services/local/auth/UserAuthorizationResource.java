@@ -469,8 +469,8 @@ public class UserAuthorizationResource {
 
 	/**
 	 * Builds the subject of the password reset email from the active admin theme's
-	 * name, the name the login page shows, so a caller cannot choose the wording of
-	 * an email the server sends to someone else.
+	 * {@code client.brand.name}, the name the login page shows, so a caller cannot
+	 * choose the wording of an email the server sends to someone else.
 	 *
 	 * @return the subject, such as {@code SEMOSS Reset Password Request}
 	 */
@@ -484,8 +484,9 @@ public class UserAuthorizationResource {
 				if (parsed instanceof String encoded) {
 					parsed = new JSONTokener(encoded).nextValue();
 				}
-				if (parsed instanceof JSONObject json && json.opt("name") instanceof String themeName) {
-					name = themeName;
+				if (parsed instanceof JSONObject json
+						&& json.optQuery("/client/brand/name") instanceof String brandName) {
+					name = brandName;
 				}
 			} catch (org.json.JSONException e) {
 				classLogger.warn("The active admin theme map is not valid JSON", e);

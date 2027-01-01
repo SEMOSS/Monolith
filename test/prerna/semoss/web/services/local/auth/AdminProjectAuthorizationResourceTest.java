@@ -304,8 +304,8 @@ class AdminProjectAuthorizationResourceTest {
 				endDateWrite("editProjectUserPermissions",
 						(r, q, d) -> r.editProjectUserPermissions(q,
 								form("projectId", "p1", "userpermissions", rows("EDIT"), "endDate", d))),
-				endDateWrite("setProjectGranteePermission",
-						(r, q, d) -> r.setProjectGranteePermission(q,
+				endDateWrite("setProjectDelegatedPermission",
+						(r, q, d) -> r.setProjectDelegatedPermission(q,
 								form("projectId", "p1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT",
 										"permission", "EDIT", "endDate", d))),
 				endDateWrite("approveProjectUserAccessRequest", (r, q, d) -> r.approveProjectUserAccessRequest(q,
@@ -355,7 +355,7 @@ class AdminProjectAuthorizationResourceTest {
 	static Stream<Named<Endpoint>> endpoints() {
 		return Stream.of(
 				endpoint("getProjects GET",
-						(r, q) -> r.getProjectsGET(q, null, null, null, null, null, null, null, null, null, null,
+						(r, q) -> r.getProjectsGET(q, null, null, null, null, null, null, null, null, null, null, null,
 								null)),
 				endpoint("getProjects POST", (r, q) -> r.getProjectsPOST(q)),
 				endpoint("getAllUserProjects", (r, q) -> r.getAllUserProjects(q, null, "u1", null, null, 0, 0)),
@@ -391,12 +391,12 @@ class AdminProjectAuthorizationResourceTest {
 						(r, q) -> r.addProjectUserPermissions(q, form("projectId", "p1"))),
 				endpoint("removeProjectUserPermissions",
 						(r, q) -> r.removeProjectUserPermissions(q, form("projectId", "p1"))),
-				endpoint("getProjectGranteePermissions", (r, q) -> r.getProjectGranteePermissions(q, "p1")),
-				endpoint("setProjectGranteePermission",
-						(r, q) -> r.setProjectGranteePermission(q,
+				endpoint("getProjectDelegatedPermissions", (r, q) -> r.getProjectDelegatedPermissions(q, "p1")),
+				endpoint("setProjectDelegatedPermission",
+						(r, q) -> r.setProjectDelegatedPermission(q,
 								form("projectId", "p1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT",
 										"permission", "READ_ONLY"))),
-				endpoint("removeProjectGranteePermission", (r, q) -> r.removeProjectGranteePermission(q,
+				endpoint("removeProjectDelegatedPermission", (r, q) -> r.removeProjectDelegatedPermission(q,
 						form("projectId", "p1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT"))));
 	}
 
@@ -405,12 +405,12 @@ class AdminProjectAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin()) {
 			List<Map<String, Object>> grantees = List
 					.of(Map.of("subject", Map.of("id", "agent1", "type", "PROJECT", "name", "Claims Agent")));
-			when(f.utils.getProjectGranteePermissions("p1")).thenReturn(grantees);
+			when(f.utils.getProjectDelegatedPermissions("p1")).thenReturn(grantees);
 
-			Response response = new AdminProjectAuthorizationResource().getProjectGranteePermissions(f.request, "p1");
+			Response response = new AdminProjectAuthorizationResource().getProjectDelegatedPermissions(f.request, "p1");
 
 			assertEquals(200, response.getStatus());
-			verify(f.utils).getProjectGranteePermissions("p1");
+			verify(f.utils).getProjectDelegatedPermissions("p1");
 		}
 	}
 
@@ -419,15 +419,15 @@ class AdminProjectAuthorizationResourceTest {
 		try (Fixture f = Fixture.asAdmin()) {
 			AdminProjectAuthorizationResource resource = new AdminProjectAuthorizationResource();
 
-			Response given = resource.setProjectGranteePermission(f.request, form("projectId", "skill1",
+			Response given = resource.setProjectDelegatedPermission(f.request, form("projectId", "skill1",
 					"granteeEngineId", "agent1", "granteeEngineType", "PROJECT", "permission", "edit"));
-			Response taken = resource.removeProjectGranteePermission(f.request,
+			Response taken = resource.removeProjectDelegatedPermission(f.request,
 					form("projectId", "skill1", "granteeEngineId", "agent1", "granteeEngineType", "PROJECT"));
 
 			assertEquals(200, given.getStatus());
 			assertEquals(200, taken.getStatus());
-			verify(f.utils).setProjectGranteePermission("agent1", "PROJECT", "skill1", "EDIT", f.user, null);
-			verify(f.utils).removeProjectGranteePermission("agent1", "PROJECT", "skill1", f.user);
+			verify(f.utils).setProjectDelegatedPermission("agent1", "PROJECT", "skill1", "EDIT", f.user, null);
+			verify(f.utils).removeProjectDelegatedPermission("agent1", "PROJECT", "skill1", f.user);
 		}
 	}
 
@@ -466,7 +466,7 @@ class AdminProjectAuthorizationResourceTest {
 				MockedConstruction<AdminMyProjectsReactor> reactors = reactorsReturning(
 						List.of(Map.of("project_id", "p1")))) {
 			Response response = new AdminProjectAuthorizationResource().getProjectsGET(f.request, List.of("p1"),
-					"o'neil", 10, 20, List.of("tag"), true, false, " jdoe ", List.of(2),
+					"o'neil", 10, 20, List.of("tag"), true, false, " jdoe ", " NATIVE ", List.of(2),
 					"[{\"id\":\"c1\",\"type\":\"NATIVE\"}]", false);
 
 			assertEquals(200, response.getStatus());
@@ -483,6 +483,7 @@ class AdminProjectAuthorizationResourceTest {
 			assertEquals(List.of(true), noun(nouns, ReactorKeysEnum.NO_META.getKey()));
 			assertEquals(List.of(false), noun(nouns, ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey()));
 			assertEquals(List.of("jdoe"), noun(nouns, "permissionUser"));
+			assertEquals(List.of("NATIVE"), noun(nouns, "permissionUserType"));
 			assertEquals(List.of(2), noun(nouns, "effectivePermissions"));
 			assertEquals(List.of(Map.of("id", "c1", "type", "NATIVE")), noun(nouns, "createdBy"));
 			assertEquals(List.of(false), noun(nouns, "createdByMe"));
@@ -493,10 +494,11 @@ class AdminProjectAuthorizationResourceTest {
 	void passesTheFormFiltersOfAPostToTheAdminProjectsReactor() throws Exception {
 		try (Fixture f = Fixture.asAdmin();
 				MockedConstruction<AdminMyProjectsReactor> reactors = reactorsReturning(List.of())) {
-			when(f.request.getParameterMap())
-					.thenReturn(Map.of("filterWord", new String[] { "sales" }, "offset", new String[] { "5" },
-							"projectId", new String[] { "p1", "p2" }, "metaFilters", new String[] { "{\"tag\":\"x\"}" },
-							"effectivePermissions", new String[] { "1" }, "createdByMe", new String[] { "true" }));
+			when(f.request.getParameterMap()).thenReturn(Map.of("filterWord", new String[] { "sales" }, "offset",
+					new String[] { "5" }, "projectId", new String[] { "p1", "p2" }, "metaFilters",
+					new String[] { "{\"tag\":\"x\"}" }, "permissionUser", new String[] { "jdoe" }, "permissionUserType",
+					new String[] { " NATIVE " }, "effectivePermissions", new String[] { "1" }, "createdByMe",
+					new String[] { "true" }));
 
 			Response response = new AdminProjectAuthorizationResource().getProjectsPOST(f.request);
 
@@ -506,6 +508,8 @@ class AdminProjectAuthorizationResourceTest {
 			assertEquals(List.of("5"), noun(nouns, ReactorKeysEnum.OFFSET.getKey()));
 			assertEquals(List.of("p1", "p2"), noun(nouns, ReactorKeysEnum.PROJECT.getKey()));
 			assertEquals(List.of(Map.of("tag", "x")), noun(nouns, ReactorKeysEnum.META_FILTERS.getKey()));
+			assertEquals(List.of("jdoe"), noun(nouns, "permissionUser"));
+			assertEquals(List.of("NATIVE"), noun(nouns, "permissionUserType"));
 			assertEquals(List.of(1), noun(nouns, "effectivePermissions"));
 			assertEquals(List.of(true), noun(nouns, "createdByMe"));
 		}

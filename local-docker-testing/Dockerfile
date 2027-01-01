@@ -52,7 +52,7 @@ RUN set -eux; \
 # the published semoss-dev base carries node + /opt/semosshome/js itself.
 # target/docker-js is staged from ../Semoss/js by createLocalDockerScript.sh
 # (never with node_modules - npm ci below installs the linux dependencies).
-ARG NODE_VERSION=24.22.1
+ARG NODE_VERSION=26.15.1
 ENV NODE_HOME=/opt/node
 RUN set -eux; \
 	case "$(uname -m)" in \

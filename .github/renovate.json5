@@ -1,0 +1,109 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  enabledManagers: ["maven", "dockerfile", "github-actions", "custom.regex"],
+
+  timezone: "America/New_York",
+  schedule: ["before 8am on monday"],
+  prConcurrentLimit: 100,
+  prHourlyLimit: 0,
+  minimumReleaseAge: "7 days",
+  vulnerabilityAlerts: { labels: ["security"] },
+
+  // Maven libraries get separate minor and patch updates, so patches keep coming while a minor version waits.
+  maven: { separateMinorPatch: true },
+
+  customManagers: [
+    {
+      description: "Node.js in the local test image",
+      customType: "regex",
+      managerFilePatterns: ["/^local-docker-testing/Dockerfile/"],
+      matchStrings: ["ARG NODE_VERSION=(?<currentValue>[\\d.]+)"],
+      depNameTemplate: "node",
+      datasourceTemplate: "node-version",
+      versioningTemplate: "node",
+    },
+  ],
+
+  packageRules: [
+    {
+      description: "Major versions: wait for approval on the dashboard",
+      matchUpdateTypes: ["major"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "Minor versions of Maven libraries: wait for approval on the dashboard",
+      matchManagers: ["maven"],
+      matchUpdateTypes: ["minor"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "Patch versions of Maven libraries: one PR",
+      matchManagers: ["maven"],
+      matchUpdateTypes: ["patch"],
+      groupName: "maven patch updates",
+    },
+    {
+      description: "GitHub Actions: one PR",
+      matchManagers: ["github-actions"],
+      groupName: "github actions",
+    },
+    {
+      description: "Images from public.ecr.aws: no waiting period, the registry has no release dates",
+      matchPackageNames: ["public.ecr.aws/**"],
+      minimumReleaseAge: null,
+    },
+    {
+      description: "Our own artifacts and Docker images: not tracked",
+      matchPackageNames: ["org.semoss:**", "quay.io/semoss/**"],
+      enabled: false,
+    },
+    {
+      description: "Tomcat: every version opens a PR",
+      matchPackageNames: ["org.apache.tomcat:**"],
+      groupName: "tomcat",
+      dependencyDashboardApproval: false,
+      prBodyNotes: ["Semoss/docker/Dockerfile.tomcat sets the Tomcat the images run."],
+    },
+    {
+      description: "Node.js in the local test image: updates open right after a release",
+      matchDatasources: ["node-version"],
+      schedule: ["at any time"],
+      minimumReleaseAge: null,
+      prBodyNotes: ["The Dockerfiles in Semoss/docker set the same NODE_VERSION."],
+    },
+    {
+      description: "SOAP and JAXB libraries for SAML",
+      matchPackageNames: [
+        "com.sun.xml.bind:**",
+        "com.sun.xml.messaging.saaj:**",
+        "com.sun.xml.fastinfoset:**",
+        "org.jvnet.mimepull:**",
+      ],
+      groupName: "saml soap libraries",
+      prBodyNotes: ["Test SAML sign in and single logout before merging."],
+    },
+    {
+      description: "jaxb-impl: stays on the version the SAML library uses",
+      matchPackageNames: ["com.sun.xml.bind:jaxb-impl"],
+      allowedVersions: "<=2.3.2",
+    },
+    {
+      description: "Byte Buddy: skips the -jdk5 builds, which are for old Java",
+      matchPackageNames: ["net.bytebuddy:**"],
+      allowedVersions: "!/-jdk5$/",
+    },
+    {
+      description: "FIPS BouncyCastle jars",
+      matchPackageNames: ["org.bouncycastle:*-fips"],
+      groupName: "bouncycastle fips",
+      prBodyNotes: ["Keep equal to BCTLS_FIPS_VERSION in Semoss/docker/Dockerfile.tomcat."],
+    },
+    {
+      description: "Swagger",
+      matchPackageNames: ["io.swagger.core.v3:**"],
+      groupName: "swagger",
+      prBodyNotes: ["Keep equal to `swagger.version` in Semoss/pom.xml."],
+    },
+  ],
+}

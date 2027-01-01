@@ -79,9 +79,26 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Get the engines the user has access to
-	 * 
-	 * @param request
-	 * @return
+	 *
+	 * @param request             the request, whose session holds the signed in
+	 *                            user
+	 * @param engineFilter        keep only these engine ids; null or empty for
+	 *                            every engine
+	 * @param engineTypes         keep only the engines of these types; null or
+	 *                            empty for every type
+	 * @param searchTerm          keep only the engines whose id, name, or display
+	 *                            name matches; null or blank for no search
+	 * @param limit               the most engines to return, or null for no limit
+	 * @param offset              how many engines to skip, or null for none
+	 * @param favoritesOnly       true to keep only the favorites of the user
+	 * @param metaKeys            the metadata keys to add to each engine; null or
+	 *                            empty for all of them, and markdown is never added
+	 * @param noMeta              true to leave the metadata out
+	 * @param includeUserTracking true to add how many upvotes each engine has and
+	 *                            whether the user gave one, when user tracking is
+	 *                            on
+	 * @return the response: one map per engine, with its details and metadata, and
+	 *         the user's level on it
 	 */
 	@GET
 	@Produces("application/json")
@@ -166,6 +183,17 @@ public class EngineAuthorizationResource {
 		});
 	}
 
+	/**
+	 * Lists the engines the user has access to, with the filters sent as a form. It
+	 * takes a filter on metadata, {@code metaFilters}, as a JSON object of metadata
+	 * keys and values.
+	 *
+	 * @param request the request, whose session holds the signed in user and whose
+	 *                form holds the filters: filterWord, limit, offset, engineId,
+	 *                engineTypes, metaKeys, metaFilters, noMeta and userT
+	 * @return the response: one map per engine, with its details and metadata, and
+	 *         the user's level on it
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("getEngines")
@@ -250,11 +278,14 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Get the user engine permission level
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Gets the signed in user's current level on an engine, which they have
+	 * directly, through a team or because it is public.
+	 *
+	 * @param request  the request, whose session holds the signed in user
+	 * @param engineId the engine
+	 * @return the response: the level's name as {@code permission}, or {@code
+	 *         DISCOVERABLE} when the user has none and the engine is discoverable;
+	 *         an error when neither is so
 	 */
 	@GET
 	@Produces("application/json")
@@ -285,9 +316,17 @@ public class EngineAuthorizationResource {
 	 * Get the engine users and their permissions. On a model, each row has its
 	 * {@code usage_limit}.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request    the request, whose session holds the signed in user
+	 * @param engineId   the engine
+	 * @param userId     used as the search text when there is no {@code searchTerm}
+	 * @param searchTerm text to find in the id, name, username or email; null or
+	 *                   blank for no search
+	 * @param permission the level to keep, by name; null or blank for every level,
+	 *                   and a name that is not a level is read as Read-Only
+	 * @param limit      the most people to return, or 0 or less for all
+	 * @param offset     the people to skip, or 0 or less for none
+	 * @return the response: a page of the people as {@code members}, and how many
+	 *         match in all as {@code totalMembers}
 	 */
 	@GET
 	@Produces("application/json")
@@ -487,13 +526,13 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Remove user permission for an engine
-	 * 
+	 *
 	 * The person is {@code id}, with their login type as {@code type}; with no
 	 * type, the id's sole login is used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code id}, {@code type} and {@code engineId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -518,14 +557,14 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Remove user permissions for an engine, in bulk
-	 * 
+	 *
 	 * {@code ids} lists the people, each a user id or an object with an {@code id}
 	 * and a {@code type}, their login type; with no type, the id's sole login is
 	 * used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code ids} as a JSON list, and {@code engineId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -560,12 +599,12 @@ public class EngineAuthorizationResource {
 	 */
 	@GET
 	@Produces("application/json")
-	@Path("getEngineGranteePermissions")
-	public Response getEngineGranteePermissions(@Context HttpServletRequest request,
+	@Path("getEngineDelegatedPermissions")
+	public Response getEngineDelegatedPermissions(@Context HttpServletRequest request,
 			@QueryParam("engineId") String engineId) {
 		String id = WebUtility.inputSanitizer(engineId);
 		return ResourceUtility.respond(request, "list the apps and engines engine " + id + " gives a permission to",
-				user -> SecurityEngineUtils.getEngineGranteePermissions(user, id));
+				user -> SecurityEngineUtils.getEngineDelegatedPermissions(user, id));
 	}
 
 	/**
@@ -589,8 +628,8 @@ public class EngineAuthorizationResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("setEngineGranteePermission")
-	public Response setEngineGranteePermission(@Context HttpServletRequest request,
+	@Path("setEngineDelegatedPermission")
+	public Response setEngineDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -605,10 +644,10 @@ public class EngineAuthorizationResource {
 			// SecurityEngineUtils saves the change
 			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
 			if (givesUsageLimit) {
-				SecurityEngineUtils.setEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId,
+				SecurityEngineUtils.setEngineDelegatedPermission(user, granteeEngineId, granteeEngineType, engineId,
 						level, endDate, SecurityModelUsageLimitUtils.readJson(usageLimit));
 			} else {
-				SecurityEngineUtils.setEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId,
+				SecurityEngineUtils.setEngineDelegatedPermission(user, granteeEngineId, granteeEngineType, engineId,
 						level, endDate);
 			}
 			Map<String, Object> ret = new HashMap<>();
@@ -630,8 +669,8 @@ public class EngineAuthorizationResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("removeEngineGranteePermission")
-	public Response removeEngineGranteePermission(@Context HttpServletRequest request,
+	@Path("removeEngineDelegatedPermission")
+	public Response removeEngineDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String engineId = WebUtility.inputSanitizer(form.getFirst("engineId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -639,7 +678,7 @@ public class EngineAuthorizationResource {
 		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to engine "
 				+ engineId;
 		return ResourceUtility.respond(request, action, user -> {
-			SecurityEngineUtils.removeEngineGranteePermission(user, granteeEngineId, granteeEngineType, engineId);
+			SecurityEngineUtils.removeEngineDelegatedPermission(user, granteeEngineId, granteeEngineType, engineId);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -647,11 +686,14 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Set the engine as being global (read only) for the entire semoss instance
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Sets whether an engine is public, which lets everyone on this SEMOSS instance
+	 * read it. Only an owner of the engine can, and the catalog settings can limit
+	 * it to admins.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and {@code public} as true to make it
+	 *                public; anything else makes it private
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -673,11 +715,14 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Set the engine as being discoverable for the entire semoss instance
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Sets whether an engine is discoverable, which lets people on this SEMOSS
+	 * instance with no access see it and ask for access. Only an owner of the
+	 * engine can, and the catalog settings can limit it to admins.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and {@code discoverable} as true to make it
+	 *                discoverable; anything else makes it not discoverable
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -699,11 +744,13 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Set the engine visibility for the user to be seen
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Shows or hides an engine in the signed in user's own list. Nobody else's list
+	 * changes.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and {@code visibility} as true to show it;
+	 *                anything else hides it
+	 * @return the response: true when the choice was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -719,11 +766,13 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * Set the engine as favorited by the user
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Adds an engine to the favorites of the signed in user, or takes it out of
+	 * them.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and {@code isFavorite} as true to add it;
+	 *                anything else takes it out
+	 * @return the response: true when the choice was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -740,10 +789,20 @@ public class EngineAuthorizationResource {
 
 	/**
 	 * Get users with no access to a given engine
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 *
+	 * @param request       the request, whose session holds the signed in user
+	 * @param engineId      the engine
+	 * @param searchTerm    text to find in the id, name, username or email; null or
+	 *                      blank for no search
+	 * @param limit         the most people to return, or 0 or less for all; in the
+	 *                      Microsoft directory, the page size
+	 * @param offset        the people to skip; in the Microsoft directory, 0 starts
+	 *                      the search and anything else continues it
+	 * @param msGraphLookup whether to search the Microsoft directory instead of the
+	 *                      accounts in SEMOSS; null or blank searches it when it is
+	 *                      available, and a server without it searches the accounts
+	 * @return the response: a row for each person with no access, with their id,
+	 *         login type, username, name and email
 	 */
 	@GET
 	@Produces("application/json")
@@ -802,11 +861,13 @@ public class EngineAuthorizationResource {
 	}
 
 	/**
-	 * deny of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Denies requests for access to an engine. Only an owner of the engine can, and
+	 * the catalog settings can limit it to admins.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code engineId}, and the ids of the requests as a JSON list
+	 *                in {@code requestIds}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")

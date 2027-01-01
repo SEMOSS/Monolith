@@ -71,10 +71,37 @@ public class AdminProjectAuthorizationResource {
 	protected ServletContext context;
 
 	/**
-	 * Get the projects the user has access to
-	 * 
-	 * @param request
-	 * @return
+	 * Lists every project on the server for an admin, sorted by name.
+	 *
+	 * @param request              the request, whose session holds the signed in
+	 *                             user
+	 * @param projectFilter        keep only these project ids; null or empty for
+	 *                             every project
+	 * @param searchTerm           keep only the projects whose id, name, or display
+	 *                             name matches; null or blank for no search
+	 * @param limit                the most projects to return, or null for no limit
+	 * @param offset               how many projects to skip, or null for none
+	 * @param metaKeys             the metadata keys to add to each project; null or
+	 *                             empty for all of them, and markdown is never
+	 *                             added
+	 * @param noMeta               true to leave the metadata out
+	 * @param includeUserTracking  has no effect; projects are listed the same with
+	 *                             or without it
+	 * @param permissionUser       the user id whose level on each project is added
+	 *                             and checked by {@code effectivePermissions}; null
+	 *                             or blank for none
+	 * @param permissionUserType   the login type of {@code permissionUser}, such as
+	 *                             {@code NATIVE}; required with it
+	 * @param effectivePermissions keep only the projects on which permissionUser
+	 *                             has one of these level ids now; null or empty for
+	 *                             no filter
+	 * @param createdBy            keep only the projects made by one of these
+	 *                             people, as a JSON list of objects with an
+	 *                             {@code id} and a login {@code type}; null or
+	 *                             blank for no filter
+	 * @param createdByMe          true to keep the projects the admin made, along
+	 *                             with those of {@code createdBy}
+	 * @return the response: one map per project, with its details and metadata
 	 */
 	@GET
 	@Produces("application/json")
@@ -86,6 +113,7 @@ public class AdminProjectAuthorizationResource {
 //			@QueryParam("metaFilters") Map<String, Object> metaFilters,
 			@QueryParam("noMeta") Boolean noMeta, @QueryParam("userT") Boolean includeUserTracking,
 			@QueryParam("permissionUser") String permissionUser,
+			@QueryParam("permissionUserType") String permissionUserType,
 			@QueryParam("effectivePermissions") List<Integer> effectivePermissions,
 			@QueryParam("createdBy") String createdBy, @QueryParam("createdByMe") Boolean createdByMe) {
 		String term = WebUtility.inputSQLSanitizer(searchTerm);
@@ -148,6 +176,11 @@ public class AdminProjectAuthorizationResource {
 				struct.add(new NounMetadata(permissionUser.trim(), PixelDataType.CONST_STRING));
 				reactor.getNounStore().addNoun("permissionUser", struct);
 			}
+			if (permissionUserType != null && !permissionUserType.trim().isEmpty()) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(new NounMetadata(permissionUserType.trim(), PixelDataType.CONST_STRING));
+				reactor.getNounStore().addNoun("permissionUserType", struct);
+			}
 			if (effectivePermissions != null && !effectivePermissions.isEmpty()) {
 				GenRowStruct struct = new GenRowStruct();
 				for (Integer permission : effectivePermissions) {
@@ -173,6 +206,18 @@ public class AdminProjectAuthorizationResource {
 		});
 	}
 
+	/**
+	 * Lists every project on the server for an admin, sorted by name, with the
+	 * filters sent as a form. It takes a filter on metadata, {@code metaFilters},
+	 * as a JSON object of metadata keys and values.
+	 *
+	 * @param request the request, whose session holds the signed in user and whose
+	 *                form holds the filters: filterWord, limit, offset, projectId,
+	 *                metaKeys, metaFilters, noMeta, userT, permissionUser and the
+	 *                permissionUserType required with it, effectivePermissions,
+	 *                createdBy and createdByMe
+	 * @return the response: one map per project, with its details and metadata
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("getProjects")
@@ -248,6 +293,13 @@ public class AdminProjectAuthorizationResource {
 				struct.add(new NounMetadata(parameterMap.get("permissionUser")[0].trim(), PixelDataType.CONST_STRING));
 				reactor.getNounStore().addNoun("permissionUser", struct);
 			}
+			if (parameterMap.containsKey("permissionUserType") && parameterMap.get("permissionUserType") != null
+					&& parameterMap.get("permissionUserType").length > 0) {
+				GenRowStruct struct = new GenRowStruct();
+				struct.add(
+						new NounMetadata(parameterMap.get("permissionUserType")[0].trim(), PixelDataType.CONST_STRING));
+				reactor.getNounStore().addNoun("permissionUserType", struct);
+			}
 			if (parameterMap.containsKey("effectivePermissions") && parameterMap.get("effectivePermissions") != null
 					&& parameterMap.get("effectivePermissions").length > 0) {
 				GenRowStruct struct = new GenRowStruct();
@@ -283,6 +335,18 @@ public class AdminProjectAuthorizationResource {
 	 *
 	 * The person is {@code userId}, with their login type as {@code userType}; with
 	 * no type, the grants of every login of the id are read.
+	 *
+	 * @param request      the request, whose session holds the signed in user
+	 * @param userId       the person's user id
+	 * @param userType     the person's login type, such as {@code NATIVE}; null or
+	 *                     blank for every login of the id
+	 * @param projectTypes keep only the projects of these types; null or empty for
+	 *                     every type
+	 * @param searchTerm   keep only the projects whose id, name, or display name
+	 *                     matches; null or blank for no search
+	 * @param limit        the most projects to return, or 0 or less for all
+	 * @param offset       the projects to skip, or 0 or less for none
+	 * @return the response: a row for each grant, with the project and the level
 	 */
 	@GET
 	@Path("/getAllUserProjects")
@@ -306,6 +370,19 @@ public class AdminProjectAuthorizationResource {
 	 *
 	 * The person is {@code userId}, with their login type as {@code userType}; with
 	 * no type, the grants of every login of the id are read.
+	 *
+	 * @param request      the request, whose session holds the signed in user
+	 * @param userId       the person's user id
+	 * @param userType     the person's login type, such as {@code NATIVE}; null or
+	 *                     blank for every login of the id
+	 * @param projectTypes keep only the projects of these types; null or empty for
+	 *                     every type
+	 * @param searchTerm   keep only the projects whose id, name, or display name
+	 *                     matches; null or blank for no search
+	 * @param limit        the most projects to return, or 0 or less for all
+	 * @param offset       the projects to skip, or 0 or less for none
+	 * @return the response: a row for each project the person has no access to,
+	 *         with its id, names and type
 	 */
 	@GET
 	@Path("/getUserProjectsNoCredentials")
@@ -416,10 +493,18 @@ public class AdminProjectAuthorizationResource {
 
 	/**
 	 * Get the project users and their permissions
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 *
+	 * @param request    the request, whose session holds the signed in user
+	 * @param projectId  the project
+	 * @param userId     used as the search text when there is no {@code searchTerm}
+	 * @param searchTerm text to find in the id, name, username or email; null or
+	 *                   blank for no search
+	 * @param permission the level to keep, by name; null or blank for every level,
+	 *                   and a name that is not a level is read as Read-Only
+	 * @param limit      the most people to return, or 0 or less for all
+	 * @param offset     the people to skip, or 0 or less for none
+	 * @return the response: a page of the people as {@code members}, and how many
+	 *         match in all as {@code totalMembers}
 	 */
 	@GET
 	@Produces("application/json")
@@ -599,13 +684,13 @@ public class AdminProjectAuthorizationResource {
 
 	/**
 	 * Remove user permission for an project
-	 * 
+	 *
 	 * The person is {@code id}, with their login type as {@code type}; with no
 	 * type, the id's sole login is used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code id}, {@code type} and {@code projectId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -680,6 +765,15 @@ public class AdminProjectAuthorizationResource {
 				});
 	}
 
+	/**
+	 * Sets whether a project is public, as an admin. A Digital Twin cannot be made
+	 * public.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and {@code public} as true to make it
+	 *                public; anything else makes it private
+	 * @return the response: {@code success} as true when the change was saved
+	 */
 	@POST
 	@Produces("application/json")
 	@Path("setProjectGlobal")
@@ -695,11 +789,14 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Set the project as being discoverable for the entire semoss instance
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Sets whether a project is discoverable to everyone on this SEMOSS instance,
+	 * as an admin. People with no access can see a discoverable project and ask for
+	 * access. A Digital Twin cannot be made discoverable.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and {@code discoverable} as true to make it
+	 *                discoverable; anything else makes it not discoverable
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -717,10 +814,20 @@ public class AdminProjectAuthorizationResource {
 
 	/**
 	 * Get users with no access to a given project
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 *
+	 * @param request       the request, whose session holds the signed in user
+	 * @param projectId     the project
+	 * @param searchTerm    text to find in the id, name, username or email; null or
+	 *                      blank for no search
+	 * @param limit         the most people to return, or 0 or less for all; in the
+	 *                      Microsoft directory, the page size
+	 * @param offset        the people to skip; in the Microsoft directory, 0 starts
+	 *                      the search and anything else continues it
+	 * @param msGraphLookup whether to search the Microsoft directory instead of the
+	 *                      accounts in SEMOSS; null or blank searches it when it is
+	 *                      available, and a server without it searches the accounts
+	 * @return the response: a row for each person with no access, with their id,
+	 *         login type, username, name and email
 	 */
 	@GET
 	@Produces("application/json")
@@ -783,11 +890,13 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
-	 * Admin deny of user access requests
-	 * 
-	 * @param request
-	 * @param form
-	 * @return
+	 * Denies requests for access to a project, as an admin. They are marked as
+	 * denied by the primary login of the admin.
+	 *
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code projectId}, and the ids of the requests as a JSON list
+	 *                in {@code requestids}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -845,14 +954,14 @@ public class AdminProjectAuthorizationResource {
 
 	/**
 	 * Remove user permissions for a project, in bulk
-	 * 
+	 *
 	 * {@code ids} lists the people, each a user id or an object with an {@code id}
 	 * and a {@code type}, their login type; with no type, the id's sole login is
 	 * used.
 	 *
-	 * @param request
-	 * @param form
-	 * @return
+	 * @param request the request, whose session holds the signed in user
+	 * @param form    {@code ids} as a JSON list, and {@code projectId}
+	 * @return the response: {@code success} as true when the change was saved
 	 */
 	@POST
 	@Produces("application/json")
@@ -869,6 +978,8 @@ public class AdminProjectAuthorizationResource {
 	}
 
 	/**
+	 * Builds the response body the endpoints here send when a change was saved.
+	 *
 	 * @return the body of a change that was made
 	 */
 	private static Map<String, Object> success() {
@@ -889,13 +1000,13 @@ public class AdminProjectAuthorizationResource {
 	 */
 	@GET
 	@Produces("application/json")
-	@Path("getProjectGranteePermissions")
-	public Response getProjectGranteePermissions(@Context HttpServletRequest request,
+	@Path("getProjectDelegatedPermissions")
+	public Response getProjectDelegatedPermissions(@Context HttpServletRequest request,
 			@QueryParam("projectId") String projectId) {
 		String id = WebUtility.inputSanitizer(projectId);
 		return ResourceUtility.respondAsAdmin(request,
 				"list the apps and engines project " + id + " gives a permission to", SecurityAdminUtils::getInstance,
-				(user, adminUtils) -> adminUtils.getProjectGranteePermissions(id));
+				(user, adminUtils) -> adminUtils.getProjectDelegatedPermissions(id));
 	}
 
 	/**
@@ -915,8 +1026,8 @@ public class AdminProjectAuthorizationResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("setProjectGranteePermission")
-	public Response setProjectGranteePermission(@Context HttpServletRequest request,
+	@Path("setProjectDelegatedPermission")
+	public Response setProjectDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -926,7 +1037,8 @@ public class AdminProjectAuthorizationResource {
 		String action = "set the access of " + granteeEngineType + " " + granteeEngineId + " to project " + projectId;
 		return ResourceUtility.respondAsAdmin(request, action, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
 			String level = AccessPermissionEnum.requireValidLevelNameIfPresent(permission);
-			adminUtils.setProjectGranteePermission(granteeEngineId, granteeEngineType, projectId, level, user, endDate);
+			adminUtils.setProjectDelegatedPermission(granteeEngineId, granteeEngineType, projectId, level, user,
+					endDate);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;
@@ -945,8 +1057,8 @@ public class AdminProjectAuthorizationResource {
 	 */
 	@POST
 	@Produces("application/json")
-	@Path("removeProjectGranteePermission")
-	public Response removeProjectGranteePermission(@Context HttpServletRequest request,
+	@Path("removeProjectDelegatedPermission")
+	public Response removeProjectDelegatedPermission(@Context HttpServletRequest request,
 			MultivaluedMap<String, String> form) {
 		String projectId = WebUtility.inputSanitizer(form.getFirst("projectId"));
 		String granteeEngineId = WebUtility.inputSanitizer(form.getFirst("granteeEngineId"));
@@ -954,7 +1066,7 @@ public class AdminProjectAuthorizationResource {
 		String action = "take away the access of " + granteeEngineType + " " + granteeEngineId + " to project "
 				+ projectId;
 		return ResourceUtility.respondAsAdmin(request, action, SecurityAdminUtils::getInstance, (user, adminUtils) -> {
-			adminUtils.removeProjectGranteePermission(granteeEngineId, granteeEngineType, projectId, user);
+			adminUtils.removeProjectDelegatedPermission(granteeEngineId, granteeEngineType, projectId, user);
 			Map<String, Object> ret = new HashMap<>();
 			ret.put("success", true);
 			return ret;

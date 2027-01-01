@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.semoss.web.services.local;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -353,7 +354,7 @@ class EngineRouteResourceTest {
 			s.utilityValues.put("getEngine", engine);
 
 			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(CURRENT_SMSS), "db1"), 400,
-					"Could not find current engie smss file");
+					"Could not find current engine smss file");
 		}
 	}
 
@@ -467,6 +468,44 @@ class EngineRouteResourceTest {
 	}
 
 	@Test
+	void savesTextInAnyLanguageTheEngineReadsBack() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("db1.smss");
+			s.utilityValues.put("getEngine", engineWithSmss(smss));
+			s.utilityValues.put("isNotificationDatabaseEnabled", false);
+
+			assertBody(
+					new EngineRouteResource()
+							.updateSmssFile(smssRequest(CURRENT_SMSS + "NOTE\tCaf\u00e9 \u65e5\u672c\n"), "db1"),
+					200, "\"success\":true");
+
+			assertEquals(CURRENT_SMSS + "NOTE\tCaf\u00e9 \u65e5\u672c\n", Files.readString(smss));
+			// The engine loads its smss with this method
+			assertEquals("Caf\u00e9 \u65e5\u672c", Utility.loadProperties(smss.toString()).getProperty("NOTE"));
+		}
+	}
+
+	@Test
+	void restoresEveryByteOfThePreviousEngineSmss() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			Path smss = this.tempDir.resolve("db1.smss");
+			IEngine engine = engineWithSmss(smss);
+			s.utilityValues.put("getEngine", engine);
+			// Not UTF-8, which a save writes, so putting back only the text would change it
+			byte[] previous = (CURRENT_SMSS + "NOTE\tCaf\u00e9\n").getBytes(StandardCharsets.ISO_8859_1);
+			Files.write(smss, previous);
+			doThrow(new IllegalStateException("bad url")).doNothing().when(engine).open(smss.toString());
+
+			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(CURRENT_SMSS + "NOTE\tnew\n"), "db1"), 400,
+					"An error occurred initializing the new engine details. Detailed message = bad url");
+
+			assertArrayEquals(previous, Files.readAllBytes(smss));
+		}
+	}
+
+	@Test
 	void reportsAnEngineThatCannotBeRestored() throws Exception {
 		try (Statics s = new Statics()) {
 			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
@@ -508,6 +547,30 @@ class EngineRouteResourceTest {
 			verify(engine).open(smss.toString());
 			s.cluster.verify(() -> ClusterUtil.publishEngineClose("db1"));
 			s.cluster.verify(() -> ClusterUtil.pushEngineSmss(anyString(), any()), never());
+		}
+	}
+
+	@Test
+	void rejectsASettingThatOpensAFileOutsideTheEngineFolder() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			s.engines.when(() -> EngineUtility.getSpecificEngineBaseFolder(any(), any(), any()))
+					.thenReturn(this.tempDir.resolve("Sales__db1").toString());
+			Path smss = this.tempDir.resolve("db1.smss");
+			IEngine engine = engineWithSmss(smss);
+			s.utilityValues.put("getEngine", engine);
+			String updated = CURRENT_SMSS + "RDF_FILE_PATH\t/data/other.rdf\n";
+
+			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1"), 400,
+					"Only an admin can have an engine open a file outside its own folder");
+			assertEquals(CURRENT_SMSS, Files.readString(smss));
+
+			ISecrets store = mock(ISecrets.class);
+			s.secrets.when(SecretsFactory::getSecretConnector).thenReturn(store);
+			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1"), 400,
+					"Only an admin can have an engine open a file outside its own folder");
+			verify(store, never()).writeEngineSecrets(any(), any(), any(), any());
+			verify(engine, never()).close();
 		}
 	}
 

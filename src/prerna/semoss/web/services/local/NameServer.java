@@ -1518,28 +1518,6 @@ public class NameServer {
 	}
 
 	/**
-	 * Answers with up to 15 names of insights the signed in user can view that
-	 * match the term.
-	 *
-	 * @param searchString the term to complete
-	 * @param request      the request, whose session holds the signed in user
-	 * @return the insight names
-	 */
-	@GET
-	@Path("central/context/getAutoCompleteResults")
-	@Produces("application/json")
-	public StreamingOutput getAutoCompleteResults(@QueryParam("completeTerm") String searchString,
-			@Context HttpServletRequest request) {
-
-		searchString = WebUtility.inputSanitizer(searchString);
-
-		HttpSession session = request.getSession(false);
-		User user = (User) session.getAttribute(Constants.SESSION_USER);
-		List<String> searchResults = SecurityInsightUtils.predictUserInsightSearch(user, searchString, "15", "0");
-		return WebUtility.getSO(searchResults);
-	}
-
-	/**
 	 * Answers with a page of the insights the signed in user can view that match a
 	 * search.
 	 * <p>

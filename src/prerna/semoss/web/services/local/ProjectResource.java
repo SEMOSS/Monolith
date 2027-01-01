@@ -30,13 +30,14 @@ package prerna.semoss.web.services.local;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileFilter;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.Vector;
@@ -49,6 +50,7 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.filefilter.WildcardFileFilter;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import com.google.gson.JsonObject;
@@ -83,6 +85,8 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssEditCopy;
+import prerna.engine.impl.SmssFile;
+import prerna.engine.impl.SmssFileSettingsGuard;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.couch.CouchException;
 import prerna.io.connector.couch.CouchUtil;
@@ -95,6 +99,7 @@ import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.IReactor;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.upload.CatalogImageUploader;
@@ -112,6 +117,12 @@ import prerna.web.requests.OverrideParametersServletRequest;
 import prerna.web.services.util.CatalogImageResponse;
 import prerna.web.services.util.WebUtility;
 
+/**
+ * Endpoints of one project, whose id is part of the path: its smss, its custom
+ * reactors, its landing page and assets, the images of the project and its
+ * insights, and the jdbc endpoints that run SQL on an insight. The save of a
+ * project's smss is shared with the admin endpoint.
+ */
 @Path("/project-{projectId}")
 @PermitAll
 public class ProjectResource {
@@ -125,6 +136,15 @@ public class ProjectResource {
 	private static String defaultEmbedLogo = null;
 	private static boolean noLogo = false;
 
+	/**
+	 * Checks that the user can view the project.
+	 *
+	 * @param user      the calling user
+	 * @param projectId the project
+	 * @return true when the user can view it
+	 * @throws IllegalAccessException when the project does not exist or the user
+	 *                                cannot view it
+	 */
 	private boolean canAccessProject(User user, String projectId) throws IllegalAccessException {
 		if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
 			throw new IllegalAccessException("Project " + projectId + " does not exist or user does not have access");
@@ -133,6 +153,16 @@ public class ProjectResource {
 		return true;
 	}
 
+	/**
+	 * Checks that the user can view the project or that the project is
+	 * discoverable.
+	 *
+	 * @param user      the calling user
+	 * @param projectId the project
+	 * @return true when one of the two holds
+	 * @throws IllegalAccessException when the project does not exist, or is not
+	 *                                discoverable and the user cannot view it
+	 */
 	private boolean canAccessOrDiscoverableProject(User user, String projectId) throws IllegalAccessException {
 		if (!SecurityProjectUtils.userCanViewProject(user, projectId)
 				&& !SecurityProjectUtils.projectIsDiscoverable(projectId)) {
@@ -142,6 +172,16 @@ public class ProjectResource {
 		return true;
 	}
 
+	/**
+	 * Checks that the user can view the insight.
+	 *
+	 * @param user      the calling user
+	 * @param projectId the project of the insight
+	 * @param insightId the id the insight is saved with
+	 * @return true when the user can view it
+	 * @throws IllegalAccessException when the insight does not exist or the user
+	 *                                cannot view it
+	 */
 	private boolean canAccessInsight(User user, String projectId, String insightId) throws IllegalAccessException {
 		if (!SecurityInsightUtils.userCanViewInsight(user, projectId, insightId)) {
 			throw new IllegalAccessException("Insight does not exist or user does not have access to view");
@@ -150,13 +190,38 @@ public class ProjectResource {
 		return true;
 	}
 
+	/**
+	 * Answers a call for a project that Utility.getProject could not open.
+	 *
+	 * @param projectId the project
+	 * @return a 400 that names the project
+	 */
+	private static Response couldNotOpenProject(String projectId) {
+		return ResourceUtility.errorResponse("Project " + projectId + " could not be opened", 400);
+	}
+
+	/**
+	 * Saves new smss content for this project, sent in the {@code smss} form
+	 * parameter, and opens the project again with it, as {@link #saveSmssFile}
+	 * does. Only the project owner may call this; an admin who does not own the
+	 * project saves through the admin endpoint.
+	 *
+	 * @param request   the incoming HTTP request, with the user session and the
+	 *                  {@code smss} and {@code smssHash} parameters
+	 * @param projectId the project to update
+	 * @return 200 with {@code {"success": true}} and the new {@code smssHash}; 400
+	 *         with the reason when the content cannot be saved; 401 if the user is
+	 *         not the project owner; 403 when the content changes external MCP
+	 *         settings the user cannot change; 409 with {@code errorCode}
+	 *         {@code SMSS_CHANGED} when the smss changed since the {@code smssHash}
+	 *         was read
+	 */
 	@POST
 	@Path("/updateSmssFile")
 	@Produces("application/json;charset=utf-8")
 	public Response updateSmssFile(@Context HttpServletRequest request, @PathParam("projectId") String projectId) {
-		// not required for containment. userIsOwner below resolves projectId against
-		// the PROJECT table, so a traversal value is rejected before it reaches the
-		// smss file path
+		// userIsOwner below also looks the id up in the PROJECT table, so only the id
+		// of a known project reaches the smss file path
 		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
 		if (!WebUtility.isSafePathSegment(projectId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -241,9 +306,35 @@ public class ProjectResource {
 		}
 	}
 
+	/**
+	 * Saves the new settings of a project and opens the project with them. The
+	 * caller of this method holds the lock of the project. When the project cannot
+	 * be opened with the new file, the old one is put back.
+	 *
+	 * @param user           the user who saves. Only an admin can have the project
+	 *                       open another file outside its folder
+	 * @param adminUtils     the admin access of the user, or null for a call that
+	 *                       is not one of an admin
+	 * @param projectId      the project
+	 * @param newSmssContent the new settings, where a secret that was not changed
+	 *                       is still hidden
+	 * @param smssHash       the hash of the settings the user edited, to notice a
+	 *                       save by someone else
+	 * @return the result, with the hash for the next save
+	 * @throws IllegalAccessException   when the settings change external MCP
+	 *                                  settings the user cannot change
+	 * @throws IllegalArgumentException when no settings are sent, they are not
+	 *                                  allowed, or the project cannot be opened
+	 */
 	private static Map<String, Object> saveSmssFileWhileLocked(User user, SecurityAdminUtils adminUtils,
 			String projectId, String newSmssContent, String smssHash) throws IllegalAccessException {
+		if (newSmssContent == null) {
+			throw new IllegalArgumentException("Send the new content of the smss file as smss");
+		}
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Project " + projectId + " could not be opened to save its smss");
+		}
 		String currentSmssFileLocation = project.getSmssFilePath();
 		File currentSmssFile = new File(currentSmssFileLocation);
 		if (!currentSmssFile.exists() || !currentSmssFile.isFile()) {
@@ -262,12 +353,14 @@ public class ProjectResource {
 
 		// validate the new SMSS
 		// that the user is not doing something they cannot do
-		// like update the engine id / alias
+		// like update the project id / alias
 		{
 			Properties newProp = new CaseInsensitiveProperties(Utility.loadPropertiesString(newSmssContent));
-			if (!newProp.get(Constants.PROJECT).equals(currentSmssProperties.get(Constants.PROJECT))
-					|| !newProp.get(Constants.PROJECT_ALIAS).equals(currentSmssProperties.get(Constants.PROJECT_ALIAS))
-					|| !newProp.get(Constants.PROJECT_TYPE).equals(currentSmssProperties.get(Constants.PROJECT_TYPE))) {
+			if (!Objects.equals(newProp.get(Constants.PROJECT), currentSmssProperties.get(Constants.PROJECT))
+					|| !Objects.equals(newProp.get(Constants.PROJECT_ALIAS),
+							currentSmssProperties.get(Constants.PROJECT_ALIAS))
+					|| !Objects.equals(newProp.get(Constants.PROJECT_TYPE),
+							currentSmssProperties.get(Constants.PROJECT_TYPE))) {
 				throw new IllegalArgumentException("The project id, project name, and project type cannot be changed");
 			}
 			newDisplayName = newProp.getProperty(Constants.PROJECT_DISPLAY_NAME);
@@ -276,23 +369,23 @@ public class ProjectResource {
 					Utility.loadPropertiesString(unconcealedNewSmssContent));
 			ProjectExternalAgent.requireSmssKeepsConnection(project,
 					Utility.loadPropertiesString(unconcealedNewSmssContent));
+			SmssFileSettingsGuard.requireUserCanSave(user, project,
+					Utility.loadPropertiesString(unconcealedNewSmssContent));
 		}
 
-		// read the current smss as text in case of an error
-		String currentSmssContent = null;
+		// read the bytes of the current smss, to put them back in case of an error
+		byte[] currentSmssContent = null;
 		try {
-			currentSmssContent = new String(Files.readAllBytes(Paths.get(currentSmssFile.toURI())));
+			currentSmssContent = Files.readAllBytes(currentSmssFile.toPath());
 		} catch (IOException e) {
-			throw new IllegalArgumentException(
-					"An error occurred reading the current project smss details. Detailed message = " + e.getMessage());
+			classLogger.error("Failed to read the current smss file of project {}", projectId, e);
+			throw new IllegalArgumentException("An error occurred reading the current project smss details", e);
 		}
 		try {
 			// The project is closed, the smss file overwritten, and the project
 			// opened again from the new file so it runs with the new values
 			project.close();
-			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
-				fw.write(unconcealedNewSmssContent);
-			}
+			SmssFile.write(currentSmssFile.toPath(), unconcealedNewSmssContent);
 			project.open(currentSmssFileLocation);
 		} catch (Exception e) {
 			classLogger.error("Failed to apply updated project SMSS for project {}", projectId, e);
@@ -303,12 +396,13 @@ public class ProjectResource {
 				// will ignore this and try to reopen the project
 				classLogger.error("Failed to close project while reverting SMSS update for project {}", projectId, e1);
 			}
-			// The smss text read before the write goes back into the file and the
+			// The smss bytes read before the write go back into the file and the
 			// project is opened from it again; when that fails too, the error says
-			// the project could not be put back in working order
-			currentSmssFile.delete();
-			try (FileWriter fw = new FileWriter(currentSmssFile, false)) {
-				fw.write(currentSmssContent);
+			// the project could not be put back in working order. A file that still
+			// holds those bytes is not written again, so the project opens also when
+			// the new text could not be saved, such as on a full disk
+			try {
+				SmssFile.write(currentSmssFile.toPath(), currentSmssContent);
 				project.open(currentSmssFileLocation);
 			} catch (Exception e2) {
 				classLogger.error("Failed to restore original project SMSS for project {}", projectId, e2);
@@ -372,6 +466,20 @@ public class ProjectResource {
 		}
 	}
 
+	/**
+	 * Runs one of the project's own reactors for a user who can view the project.
+	 * The request body is a JSON object, and each of its top level keys becomes one
+	 * of the reactor's inputs. The reactor runs in a temporary insight.
+	 *
+	 * @param request     the incoming HTTP request, with the user session and the
+	 *                    JSON body
+	 * @param projectId   the project
+	 * @param reactorName the name of the reactor
+	 * @return 200 with the output in the form a pixel call answers; 400 with the
+	 *         reason when the project cannot be opened, the body cannot be read,
+	 *         the project has no such reactor or the reactor fails; 401 when nobody
+	 *         is signed in or the user cannot view the project
+	 */
 	@POST
 	@Path("/runReactor/{reactorName}")
 	@Produces("application/json;charset=utf-8")
@@ -400,11 +508,7 @@ public class ProjectResource {
 		}
 
 		try {
-			if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
-				throw new IllegalAccessException("Project " + projectId
-						+ " does not exist or user does not have permissions to update the smss of the project. "
-						+ "User must be the owner to perform this function.");
-			}
+			canAccessProject(user, projectId);
 		} catch (IllegalAccessException e) {
 			Map<String, String> errorMap = new HashMap<>();
 			errorMap.put("error", e.getMessage());
@@ -412,6 +516,9 @@ public class ProjectResource {
 		}
 
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			return couldNotOpenProject(projectId);
+		}
 		// The reactor runs in a throwaway insight that carries the user and is
 		// never added to the insight store
 		String insightId = "TempInsight_" + UUID.randomUUID().toString();
@@ -426,7 +533,7 @@ public class ProjectResource {
 			IReactor reactor = project.getReactor(reactorName);
 			if (reactor == null) {
 				throw new IllegalArgumentException(
-						"Could not find custom reactor " + reactor + " in project " + projectId);
+						"Could not find custom reactor " + reactorName + " in project " + projectId);
 			}
 			reactor.setNounStore(nounStore);
 			reactor.setInsight(insight);
@@ -451,9 +558,11 @@ public class ProjectResource {
 			// a successful run clears the thread once its response is streamed; a
 			// failure has no stream to do it
 			ThreadStore.remove();
-			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put(Constants.ERROR_MESSAGE, e.getMessage());
-			return WebUtility.getResponse(errorMap, 400);
+			classLogger.error("Failed to run the reactor {} of project {}", Utility.cleanLogString(reactorName),
+					Utility.cleanLogString(projectId), e);
+			String message = ValueUtils.isBlank(e.getMessage()) ? "An error occurred running the reactor " + reactorName
+					: e.getMessage();
+			return ResourceUtility.errorResponse(message, 400);
 		}
 	}
 
@@ -461,15 +570,26 @@ public class ProjectResource {
 	 * Code below is around retrieving app assets
 	 */
 
+	/**
+	 * Returns the project's own landing page, the landing.html file of its assets
+	 * folder. An unchanged page answers 304 to a browser that sends its tag back.
+	 *
+	 * @param coreRequest the JAX-RS request, used to compare the tag
+	 * @param request     the incoming HTTP request, with the user session
+	 * @param projectId   the project
+	 * @return 200 with the page; 304 when it is unchanged; 400 for an invalid
+	 *         project id or a project that cannot be opened; 401 when the user
+	 *         cannot view the project; 404 when the project has no landing page or
+	 *         it cannot be read
+	 */
 	@GET
 	@Path("/landing")
 	@Produces(MediaType.TEXT_HTML)
 	public Response getProjectLandingPage(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId) {
 		User user = null;
-		// not required for containment. canAccessProject below resolves projectId
-		// against the PROJECT table, so a traversal value is rejected before it reaches
-		// the landing page path
+		// canAccessProject below also looks the id up in the PROJECT table, so only
+		// the id of a known project reaches the landing page path
 		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
 		if (!WebUtility.isSafePathSegment(projectId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -492,6 +612,9 @@ public class ProjectResource {
 		}
 
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			return couldNotOpenProject(projectId);
+		}
 		String projectName = project.getProjectName();
 
 		String fileLocation = EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
@@ -501,10 +624,6 @@ public class ProjectResource {
 			try {
 				String html = FileUtils.readFileToString(file, "UTF-8");
 
-				// want to cache this on browser if user has access
-				// CacheControl cc = new CacheControl();
-				// cc.setMaxAge(1);
-				// cc.setPrivate(true);
 				// The tag is the hash of the page text, so a browser that sends it back
 				// gets 304 Not Modified until the page changes
 				EntityTag etag = new EntityTag(Integer.toString(html.hashCode()));
@@ -515,11 +634,7 @@ public class ProjectResource {
 					return builder.build();
 				}
 
-				return Response.status(200).entity(html)
-						// .cacheControl(cc)
-						.tag(etag)
-						// .lastModified(new Date(file.lastModified()))
-						.build();
+				return Response.status(200).entity(html).tag(etag).build();
 			} catch (IOException e) {
 				Map<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE, "Unable to load landing html file");
@@ -532,15 +647,27 @@ public class ProjectResource {
 		}
 	}
 
+	/**
+	 * Returns a file of the project's assets folder. An unchanged file answers 304
+	 * to a browser that sends its tag back.
+	 *
+	 * @param coreRequest the JAX-RS request, used to compare the tag
+	 * @param request     the incoming HTTP request, with the user session
+	 * @param projectId   the project
+	 * @param relPath     the path of the file inside the assets folder
+	 * @return 200 with the content; 304 when it is unchanged; 400 for an invalid
+	 *         project id, a project that cannot be opened or a path outside the
+	 *         assets folder; 401 when the user cannot view the project; 404 when
+	 *         there is no such file or it cannot be read
+	 */
 	@GET
 	@Path("/downloadProjectAsset/{relPath}")
 	@Produces({ MediaType.TEXT_HTML, MediaType.APPLICATION_OCTET_STREAM })
 	public Response downloadProjectAsset(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId, @PathParam("relPath") String relPath) {
-		// not required for containment. canAccessProject below resolves projectId
-		// against the PROJECT table, so a traversal value is rejected before it reaches
-		// the assets folder path. relPath has no such backing check and is contained by
-		// resolveWithin further down
+		// canAccessProject below also looks the id up in the PROJECT table, so only
+		// the id of a known project reaches the assets folder path. resolveWithin
+		// further down keeps relPath inside that folder
 		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
 		if (!WebUtility.isSafePathSegment(projectId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -565,6 +692,9 @@ public class ProjectResource {
 		}
 
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			return couldNotOpenProject(projectId);
+		}
 		String projectName = project.getProjectName();
 
 		String assetsRoot = EngineUtility.getSpecificEngineBaseFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
@@ -581,13 +711,11 @@ public class ProjectResource {
 		}
 		if (file != null && file.exists()) {
 			try {
-				String contents = FileUtils.readFileToString(file, "UTF-8");
+				byte[] contents = Files.readAllBytes(file.toPath());
 
-				// want to cache this on browser if user has access
-				// CacheControl cc = new CacheControl();
-				// cc.setMaxAge(1);
-				// cc.setPrivate(true);
-				EntityTag etag = new EntityTag(Integer.toString(contents.hashCode()));
+				// The tag is the hash of the content, so a browser that sends it back gets
+				// 304 Not Modified until the file changes
+				EntityTag etag = new EntityTag(Integer.toString(Arrays.hashCode(contents)));
 				ResponseBuilder builder = coreRequest.evaluatePreconditions(etag);
 
 				// cached resource did not change
@@ -595,11 +723,7 @@ public class ProjectResource {
 					return builder.build();
 				}
 
-				return Response.status(200).entity(contents)
-						// .cacheControl(cc)
-						.tag(etag)
-						// .lastModified(new Date(file.lastModified()))
-						.build();
+				return Response.status(200).entity(contents).tag(etag).build();
 			} catch (IOException e) {
 				Map<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE, "Unable to load file");
@@ -612,6 +736,20 @@ public class ProjectResource {
 		}
 	}
 
+	/**
+	 * Returns the logo shown around an embedded insight, which is the same for
+	 * every project: the file in the images/embed folder that the EMBED_URL_LOGO
+	 * setting names. An unchanged logo answers 304 to a browser that sends its tag
+	 * back.
+	 *
+	 * @param coreRequest the JAX-RS request, used to compare the tag
+	 * @param request     the incoming HTTP request, with the user session
+	 * @param projectId   the project, which the user must be able to view
+	 * @param insightId   the embedded insight, which does not change the logo
+	 * @return 200 with the logo; 304 when it is unchanged; 400 when it cannot be
+	 *         read; 401 when the user cannot view the project; 404 when no logo is
+	 *         set or its file does not exist
+	 */
 	@GET
 	@Path("/embedLogo")
 	@Produces({ MediaType.TEXT_HTML, MediaType.APPLICATION_OCTET_STREAM })
@@ -643,20 +781,18 @@ public class ProjectResource {
 		String embedLogo = getEmbedLogo();
 		if (ProjectResource.noLogo) {
 			Map<String, String> errorMap = new HashMap<>();
-			errorMap.put("error", "no defualt logo");
+			errorMap.put("error", "no default logo");
 			return WebUtility.getResponse(errorMap, 404);
 		}
 
 		File file = new File(embedLogo);
 		if (file != null && file.exists()) {
 			try {
-				String contents = new String(Files.readAllBytes(Paths.get(file.getAbsolutePath())));
+				byte[] contents = Files.readAllBytes(file.toPath());
 
-				// want to cache this on browser if user has access
-				// CacheControl cc = new CacheControl();
-				// cc.setMaxAge(1);
-				// cc.setPrivate(true);
-				EntityTag etag = new EntityTag(Integer.toString(contents.hashCode()));
+				// The tag is the hash of the content, so a browser that sends it back gets
+				// 304 Not Modified until the file changes
+				EntityTag etag = new EntityTag(Integer.toString(Arrays.hashCode(contents)));
 				ResponseBuilder builder = coreRequest.evaluatePreconditions(etag);
 
 				// cached resource did not change
@@ -665,11 +801,7 @@ public class ProjectResource {
 				}
 
 				String mimeType = Files.probeContentType(file.toPath());
-				return Response.status(200).entity(contents).type(mimeType)
-						// .cacheControl(cc)
-						.tag(etag)
-						// .lastModified(new Date(file.lastModified()))
-						.build();
+				return Response.status(200).entity(contents).type(mimeType).tag(etag).build();
 			} catch (IOException e) {
 				Map<String, String> errorMap = new HashMap<>();
 				errorMap.put(Constants.ERROR_MESSAGE, "Unable to load file");
@@ -682,6 +814,12 @@ public class ProjectResource {
 		}
 	}
 
+	/**
+	 * Returns the path of the logo for embedded insights and records in
+	 * {@code noLogo} whether one is set.
+	 *
+	 * @return the path of the logo file, or NONE when no logo is set
+	 */
 	private static String getEmbedLogo() {
 		// The path is worked out on the first call and kept in static fields; an
 		// unset EMBED_URL_LOGO setting or NONE means there is no logo
@@ -744,9 +882,8 @@ public class ProjectResource {
 			MediaType.APPLICATION_OCTET_STREAM })
 	public Response downloadProjectImage(@Context final Request coreRequest, @Context HttpServletRequest request,
 			@PathParam("projectId") String projectId) {
-		// not required for containment. canAccessOrDiscoverableProject below resolves
-		// projectId against the PROJECT table on both the view and discoverable branch,
-		// so a traversal value is rejected before it reaches the image path
+		// canAccessOrDiscoverableProject below also looks the id up in the PROJECT
+		// table, so only the id of a known project reaches the image path
 		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
 		if (!WebUtility.isSafePathSegment(projectId)) {
 			Map<String, String> errorMap = new HashMap<>();
@@ -810,17 +947,30 @@ public class ProjectResource {
 	}
 
 	/**
-	 * Use to find the file for the image
-	 * 
-	 * @param projectId
-	 * @return
-	 * @throws Exception
+	 * Finds the project's image, with the stock image in its default theme when the
+	 * project has none of its own.
+	 *
+	 * @param projectId the project
+	 * @return the image file
+	 * @throws Exception when the image cannot be read from cloud storage or the
+	 *                   project cannot be opened
 	 */
 	protected File getProjectImageFile(String projectId) throws Exception {
 		return getProjectImageFile(projectId, null);
 	}
 
-	/** Preserves uploaded images and themes only the shared stock fallback. */
+	/**
+	 * Finds the project's image: on a cluster in cloud storage, otherwise in the
+	 * project's version folder. A project without an image of its own gets the
+	 * shared stock image in the theme; an uploaded image is the same in every
+	 * theme.
+	 *
+	 * @param projectId the project
+	 * @param theme     light or dark, or null for the default theme
+	 * @return the image file
+	 * @throws Exception when the image cannot be read from cloud storage or the
+	 *                   project cannot be opened
+	 */
 	protected File getProjectImageFile(String projectId, String theme) throws Exception {
 		if (ClusterUtil.IS_CLUSTER) {
 			return ClusterUtil.getEngineAndProjectImage(projectId, IEngine.CATALOG_TYPE.PROJECT, theme);
@@ -828,6 +978,9 @@ public class ProjectResource {
 		projectId = WebUtility.inputSanitizer(projectId);
 
 		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			throw new IllegalArgumentException("Project " + projectId + " could not be opened");
+		}
 		String projectName = project.getProjectName();
 		String fileLocation = EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT, projectId,
 				projectName);
@@ -839,6 +992,21 @@ public class ProjectResource {
 		return DefaultImageGeneratorUtil.getStockImageForPath(fileLocation + DIR_SEPARATOR + "image.png", theme);
 	}
 
+	/**
+	 * Downloads the image of a saved insight, or the one saved for a set of its
+	 * parameters. It comes from CouchDB when that is enabled, otherwise from the
+	 * project's version folder, with the stock image for an insight that has none.
+	 *
+	 * @param coreRequest the JAX-RS request, used to compare the tag
+	 * @param request     the incoming HTTP request, with the user session
+	 * @param projectId   the project of the insight
+	 * @param id          the id the insight is saved with
+	 * @param params      the parameters the image was saved for; missing, empty or
+	 *                    undefined for the insight's own image
+	 * @return 200 with the image; 304 when it is unchanged; 400 for an invalid
+	 *         project or insight id or a project that cannot be opened; 401 when
+	 *         the user cannot view the insight; 404 when no image can be sent
+	 */
 	@GET
 	@Path("/insightImage/download")
 	@Produces({ "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
@@ -847,10 +1015,9 @@ public class ProjectResource {
 			@PathParam("projectId") String projectId, @QueryParam("rdbmsId") String id,
 			@QueryParam("params") String params) {
 
-		// not required for containment. canAccessInsight below resolves projectId and
-		// id together against the INSIGHT table, so a traversal value in either is
-		// rejected before it reaches the image path. params has no such backing check
-		// and is contained by resolveWithin further down
+		// canAccessInsight below also looks both ids up together in the INSIGHT table,
+		// so only the ids of a known insight reach the image path. resolveWithin in
+		// getInsightImageFile keeps params inside the version folder
 		projectId = WebUtility.safePathSegment(WebUtility.inputSanitizer(projectId));
 		id = WebUtility.safePathSegment(WebUtility.inputSanitizer(id));
 		params = WebUtility.inputSanitizer(params);
@@ -860,7 +1027,6 @@ public class ProjectResource {
 			return WebUtility.getResponse(errorMap, 400);
 		}
 
-		String sessionId = null;
 		User user = null;
 		try {
 			user = ResourceUtility.getUser(request);
@@ -877,8 +1043,6 @@ public class ProjectResource {
 			return WebUtility.getResponse(errorMap, 401);
 		}
 
-		sessionId = request.getSession(false).getId();
-
 		// CouchDB serves the image when it is on; a CouchDB failure is logged and
 		// the image is looked for on disk instead
 		if (CouchUtil.COUCH_ENABLED) {
@@ -893,15 +1057,13 @@ public class ProjectResource {
 			}
 		}
 
-		File exportFile = getInsightImageFile(projectId, id, WebUtility.inputSanitizer(request.getHeader("Referer")),
-				params, sessionId);
+		IProject project = Utility.getProject(projectId);
+		if (project == null) {
+			return couldNotOpenProject(projectId);
+		}
+		File exportFile = getInsightImageFile(project, projectId, id, params);
 		if (exportFile != null && exportFile.exists()) {
 			String exportName = projectId + "_Image." + FilenameUtils.getExtension(exportFile.getAbsolutePath());
-			// want to cache this on browser if user has access
-			// CacheControl cc = new CacheControl();
-			// cc.setMaxAge(86400);
-			// cc.setPrivate(true);
-			// cc.setMustRevalidate(true);
 			EntityTag etag = new EntityTag("image-v2-" + exportFile.lastModified());
 			ResponseBuilder builder = coreRequest.evaluatePreconditions(etag);
 
@@ -921,14 +1083,18 @@ public class ProjectResource {
 	}
 
 	/**
-	 * Use to find the file for the image
-	 * 
-	 * @param app
-	 * @return
+	 * Finds the image of an insight in the project's version folder: the one saved
+	 * for the given parameters, or the insight's own when there are none.
+	 *
+	 * @param project   the project of the insight
+	 * @param projectId the id of that project
+	 * @param id        the id the insight is saved with
+	 * @param params    the parameters the image was saved for; null, empty or
+	 *                  undefined for the insight's own image
+	 * @return the image file, the stock image when the insight has none, or null
+	 *         when the path is not one inside the version folder
 	 */
-	private File getInsightImageFile(String projectId, String id, String feUrl, String params, String sessionId) {
-		File f = null;
-		IProject project = Utility.getProject(projectId);
+	private File getInsightImageFile(IProject project, String projectId, String id, String params) {
 		String projectName = project.getProjectName();
 
 		String versionFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
@@ -949,41 +1115,12 @@ public class ProjectResource {
 		} catch (IOException | IllegalArgumentException | SecurityException e) {
 			return null;
 		}
-		f = findImageFile(fileLocation);
-
+		File f = findImageFile(fileLocation);
 		if (f != null && f.exists()) {
 			return f;
-		} else {
-			// try making the image
-			// JK! this is super annoying when running a bunch of
-			// insights at the same time which is what happens
-			// currently on the app home page
-			// if (!ClusterUtil.IS_CLUSTER) {
-			// if(feUrl != null) {
-			// try {
-			// ImageCaptureReactor.runImageCapture(feUrl, appId, id, params, sessionId);
-			// }
-			// catch(Exception | NoSuchMethodError er) {
-			// //Image Capture will not run. No image exists nor will be made. The exception
-			// kills the rest.
-			// // return stock image
-			// er.printStackTrace();
-			// f = AbstractSecurityUtils.getStockImage(appId, id);
-			// return f;
-			// }
-			// }
-			// }
-			// the image capture ran
-			// let us try to see if there is a file now...
-			f = findImageFile(fileLocation);
-			if (f != null && f.exists()) {
-				return f;
-			} else {
-				// return stock image
-				f = AbstractSecurityUtils.getStockImage(projectId, id);
-				return f;
-			}
 		}
+		// return stock image
+		return AbstractSecurityUtils.getStockImage(projectId, id);
 	}
 
 	/////////////////////////////////////////////////////////////////
@@ -993,10 +1130,12 @@ public class ProjectResource {
 	 */
 
 	/**
-	 * Find an image in the directory
-	 * 
-	 * @param baseDir
-	 * @return
+	 * Finds an image in a folder: a file named image with the extension png, jpeg,
+	 * jpg, gif or svg.
+	 *
+	 * @param baseDir the folder to look in
+	 * @return the image file, or null when the folder is null, does not exist or
+	 *         has no image
 	 */
 	private File findImageFile(String baseDir) {
 		if (baseDir == null) {
@@ -1110,33 +1249,10 @@ public class ProjectResource {
 			// what was passed in since it is the true rdbms values
 			sql = tryReplacements(sql, insightId);
 
-			// OpenInsight runs as a pixel through NameServer, in a new insight, and
-			// the id of the insight it opened is read from the pixel's output
-			NameServer server = resourceContext.getResource(NameServer.class);
-			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
-			Map<String, String> paramMap = new HashMap<String, String>();
-
-			String pixel = "META | OpenInsight(project=[\"" + projectId + "\"], id=[\"" + insightId
-					+ "\"], additionalPixels=[\"ReadInsightTheme();\"]);";
-			paramMap.put("insightId", "new");
-			paramMap.put("expression", pixel);
-			requestWrapper.setParameters(paramMap);
-			classLogger.info("Executing open insight - jdbc");
-			Response resp = server.runPixelSync(requestWrapper);
-			classLogger.info("Done executing open insight - jdbc");
-
-			StreamingOutput utility = (StreamingOutput) resp.getEntity();
-			try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-				utility.write(output);
-				String s = new String(output.toByteArray());
-				JSONObject obj = new JSONObject(s);
-				classLogger.info("Done flushing open insight data to JSON");
-				insightId = obj.getJSONArray("pixelReturn").getJSONObject(0).getJSONObject("output")
-						.getJSONObject("insightData").getString("insightID");
-			} catch (WebApplicationException | IOException e) {
-				classLogger.error(
-						"Failed to process OpenInsight response for JDBC output for project {} and insight {}",
-						projectId, insightId, e);
+			try {
+				insightId = openSavedInsight(projectId, insightId, request, resourceContext);
+			} catch (IllegalArgumentException e) {
+				return WebUtility.getBinarySO(e.getMessage());
 			}
 		}
 		// now we have the insight id.. execute
@@ -1164,19 +1280,72 @@ public class ProjectResource {
 
 			return WebUtility.getBinarySO(output);
 		} catch (Exception e) {
-			classLogger.error("Failed to run the SQL for JDBC output for project {} and insight {}", projectId,
-					insightId, e);
+			classLogger.error("Failed to run the SQL for JDBC output for project {} and insight {}",
+					Utility.cleanLogString(projectId), Utility.cleanLogString(insightId), e);
 			return WebUtility.getBinarySO("Unable to generate output from sql: " + sql);
 		}
 	}
 
 	/**
-	 * Try many permutations of cleanup
-	 * 
-	 * @param s
-	 * @return
+	 * Opens a saved insight in a new insight for a jdbc endpoint. OpenInsight runs
+	 * as a pixel through NameServer, and the id of the insight it opened is read
+	 * from the pixel's output.
+	 *
+	 * @param projectId       the project of the insight
+	 * @param insightId       the id the insight is saved with
+	 * @param request         the request, whose user opens the insight
+	 * @param resourceContext where NameServer is read from
+	 * @return the id of the open insight
+	 * @throws IllegalArgumentException when the insight cannot be opened, with the
+	 *                                  reason the pixel gives
+	 */
+	private String openSavedInsight(String projectId, String insightId, HttpServletRequest request,
+			ResourceContext resourceContext) {
+		NameServer server = resourceContext.getResource(NameServer.class);
+		OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
+		Map<String, String> paramMap = new HashMap<>();
+
+		String pixel = "META | OpenInsight(project=[" + PixelUtility.toPixelJson(projectId) + "], id=["
+				+ PixelUtility.toPixelJson(insightId) + "], additionalPixels=[\"ReadInsightTheme();\"]);";
+		paramMap.put("insightId", "new");
+		paramMap.put("expression", pixel);
+		requestWrapper.setParameters(paramMap);
+		classLogger.info("Executing open insight - jdbc");
+		Response resp = server.runPixelSync(requestWrapper);
+		classLogger.info("Done executing open insight - jdbc");
+
+		StreamingOutput utility = (StreamingOutput) resp.getEntity();
+		try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+			utility.write(output);
+			String s = new String(output.toByteArray());
+			JSONObject pixelReturn = new JSONObject(s).getJSONArray("pixelReturn").getJSONObject(0);
+			classLogger.info("Done flushing open insight data to JSON");
+			JSONObject opened = pixelReturn.optJSONObject("output");
+			if (opened == null) {
+				// the output of a pixel that fails is its message
+				throw new IllegalArgumentException("Unable to open the insight: " + pixelReturn.opt("output"));
+			}
+			return opened.getJSONObject("insightData").getString("insightID");
+		} catch (WebApplicationException | IOException | JSONException e) {
+			classLogger.error("Failed to process OpenInsight response for a jdbc call for project {} and insight {}",
+					Utility.cleanLogString(projectId), Utility.cleanLogString(insightId), e);
+			throw new IllegalArgumentException("Unable to open the insight", e);
+		}
+	}
+
+	/**
+	 * Removes an id used as a table prefix from the SQL, in the forms a client may
+	 * write it.
+	 *
+	 * @param str  the SQL
+	 * @param find the id of a project or insight, or null for an insight that was
+	 *             never saved
+	 * @return the SQL without the prefix, or as it was when it has none
 	 */
 	private String tryReplacements(String str, String find) {
+		if (find == null) {
+			return str;
+		}
 		// Strips every copy of the first of these prefixes found in the SQL, each
 		// followed by a dot: the id, the id with dashes as underscores, either one
 		// in double quotes, or the underscore form in escaped double quotes
@@ -1272,31 +1441,10 @@ public class ProjectResource {
 		// call, and the new id replaces the one sent; without one, the insight is
 		// one already open, found in the insight store by its id
 		if (!projectId.equalsIgnoreCase("session")) {
-			NameServer server = resourceContext.getResource(NameServer.class);
-			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
-			Map<String, String> paramMap = new HashMap<String, String>();
-
-			String pixel = "META | OpenInsight(project=[\"" + projectId + "\"], id=[\"" + insightId
-					+ "\"], additionalPixels=[\"ReadInsightTheme();\"]);";
-			paramMap.put("insightId", "new");
-			paramMap.put("expression", pixel);
-			requestWrapper.setParameters(paramMap);
-			classLogger.info("Executing open insight - jdbc_json");
-			Response resp = server.runPixelSync(requestWrapper);
-			classLogger.info("Done executing open insight - jdbc_json");
-
-			StreamingOutput utility = (StreamingOutput) resp.getEntity();
-			try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-				utility.write(output);
-				String s = new String(output.toByteArray());
-				JSONObject obj = new JSONObject(s);
-				classLogger.info("Done flushing open insight data to JSON");
-				insightId = obj.getJSONArray("pixelReturn").getJSONObject(0).getJSONObject("output")
-						.getJSONObject("insightData").getString("insightID");
-			} catch (WebApplicationException | IOException e) {
-				classLogger.error(
-						"Failed to process OpenInsight response for JDBC JSON output for project {} and insight {}",
-						projectId, insightId, e);
+			try {
+				insightId = openSavedInsight(projectId, insightId, request, resourceContext);
+			} catch (IllegalArgumentException e) {
+				return WebUtility.getSO(e.getMessage());
 			}
 		}
 		Insight insight = ResourceUtility.getCallerInsight(insightId,
@@ -1321,8 +1469,8 @@ public class ProjectResource {
 			}
 			return WebUtility.getSO(output);
 		} catch (Exception e) {
-			classLogger.error("Failed to run the SQL for JDBC JSON output for project {} and insight {}", projectId,
-					insightId, e);
+			classLogger.error("Failed to run the SQL for JDBC JSON output for project {} and insight {}",
+					Utility.cleanLogString(projectId), Utility.cleanLogString(insightId), e);
 			return WebUtility.getSO("Unable to generate output from sql: " + sql);
 		}
 	}
@@ -1403,31 +1551,10 @@ public class ProjectResource {
 		// With a project id the saved insight is opened in a new insight on every
 		// call, as in runJdbcSqlAsJson
 		if (!projectId.equalsIgnoreCase("session")) {
-			NameServer server = resourceContext.getResource(NameServer.class);
-			OverrideParametersServletRequest requestWrapper = new OverrideParametersServletRequest(request);
-			Map<String, String> paramMap = new HashMap<String, String>();
-
-			String pixel = "META | OpenInsight(project=[\"" + projectId + "\"], id=[\"" + insightId
-					+ "\"], additionalPixels=[\"ReadInsightTheme();\"]);";
-			paramMap.put("insightId", "new");
-			paramMap.put("expression", pixel);
-			requestWrapper.setParameters(paramMap);
-			classLogger.info("Executing open insight - jdbc_csv");
-			Response resp = server.runPixelSync(requestWrapper);
-			classLogger.info("Done executing open insight - jdbc_csv");
-
-			StreamingOutput utility = (StreamingOutput) resp.getEntity();
-			try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-				utility.write(output);
-				String s = new String(output.toByteArray());
-				JSONObject obj = new JSONObject(s);
-				classLogger.info("Done flushing open insight data to JSON");
-				insightId = obj.getJSONArray("pixelReturn").getJSONObject(0).getJSONObject("output")
-						.getJSONObject("insightData").getString("insightID");
-			} catch (WebApplicationException | IOException e) {
-				classLogger.error(
-						"Failed to process OpenInsight response for JDBC CSV output for project {} and insight {}",
-						projectId, insightId, e);
+			try {
+				insightId = openSavedInsight(projectId, insightId, request, resourceContext);
+			} catch (IllegalArgumentException e) {
+				return WebUtility.getSO(e.getMessage());
 			}
 		}
 
@@ -1459,8 +1586,8 @@ public class ProjectResource {
 			return WebUtility.getSOFile(csvPath.toString());
 
 		} catch (Exception e) {
-			classLogger.error("Failed to run the SQL for JDBC CSV output for project {} and insight {}", projectId,
-					insightId, e);
+			classLogger.error("Failed to run the SQL for JDBC CSV output for project {} and insight {}",
+					Utility.cleanLogString(projectId), Utility.cleanLogString(insightId), e);
 			return WebUtility.getSO("Unable to generate output from sql: " + sql);
 		}
 	}

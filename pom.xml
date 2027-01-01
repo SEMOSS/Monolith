@@ -34,11 +34,16 @@
 		<!-- Monolith's version and the Semoss version it builds against and imports as a BOM.
 		     Keep equal to vars.VERSION-SNAPSHOT: dependency scanners read this committed value,
 		     and the dev workflow fails when the two differ. CI passes -Dci.version on every
-		     Maven call; the local-semoss profile sets 0.0.1-SNAPSHOT on machines with a local
-		     Semoss install. -->
+		     Maven call, except for a pull request from a fork, which builds with this value.
+		     The local-semoss profile sets 0.0.1-SNAPSHOT on machines with a local Semoss
+		     install. -->
 		<ci.version>6.1.0-SNAPSHOT</ci.version>
 		<project.build.sourceEncoding>cp1252</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>cp1252</project.reporting.outputEncoding>
+		<!-- How many processes run the test classes at the same time: one for every two
+		     cores, and at least one. -DforkCount=1 on the command line runs them all in
+		     one process. -->
+		<forkCount>0.5C</forkCount>
 		<!-- Shared by the dev and deploy profiles, which configure the same plugin. Stay on
 		     3.4.x: 3.5 also applies the deploy profile's packagingExcludes to the exploded
 		     webapp, which leaves the WEB-INF/lib the libraries tarballs read empty. -->
@@ -68,7 +73,7 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-project-info-reports-plugin</artifactId>
-				<version>3.4.5</version>
+				<version>3.9.0</version>
 				<reportSets>
 					<reportSet>
 						<reports>
@@ -128,6 +133,12 @@
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>3.7.0</version>
+				<configuration>
+					<!-- Surefire turns Java assertions on for every class. With them on, RDF4J copies and
+					     compares the plan of each query after every optimizer. -da turns off the
+					     assertions of RDF4J alone; its three dots cover every package below it. -->
+					<argLine>-da:org.eclipse.rdf4j...</argLine>
+				</configuration>
 			</plugin>
 			<plugin>
 				<groupId>com.mycila</groupId>
@@ -169,7 +180,7 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-enforcer-plugin</artifactId>
-				<version>3.7.0</version>
+				<version>3.8.0</version>
 				<executions>
 					<execution>
 						<id>no-duplicate-declared-dependencies</id>
@@ -253,9 +264,8 @@
 	</build>
 	<profiles>
 		<!-- Active on machines where Semoss was built with mvn install, so local builds use
-		     that install and produce monolith-0.0.1-SNAPSHOT for the Semoss script_dev tools.
-		     A file outside the repository activates it, so dependency scanners and CI runners
-		     never do. -->
+		     that install and produce monolith-0.0.1-SNAPSHOT. A file outside the repository
+		     activates it, so dependency scanners and CI runners never do. -->
 		<profile>
 			<id>local-semoss</id>
 			<activation>
@@ -398,7 +408,7 @@
 					<plugin>
 						<groupId>org.sonatype.central</groupId>
 						<artifactId>central-publishing-maven-plugin</artifactId>
-						<version>0.8.0</version>
+						<version>0.12.0</version>
 						<extensions>true</extensions>
 						<configuration>
 							<publishingServerId>central</publishingServerId>
@@ -506,15 +516,6 @@
 			<groupId>org.semoss</groupId>
 			<artifactId>semoss</artifactId>
 			<version>${ci.version}</version>
-			<exclusions>
-				<!-- maven-core brings Guice 5 as its "classes" jar, which holds the same
-				     classes as the Guice 7 the SAML library needs. Semoss runs Maven only
-				     through maven-invoker, as a separate process. -->
-				<exclusion>
-					<groupId>com.google.inject</groupId>
-					<artifactId>guice</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<!-- https://mvnrepository.com/artifact/org.apache.tomcat/tomcat-catalina -->
 		<!-- this is the primary tomcat specific jar -->
@@ -537,7 +538,7 @@
 		<dependency>
 		    <groupId>org.a2aproject.sdk</groupId>
 		    <artifactId>a2a-java-sdk-spec</artifactId>
-		    <version>1.5.1.Final</version>
+		    <version>1.6.0.Final</version>
 		    <exclusions>
 		    	<exclusion>
 		    		<groupId>org.slf4j</groupId>

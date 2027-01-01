@@ -241,17 +241,6 @@ public class ServerConfigurationResource {
 			}
 		}
 
-		// shared file path
-		String sharedFilePath = Utility.getDIHelperProperty(Constants.SHARED_FILE_PATH);
-		if (sharedFilePath != null && !sharedFilePath.isEmpty()) {
-			try {
-				loadConfig.put("fileSharedPath", sharedFilePath);
-			} catch (Exception e) {
-				classLogger.error("Failed to set 'fileSharedPath' config from {}='{}'", Constants.SHARED_FILE_PATH,
-						sharedFilePath, e);
-			}
-		}
-
 		// version of the application
 		try {
 			Map<String, String> versionMap = VersionReactor.getVersionMap(false);

@@ -50,6 +50,7 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
@@ -454,6 +455,12 @@ public final class WebUtility {
 	 * Ensure no CRLF injection into responses for malicious attacks. Replaces
 	 * newline, carriage-return, tab, and their URL-encoded forms with underscores,
 	 * then HTML-encodes the result.
+	 * <p>
+	 * This is a deliberate copy of {@link Utility#cleanHttpResponse(String)}. Code
+	 * scanners read this repository without the source of Semoss, so they cannot
+	 * see that a call to {@code Utility} cleans the value, and report every
+	 * response that uses it. Keep the logic here instead of calling
+	 * {@code Utility}, and change both methods together.
 	 *
 	 * @param message the candidate response string
 	 * @return the cleaned string, or {@code null} if {@code message} is null
@@ -462,11 +469,8 @@ public final class WebUtility {
 		if (message == null) {
 			return message;
 		}
-		message = message.replace('\n', '_').replace("%0d", "_").replace('\r', '_').replace("%0a", "_")
-				.replace('\t', '_').replace("%09", "_");
-
-		message = Encode.forHtml(message);
-		return message;
+		String cleaned = message.replace('\n', '_').replace('\r', '_').replace('\t', '_').replaceAll("%0[aAdD9]", "_");
+		return Encode.forHtml(cleaned);
 	}
 
 	/**
@@ -874,13 +878,17 @@ public final class WebUtility {
 	 * has no Referer (curl, scheduled jobs, server-to-server) - the downstream
 	 * {@link prerna.om.Insight} just won't have a click-through URL in those cases.
 	 * <p>
+	 * The caller writes the header, and a browser on the server opens the address
+	 * to take pictures for exports. A value that is not a web address, such as one
+	 * of a file on the server, is therefore ignored.
+	 * <p>
 	 * Used to seed {@link prerna.om.Insight#setBaseURL(String)} so that the
 	 * export-to-Excel/PPT reactors can embed click-through links back to the
 	 * insight.
 	 *
 	 * @param request the incoming HTTP request
 	 * @return the SPA base URL ending in {@code #!/}, or {@code null} if the
-	 *         request is null or has no {@code Referer} header
+	 *         request is null or has no {@code Referer} header with a web address
 	 */
 	public static String getRefererURL(HttpServletRequest request) {
 		if (request == null) {
@@ -888,6 +896,11 @@ public final class WebUtility {
 		}
 		String referer = request.getHeader("referer");
 		if (referer == null || referer.isEmpty()) {
+			return null;
+		}
+		String address = referer.toLowerCase(Locale.ROOT);
+		if (!address.startsWith("http://") && !address.startsWith("https://")) {
+			classLogger.warn("Ignored a Referer header that is not a web address: {}", Utility.cleanLogString(referer));
 			return null;
 		}
 		// http://localhost:8080/semoss-ui/packages/client/dist/ -> .../dist/#!/
