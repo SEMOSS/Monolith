@@ -62,6 +62,7 @@ import jakarta.servlet.http.HttpSession;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityUpdateUtils;
 import prerna.ds.util.RdbmsQueryBuilder;
 import prerna.engine.api.IRDBMSEngine;
@@ -70,6 +71,7 @@ import prerna.forms.FormBuilder;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.semoss.web.services.local.UserResource;
 import prerna.util.Constants;
+import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.web.conf.util.CACTrackingUtil;
 import prerna.web.conf.util.UserFileLogUtil;
@@ -379,7 +381,7 @@ public class CACFilter implements Filter {
 		String cleanNewId = RdbmsQueryBuilder.escapeForSQLStatement(newId);
 		{
 			// security update block
-			IRDBMSEngine securityDb = (IRDBMSEngine) Utility.getDatabase(Constants.SECURITY_DB);
+			IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 
 			// Only the CAC login under the old id moves, not another login type with
 			// the same id
@@ -432,7 +434,11 @@ public class CACFilter implements Filter {
 		}
 
 		{
-			IRDBMSEngine formEngine = (IRDBMSEngine) Utility.getDatabase(FormBuilder.FORM_BUILDER_ENGINE_NAME);
+			// the form builder database is optional; asking for one that is not registered makes cluster mode
+			// try to pull it from cloud storage, and that failure would turn every first card login into a 500
+			IRDBMSEngine formEngine = SecurityEngineUtils.engineExists(FormBuilder.FORM_BUILDER_ENGINE_NAME)
+					? (IRDBMSEngine) Utility.getDatabase(FormBuilder.FORM_BUILDER_ENGINE_NAME)
+					: null;
 			if (formEngine != null) {
 				// let us not try to run this multiple times...
 				String requireUpdateQuery = "SELECT * FROM FORMS_USER_ACCESS WHERE USER_ID='" + cleanOldId + "'";
