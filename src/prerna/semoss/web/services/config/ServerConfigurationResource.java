@@ -150,6 +150,7 @@ public class ServerConfigurationResource {
 		loadConfig.put("adminOnlyProjectSetDiscoverable",
 				CatalogAdminSettings.adminOnly(Resource.PROJECT, Operation.SET_DISCOVERABLE));
 		loadConfig.put("adminOnlyProjectExternalMcp", CatalogAdminSettings.adminOnlyExternalMcp());
+		loadConfig.put("adminOnlyWorkspaceExternalAgent", CatalogAdminSettings.adminOnlyExternalAgent());
 		loadConfig.put("adminOnlyWorkspaceAdd", CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.ADD));
 		loadConfig.put("adminOnlyWorkspaceDelete",
 				CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.DELETE));
