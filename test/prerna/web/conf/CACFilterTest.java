@@ -31,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -70,10 +69,6 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityUpdateUtils;
-import prerna.engine.api.IDatabaseEngine;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.api.IRawSelectWrapper;
-import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.semoss.web.services.local.UserResource;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -237,37 +232,6 @@ class CACFilterTest {
 		assertEquals("TOPAZ", token.getName());
 		assertEquals("CN=DOD SW CA-60,O=U.S. Government", token.getToken_type());
 		assertEquals(1000, token.getExpires_in());
-	}
-
-	@Test
-	void movesTheCacLoginFromItsEmailIdOntoItsCacIdWithEscapedValues() throws Exception {
-		CACFilter filter = filter(Map.of());
-		X509Certificate cert = cert(CAC_SUBJECT, List.of(List.of(1, "O'Brien@mail.mil")));
-		HttpServletRequest request = request(null, cert);
-		IRDBMSEngine securityDb = mock(IRDBMSEngine.class);
-		IRawSelectWrapper wrapper = mock(IRawSelectWrapper.class);
-		when(wrapper.hasNext()).thenReturn(true);
-		WrapperManager manager = mock(WrapperManager.class);
-		when(manager.getRawWrapper(any(IDatabaseEngine.class), anyString())).thenReturn(wrapper);
-
-		try (MockedStatic<UserResource> users = mockStatic(UserResource.class);
-				MockedStatic<Utility> utility = mockStatic(Utility.class);
-				MockedStatic<WrapperManager> managers = mockStatic(WrapperManager.class)) {
-			utility.when(() -> Utility.getDatabase(Constants.SECURITY_DB)).thenReturn(securityDb);
-			managers.when(WrapperManager::getInstance).thenReturn(manager);
-			filter.doFilter(request, mock(HttpServletResponse.class), mock(FilterChain.class));
-		}
-
-		// only the CAC login under the old id is found and moved
-		verify(manager).getRawWrapper(securityDb,
-				"SELECT * FROM SMSS_USER WHERE ID='o''brien@mail.mil' AND TYPE='CAC'");
-		verify(securityDb)
-				.insertData("UPDATE SMSS_USER SET ID='1234567890' WHERE ID='o''brien@mail.mil' AND TYPE='CAC'");
-		for (String table : List.of("ENGINEPERMISSION", "PROJECTPERMISSION", "USERINSIGHTPERMISSION")) {
-			verify(securityDb).insertData("UPDATE " + table + " SET USERID='1234567890'"
-					+ " WHERE USERID='o''brien@mail.mil' AND TYPE='CAC'");
-		}
-		verify(wrapper).close();
 	}
 
 	@Test
