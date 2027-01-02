@@ -446,7 +446,8 @@ public class EngineRouteResource {
 	 * opened with the new file, the old one is put back.
 	 *
 	 * @param user           the user who saves. Only an admin can have the engine
-	 *                       open another file outside its folder
+	 *                       run code when it connects, or use other files of the
+	 *                       server
 	 * @param adminUtils     the admin access of the user, or null for a call that
 	 *                       is not one of an admin
 	 * @param engineId       the engine
@@ -507,7 +508,11 @@ public class EngineRouteResource {
 						currentSmssProperties, currentSecrets);
 				Properties newProp = new CaseInsensitiveProperties(
 						Utility.loadPropertiesString(unconcealedNewSmssContent));
-				SmssFileSettingsGuard.requireUserCanSave(user, engine, newProp);
+				// the engine opens with the settings in its file and the new values on top,
+				// so a setting that only the file holds is checked too
+				Properties opensWith = new CaseInsensitiveProperties(Utility.loadProperties(currentSmssFile));
+				opensWith.putAll(newProp);
+				SmssFileSettingsGuard.requireUserCanSave(user, engine, opensWith);
 
 				secretStore.writeEngineSecrets(engine.getCatalogType(), engine.getEngineId(), engine.getEngineName(),
 						newProp.stringPropertyNames().stream().collect(Collectors.toMap(key -> key, newProp::get)));

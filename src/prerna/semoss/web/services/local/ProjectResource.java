@@ -307,8 +307,7 @@ public class ProjectResource {
 	 * caller of this method holds the lock of the project. When the project cannot
 	 * be opened with the new file, the old one is put back.
 	 *
-	 * @param user           the user who saves. Only an admin can have the project
-	 *                       open another file outside its folder
+	 * @param user           the user who saves
 	 * @param adminUtils     the admin access of the user, or null for a call that
 	 *                       is not one of an admin
 	 * @param projectId      the project

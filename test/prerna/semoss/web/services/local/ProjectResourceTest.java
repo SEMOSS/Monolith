@@ -399,7 +399,7 @@ class ProjectResourceTest {
 			assertBody(
 					new ProjectResource()
 							.updateSmssFile(smssRequest(CURRENT_SMSS + "RDBMS_INSIGHTS\tdb/security/database\n"), "p1"),
-					400, "Only an admin can have a project open a file outside its own folder");
+					400, "A project can only open files in its own folder");
 			assertEquals(CURRENT_SMSS, Files.readString(smss));
 			verify(project, never()).close();
 		}
