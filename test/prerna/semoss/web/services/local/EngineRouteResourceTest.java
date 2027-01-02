@@ -559,16 +559,44 @@ class EngineRouteResourceTest {
 			Path smss = this.tempDir.resolve("db1.smss");
 			IEngine engine = engineWithSmss(smss);
 			s.utilityValues.put("getEngine", engine);
+			s.utilityValues.put("getBaseFolder", this.tempDir.toString());
 			String updated = CURRENT_SMSS + "RDF_FILE_PATH\t/data/other.rdf\n";
+			String otherDatabase = CURRENT_SMSS + "RDBMS_TYPE\tH2_DB\nCONNECTION_URL\tjdbc:h2:/data/other\n";
 
 			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1"), 400,
-					"Only an admin can have an engine open a file outside its own folder");
+					"An engine can only open files in its own folder");
+			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(otherDatabase), "db1"), 400,
+					"An engine can only open files in its own folder");
 			assertEquals(CURRENT_SMSS, Files.readString(smss));
 
 			ISecrets store = mock(ISecrets.class);
 			s.secrets.when(SecretsFactory::getSecretConnector).thenReturn(store);
 			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(updated), "db1"), 400,
-					"Only an admin can have an engine open a file outside its own folder");
+					"An engine can only open files in its own folder");
+			verify(store, never()).writeEngineSecrets(any(), any(), any(), any());
+			verify(engine, never()).close();
+		}
+	}
+
+	@Test
+	void checksNewValuesForTheSecretStoreTogetherWithTheSettingsInTheFile() throws Exception {
+		try (Statics s = new Statics()) {
+			s.security.when(() -> SecurityEngineUtils.userIsOwner(this.user, "db1")).thenReturn(true);
+			s.engines.when(() -> EngineUtility.getSpecificEngineBaseFolder(any(), any(), any()))
+					.thenReturn(this.tempDir.resolve("Sales__db1").toString());
+			Path smss = this.tempDir.resolve("db1.smss");
+			IEngine engine = engineWithSmss(smss);
+			Files.writeString(smss, CURRENT_SMSS + "RDBMS_TYPE\tH2_DB\n");
+			s.utilityValues.put("getEngine", engine);
+			s.utilityValues.put("getBaseFolder", this.tempDir.toString());
+			ISecrets store = mock(ISecrets.class);
+			s.secrets.when(SecretsFactory::getSecretConnector).thenReturn(store);
+			// the type of database is left out, and the engine still reads it from the file
+			String otherDatabase = CURRENT_SMSS + "CONNECTION_URL\tjdbc:h2:/data/other\n";
+
+			assertBody(new EngineRouteResource().updateSmssFile(smssRequest(otherDatabase), "db1"), 400,
+					"these settings cannot be saved: CONNECTION_URL");
+
 			verify(store, never()).writeEngineSecrets(any(), any(), any(), any());
 			verify(engine, never()).close();
 		}
