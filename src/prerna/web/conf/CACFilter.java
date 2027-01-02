@@ -30,7 +30,6 @@ package prerna.web.conf;
 import java.io.IOException;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
-import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -63,11 +62,6 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityUpdateUtils;
-import prerna.ds.util.RdbmsQueryBuilder;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.api.IRawSelectWrapper;
-import prerna.forms.FormBuilder;
-import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.semoss.web.services.local.UserResource;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -204,10 +198,7 @@ public class CACFilter implements Filter {
 							}
 
 							if (email != null) {
-								// lower case the email
-								// and try to update it in all the different locations
 								email = email.toLowerCase();
-								updateCacUsersStorage(email, cacId);
 							}
 							token.setId(cacId);
 							token.setEmail(email);
@@ -365,138 +356,6 @@ public class CACFilter implements Filter {
 					tracker = CACTrackingUtil.getInstance(countDatabaseId);
 				} catch (Exception e) {
 					classLogger.info(e.getMessage());
-				}
-			}
-		}
-	}
-
-	/**
-	 * We only have this because we need to update the way we store these users
-	 */
-	@Deprecated
-	private void updateCacUsersStorage(String previousId, String newId) {
-		String cleanOldId = RdbmsQueryBuilder.escapeForSQLStatement(previousId);
-		String cleanNewId = RdbmsQueryBuilder.escapeForSQLStatement(newId);
-		{
-			// security update block
-			IRDBMSEngine securityDb = (IRDBMSEngine) Utility.getDatabase(Constants.SECURITY_DB);
-
-			// Only the CAC login under the old id moves, not another login type with
-			// the same id
-			String cacType = AuthProvider.CAC.getLabel();
-			// let us not try to run this multiple times...
-			String requireUpdateQuery = "SELECT * FROM SMSS_USER WHERE ID='" + cleanOldId + "' AND TYPE='" + cacType
-					+ "'";
-			IRawSelectWrapper wrapper = null;
-			try {
-				wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, requireUpdateQuery);
-				// if we have next
-				// that means we need to update
-				// from id to email
-				if (wrapper.hasNext()) {
-					// need to update all the places the user id is used
-					String updateQuery = "UPDATE SMSS_USER SET ID='" + cleanNewId + "' WHERE ID='" + cleanOldId
-							+ "' AND TYPE='" + cacType + "'";
-					try {
-						securityDb.insertData(updateQuery);
-					} catch (SQLException e) {
-						classLogger.error("Failed to update the user id in SMSS_USER in the security database", e);
-					}
-
-					// The CAC login's grants move to the new id
-					for (String permissionTable : List.of("ENGINEPERMISSION", "PROJECTPERMISSION",
-							"USERINSIGHTPERMISSION")) {
-						updateQuery = "UPDATE " + permissionTable + " SET USERID='" + cleanNewId + "' WHERE USERID='"
-								+ cleanOldId + "' AND TYPE='" + cacType + "'";
-						try {
-							securityDb.insertData(updateQuery);
-						} catch (SQLException e) {
-							classLogger.error("Failed to update the user id in {} in the security database",
-									permissionTable, e);
-						}
-					}
-				}
-			} catch (Exception e1) {
-				classLogger.error(
-						"Failed to migrate the user id from the old CAC id to the new id in the security database", e1);
-			} finally {
-				if (wrapper != null) {
-					try {
-						wrapper.close();
-					} catch (IOException e) {
-						classLogger.error(
-								"Failed to close the result wrapper for the security database user lookup query", e);
-					}
-				}
-			}
-		}
-
-		{
-			IRDBMSEngine formEngine = (IRDBMSEngine) Utility.getDatabase(FormBuilder.FORM_BUILDER_ENGINE_NAME);
-			if (formEngine != null) {
-				// let us not try to run this multiple times...
-				String requireUpdateQuery = "SELECT * FROM FORMS_USER_ACCESS WHERE USER_ID='" + cleanOldId + "'";
-				IRawSelectWrapper wrapper = null;
-				try {
-					wrapper = WrapperManager.getInstance().getRawWrapper(formEngine, requireUpdateQuery);
-					// if we have next
-					// that means we need to update
-					// from id to email
-					if (wrapper.hasNext()) {
-
-						// form builder update block
-						// only checks the column exists; TYPE_NAME was removed in H2 2.x
-						String emailColumnExists = "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'FORMS_USER_ACCESS' AND COLUMN_NAME='EMAIL'";
-						IRawSelectWrapper requireFormUpdateWrapper = null;
-						try {
-							requireFormUpdateWrapper = WrapperManager.getInstance().getRawWrapper(formEngine,
-									emailColumnExists);
-							if (!requireFormUpdateWrapper.hasNext()) {
-								formEngine.insertData(
-										"ALTER TABLE FORMS_USER_ACCESS ADD COLUMN IF NOT EXISTS EMAIL VARCHAR(200);");
-								formEngine.insertData("UPDATE FORMS_USER_ACCESS SET EMAIL = USER_ID;");
-							}
-						} catch (Exception e) {
-							classLogger.error(
-									"Failed to add the EMAIL column and backfill it on the FORMS_USER_ACCESS table in the form builder engine",
-									e);
-						} finally {
-							if (requireFormUpdateWrapper != null) {
-								try {
-									requireFormUpdateWrapper.close();
-								} catch (IOException e) {
-									classLogger.error(
-											"Failed to close the result wrapper for the FORMS_USER_ACCESS EMAIL column existence check",
-											e);
-								}
-							}
-						}
-
-						// now that the schema is in place, lets update the values
-						String updateQuery = "UPDATE FORMS_USER_ACCESS SET USER_ID='" + cleanNewId + "' WHERE USER_ID='"
-								+ cleanOldId + "'";
-						try {
-							formEngine.insertData(updateQuery);
-						} catch (SQLException e) {
-							classLogger.error(
-									"Failed to update the user id in FORMS_USER_ACCESS in the form builder engine", e);
-						}
-
-					}
-				} catch (Exception e1) {
-					classLogger.error(
-							"Failed to migrate the user id from the old CAC id to the new id in the form builder engine",
-							e1);
-				} finally {
-					if (wrapper != null) {
-						try {
-							wrapper.close();
-						} catch (IOException e) {
-							classLogger.error(
-									"Failed to close the result wrapper for the form builder engine user lookup query",
-									e);
-						}
-					}
 				}
 			}
 		}
